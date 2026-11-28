@@ -2580,8 +2580,13 @@ export class CollisionWorld {
       cz,
       hx,
       hz,
-      cos: Math.cos(-rotY),
-      sin: Math.sin(-rotY),
+      // Convention must match three.js rotation.y (the resolve test below
+      // applies the inverse transform to points and the forward transform
+      // to normals). Storing cos/sin of -rotY mirrored every rotated
+      // collider — the Tiny Bridge guardrails crossed the deck diagonally
+      // as an invisible wall (found by Lotty in play, Nov 28, 2026).
+      cos: Math.cos(rotY),
+      sin: Math.sin(rotY),
       radius: Math.hypot(hx, hz),
     });
   }
@@ -2602,8 +2607,9 @@ export class CollisionWorld {
       cz,
       hx,
       hz,
-      cos: Math.cos(-rotY),
-      sin: Math.sin(-rotY),
+      // Same rotation convention as addBox — see the note there.
+      cos: Math.cos(rotY),
+      sin: Math.sin(rotY),
       radius: Math.hypot(hx, hz),
       height,
     });
