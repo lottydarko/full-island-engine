@@ -2082,12 +2082,16 @@ export function buildCityWorld(
   // =========================================================================
   // 6B. LARGE ILLUMINATED RUSSIAN CYRILLIC NEON BILLBOARDS ALL AROUND THE CITY!
   // =========================================================================
-  const billboardMats: THREE.MeshStandardMaterial[] = [];
+  const neonMats: THREE.MeshStandardMaterial[] = [];
   for (let v = 0; v < 16; v++) {
-    billboardMats.push(createRussianBillboardMaterial(v, neonAnimatedMats));
+    neonMats.push(createRussianBillboardMaterial(v, neonAnimatedMats));
   }
-  // lottydarko finalized ad art (Nov 26, 2026) joins the rotation.
-  for (const m of createAdBillboardMaterials()) billboardMats.push(m);
+  // lottydarko finalized ad art (Nov 26, 2026) is the PRIMARY billboard
+  // rotation; the procedural neon boards are the variety accent (every 4th
+  // front face). NOTE: these used to be concatenated into one array indexed
+  // by site variant (0-15), so faces only ever landed on the 16 neon
+  // materials and the ad art never appeared in the city.
+  const adMats = createAdBillboardMaterials();
   const steelTrussMat = new THREE.MeshStandardMaterial({
     color: '#20262e',
     roughness: 0.55,
@@ -2116,14 +2120,14 @@ export function buildCityWorld(
 
     const frontFace = new THREE.Mesh(
       new THREE.PlaneGeometry(bb.width, 5.0),
-      billboardMats[bb.variant % billboardMats.length]
+      i % 4 === 3 ? neonMats[i % neonMats.length] : adMats[i % adMats.length]
     );
     frontFace.position.set(0, bb.height, 0.27);
     bg.add(frontFace);
 
     const backFace = new THREE.Mesh(
       new THREE.PlaneGeometry(bb.width, 5.0),
-      billboardMats[(bb.variant + 5) % billboardMats.length]
+      adMats[(i + 17) % adMats.length]
     );
     backFace.rotation.y = Math.PI;
     backFace.position.set(0, bb.height, -0.27);

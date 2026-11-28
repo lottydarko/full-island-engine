@@ -36,9 +36,18 @@ export const TAXI_ROOF_AD_FILES: string[] = [
   'simps02_billboard.webp',
 ];
 
+// Paths are relative to /assets/ads/. The two purpose-made strips (native
+// 4:1, matching the bus banner plane) stay first; the wide billboard ads
+// (2.4:1) join the rotation and are center-cropped to 4:1 at load time so
+// they render undistorted on the banner (see cropWideTo41 below).
 export const BUS_STRIP_AD_FILES: string[] = [
-  'bus_side01_darko.webp',
-  'bus_side02_shyopot.webp',
+  'strips/bus_side01_darko.webp',
+  'strips/bus_side02_shyopot.webp',
+  'billboards/bb30_nebo_tranzit_70s_wide.webp',
+  'billboards/bb31_volga_70s_wide.webp',
+  'billboards/bb33_oko_70s_wide.webp',
+  'billboards/bb34_shyopot_70s_wide.webp',
+  'billboards/bb39_siluet_fashion_wide.webp',
 ];
 
 export const POSTER_AD_FILES: string[] = [
@@ -205,8 +214,8 @@ function paintProceduralAdFallback(url: string, crop23To12: boolean): HTMLCanvas
   return c;
 }
 
-function loadAdTexture(url: string, crop23To12 = false): THREE.Texture {
-  const cacheKey = crop23To12 ? `${url}#crop12` : url;
+function loadAdTexture(url: string, crop23To12 = false, cropWideTo41 = false): THREE.Texture {
+  const cacheKey = crop23To12 ? `${url}#crop12` : cropWideTo41 ? `${url}#crop41` : url;
   const existing = adTextureCache.get(cacheKey);
   if (existing) return existing;
   const tex = adTextureLoader.load(
@@ -226,6 +235,15 @@ function loadAdTexture(url: string, crop23To12 = false): THREE.Texture {
     tex.repeat.set(0.75, 1);
     tex.offset.set(0.125, 0);
   }
+  if (cropWideTo41) {
+    // 2.4:1 source on a 4:1 surface: show the full width and the middle
+    // 60% of the height (2.4 / 4 = 0.6) so the art keeps its proportions
+    // instead of stretching 1.67x horizontally.
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.repeat.set(1, 0.6);
+    tex.offset.set(0, 0.2);
+  }
   adTextureCache.set(cacheKey, tex);
   return tex;
 }
@@ -234,12 +252,13 @@ export function getOrCreateAdSignMaterial(
   url: string,
   dayIntensity: number,
   nightIntensity: number,
-  crop23To12 = false
+  crop23To12 = false,
+  cropWideTo41 = false
 ): THREE.MeshStandardMaterial {
-  const key = `${url}|${dayIntensity}|${nightIntensity}|${crop23To12 ? '1' : '0'}`;
+  const key = `${url}|${dayIntensity}|${nightIntensity}|${crop23To12 ? '1' : '0'}|${cropWideTo41 ? '1' : '0'}`;
   const cached = adMaterialCache.get(key);
   if (cached) return cached;
-  const tex = loadAdTexture(url, crop23To12);
+  const tex = loadAdTexture(url, crop23To12, cropWideTo41);
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
     emissive: new THREE.Color('#ffffff'),
@@ -1218,10 +1237,13 @@ export function buildTrafficVehicleMesh(
     // Long 4:1 side advertising banners mounted cleanly between wheel arches below the glowing beltline
     const stripFile = BUS_STRIP_AD_FILES[((adIndex % BUS_STRIP_AD_FILES.length) + BUS_STRIP_AD_FILES.length) % BUS_STRIP_AD_FILES.length];
     adSignMat = getOrCreateAdSignMaterial(
-      `/assets/ads/strips/${stripFile}`,
+      `/assets/ads/${stripFile}`,
       isParked ? 0.05 : 0.16,
       isParked ? 0.15 : 0.78,
-      false
+      false,
+      // Billboard-sourced entries are 2.4:1 art; center-crop them to the
+      // banner's 4:1 instead of stretching. The native strips are already 4:1.
+      stripFile.startsWith('billboards/')
     );
     const bannerFrameGeo = new THREE.BoxGeometry(0.024, 1.03, 3.92);
     const bannerFaceGeo = new THREE.PlaneGeometry(3.84, 0.96);
@@ -1543,6 +1565,27 @@ export function buildTrafficVehicleMesh(
       roofPod.add(backAd);
 
       g.add(roofPod);
+
+      // Street-level door ad boards (the roof pod alone reads as no signage
+      // from the sidewalk). The sedan body's flat side cap sits at |x| = 0.94
+      // with a flat band roughly y 0.41-0.79 between the wheel arches
+      // (z -0.84..0.88); a slim backing plate spans the doors there and two
+      // 2.4:1 panels (front + rear door, same ad as the roof pod) sit 6mm
+      // proud of it — flush, no z-fighting.
+      const doorPlateGeo = new THREE.BoxGeometry(0.024, 0.4, 1.72);
+      const doorAdGeo = new THREE.PlaneGeometry(0.8, 0.333);
+      for (const sx of [-1, 1]) {
+        const plate = new THREE.Mesh(doorPlateGeo, trimMat);
+        plate.position.set(sx * 0.938, 0.6, 0);
+        g.add(plate);
+
+        for (const dz of [-0.43, 0.43]) {
+          const doorAd = new THREE.Mesh(doorAdGeo, adSignMat);
+          doorAd.position.set(sx * 0.956, 0.6, dz);
+          doorAd.rotation.y = sx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+          g.add(doorAd);
+        }
+      }
     }
     for (const sx of [-0.64, 0.64]) {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.11, 0.08), headMat);
