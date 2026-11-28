@@ -5,6 +5,17 @@ import {
   SurfaceType,
 } from './mapData';
 
+/**
+ * Collision severity gate (Lotty, Nov 28, 2026): ordinary bumps and
+ * scrapes cost speed and deflect — they never launch or tumble the car.
+ * Only a SERIOUS impact at or above this closing/normal speed may kick
+ * a car airborne or start a tumble. Scale reference for this physics:
+ * crash damage starts at 5.5 m/s, city traffic closing speeds are
+ * typically under 10 m/s, the car's top speed is ~93 m/s (335 km/h).
+ * 14 m/s ≈ 50 km/h — a genuinely hard hit.
+ */
+export const SEVERE_IMPACT_SPEED = 14.0;
+
 export interface VehicleInput {
   throttle: number;  // 0..1
   brake: number;     // 0..1
@@ -357,13 +368,15 @@ export class IcyVehiclePhysics {
           const hitSpd = Math.abs(vn);
           const preSpd = Math.hypot(s.vx, s.vz);
           applyImpactDamage(hitSpd, envCol.nx, envCol.nz);
-          s.vx -= envCol.nx * vn * 1.24;
-          s.vz -= envCol.nz * vn * 1.24;
+          s.vx -= envCol.nx * vn * 1.1;
+          s.vz -= envCol.nz * vn * 1.1;
           s.vx *= 0.84;
           s.vz *= 0.84;
           this.heaveVel += Math.min(1.3, hitSpd * 0.052);
-          // Oblique high-speed barrier/wall strike can kick the outer wheel airborne!
-          if (hitSpd > 11.0 && preSpd > 16.0) {
+          // Oblique barrier/wall strike kicks the outer wheel airborne
+          // only on a SERIOUS impact (severity gate) — ordinary wall
+          // scrapes just scrub speed and deflect.
+          if (hitSpd >= SEVERE_IMPACT_SPEED && preSpd > 16.0) {
             const sideDot = envCol.nx * nRightX + envCol.nz * nRightZ;
             const oblique = Math.min(1, Math.abs(sideDot));
             const wallAir = Math.min(6.4, (hitSpd - 9.5) * 0.24 * (0.45 + oblique * 0.65));
@@ -403,8 +416,8 @@ export class IcyVehiclePhysics {
           );
 
           // Hard mass-weighted rigid-body velocity impulse (zero ghosting!)
-          s.vx += trafCol.dvx * (isPureSideBrush ? 0.68 : 1.04);
-          s.vz += trafCol.dvz * (isPureSideBrush ? 0.68 : 1.04);
+          s.vx += trafCol.dvx * (isPureSideBrush ? 0.68 : 1.0);
+          s.vz += trafCol.dvz * (isPureSideBrush ? 0.68 : 1.0);
 
           // Safety clamp: never allow remaining velocity into the struck vehicle's normal!
           const postVn = s.vx * trafCol.nx + s.vz * trafCol.nz;
@@ -429,13 +442,22 @@ export class IcyVehiclePhysics {
 
           // =================================================================
           // SITUATION-PROPORTIONAL CATCH-AIR & TUMBLE REACTION PHYSICS!
+          // SEVERITY GATE (Lotty, Nov 28, 2026): the launch / roll / pitch
+          // reactions below are for SERIOUS collisions only (closing speed
+          // >= SEVERE_IMPACT_SPEED). Below the gate the hit has already
+          // cost speed and deflected via the impulse + energy loss above;
+          // the car keeps a mild yaw deflection and a suspension jolt,
+          // but it NEVER leaves the ground or starts to tumble.
           // =================================================================
+          const seriousImpact = closingSpd >= SEVERE_IMPACT_SPEED;
           let airVy = 0;
           let kickPitch = 0;
           let kickRoll = 0;
-          let kickYaw = sideDot * Math.min(3.4, closingSpd * (0.055 + corner * 0.08) * (0.7 + massRatio));
+          let kickYaw = seriousImpact
+            ? sideDot * Math.min(3.4, closingSpd * (0.055 + corner * 0.08) * (0.7 + massRatio))
+            : sideDot * Math.min(0.9, closingSpd * 0.03);
 
-          if (playerWasStanding) {
+          if (seriousImpact && playerWasStanding) {
             // SCENARIO 1: Standing/slow player slammed by a moving Bus, Truck, or Car!
             // Massive bus/truck shoves & launches the car up and sideways proportionally to mass & speed!
             if (otherMass >= 3.5 && closingSpd > 4.8) {
@@ -448,7 +470,7 @@ export class IcyVehiclePhysics {
               kickRoll = -rollSign * Math.min(3.2, 0.8 + closingSpd * 0.1);
               kickPitch = (fwdDot > 0 ? 1 : -1) * Math.min(2.2, closingSpd * 0.07);
             }
-          } else if (otherSpd < 4.0 && preHitSpeed > 8.5) {
+          } else if (seriousImpact && otherSpd < 4.0 && preHitSpeed > 8.5) {
             // SCENARIO 2: Moving player slamming a standing traffic car or parked car!
             if (corner > 0.4 && closingSpd > 8.5) {
               // Wheel-on-bumper CORNER WEDGE VAULT: dramatic one-sided ramp launch + diagonal airborne roll!
@@ -462,7 +484,7 @@ export class IcyVehiclePhysics {
               kickPitch = (trafCol.hitFront ? -1.0 : 1.0) * Math.min(3.0, 0.9 + closingSpd * 0.075);
               kickRoll = rollSign * Math.min(2.0, closingSpd * 0.05);
             }
-          } else if (closingSpd > 8.0) {
+          } else if (seriousImpact && closingSpd > 8.0) {
             // SCENARIO 3: Moving-vs-Moving high-energy collision (T-bone / Head-on / Heavy bus clash!)
             const energyTerm = (closingSpd - 7.0) * (0.24 + massRatio * 0.22);
             airVy = Math.min(11.6, 2.0 + energyTerm * (0.78 + corner * 0.45));

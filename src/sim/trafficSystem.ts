@@ -2674,10 +2674,11 @@ export function buildTrafficSystem(
             const cosH = Math.cos(a.heading);
             const sinH = Math.sin(a.heading);
             const sideHit = envHit.nx * cosH - envHit.nz * sinH;
-            // Secondary curb/wall trip if sliding fast sideways in a tall vehicle!
+            // Secondary curb/wall trip if sliding fast sideways in a tall
+            // vehicle — SERIOUS lateral slam only (severity gate)!
             if (
               !a.tumbleActive &&
-              wallClosing > 10.5 &&
+              wallClosing >= 14.0 &&
               Math.abs(sideHit) > 0.52 &&
               specs.cgFactor >= 1.0
             ) {
@@ -2688,8 +2689,8 @@ export function buildTrafficSystem(
               a.knockVy = Math.max(a.knockVy, Math.min(4.8, 2.1 + (wallClosing - 10.0) * 0.16));
               a.knockTimer = Math.max(a.knockTimer, 3.6);
             }
-            a.knockVx -= envHit.nx * vn * 1.42;
-            a.knockVz -= envHit.nz * vn * 1.42;
+            a.knockVx -= envHit.nx * vn * 1.18;
+            a.knockVz -= envHit.nz * vn * 1.18;
             a.knockYawVel += vn * 0.14;
           }
         }
@@ -3137,17 +3138,19 @@ export function buildTrafficSystem(
 
           if (relVn < 0) {
             const closing = -relVn;
-            const e = 0.36;
+            const e = 0.28;
             const jImp = (-(1 + e) * relVn) / invSum;
 
-            // Blast & spin the parked car proportionally to colliding vehicle mass (buses/trucks punt it hard!)
+            // Shove & spin the parked car proportionally to colliding
+            // vehicle mass; launch / rollover only on SERIOUS hits
+            // (severity gate, Lotty Nov 28, 2026).
             p.vx -= bestNx * (jImp * invMP);
             p.vz -= bestNz * (jImp * invMP);
             const armX = hitX - p.x;
             const armZ = hitZ - p.z;
             const torque = (armX * (-bestNz) - armZ * (-bestNx)) * jImp * invMP;
-            p.yawVel = THREE.MathUtils.clamp(p.yawVel + torque * 0.28, -7.2, 7.2);
-            p.pitchVel = THREE.MathUtils.clamp(p.pitchVel + closing * 0.055, -2.2, 2.2);
+            p.yawVel = THREE.MathUtils.clamp(p.yawVel + torque * 0.22, -7.2, 7.2);
+            p.pitchVel = THREE.MathUtils.clamp(p.pitchVel + closing * 0.04, -2.2, 2.2);
 
             const pSpecs = getVehicleRollSpecs(p.archetype);
             const pSideDot = bestNx * cosH - bestNz * sinH;
@@ -3156,16 +3159,16 @@ export function buildTrafficSystem(
             const heavyBonus = a.mass >= 4.0 ? 1.24 : 1.0;
             const pStrikeScore = closing * pAbsSide * pSpecs.cgFactor * heavyBonus;
 
-            if (pAbsSide >= 0.48 && closing >= 15.5 && pStrikeScore >= 25.0) {
-              const excess = pStrikeScore - 25.0;
+            if (pAbsSide >= 0.48 && closing >= 18.0 && pStrikeScore >= 29.0) {
+              const excess = pStrikeScore - 29.0;
               p.tumbleActive = true;
               p.rollVel += pRollSign * THREE.MathUtils.clamp(2.8 + excess * 0.22, 2.8, 7.8);
               p.vy = Math.max(p.vy, THREE.MathUtils.clamp(2.4 + excess * 0.18, 2.4, 6.8));
-            } else if (pAbsSide >= 0.45 && pStrikeScore >= 16.0) {
-              p.rollVel += pRollSign * THREE.MathUtils.clamp((pStrikeScore - 14.5) * 0.16, 0.7, 2.0);
-              p.vy = Math.max(p.vy, 1.15);
-            } else if (closing > 7.5 && a.mass >= p.mass * 1.4) {
-              p.vy = Math.max(p.vy, Math.min(4.8, (closing - 6.0) * 0.26));
+            } else if (pAbsSide >= 0.45 && pStrikeScore >= 20.0) {
+              p.rollVel += pRollSign * THREE.MathUtils.clamp((pStrikeScore - 14.5) * 0.16, 0.7, 1.7);
+              p.vy = Math.max(p.vy, 0.9);
+            } else if (closing >= 14.0 && a.mass >= p.mass * 1.4) {
+              p.vy = Math.max(p.vy, Math.min(2.8, (closing - 12.0) * 0.2));
             }
 
             // Affect the colliding traffic car or bus proportionally too!
@@ -3292,8 +3295,8 @@ export function buildTrafficSystem(
         p.z = wallHit.z;
         const vn = p.vx * wallHit.nx + p.vz * wallHit.nz;
         if (vn < 0) {
-          p.vx -= wallHit.nx * vn * 1.42;
-          p.vz -= wallHit.nz * vn * 1.42;
+          p.vx -= wallHit.nx * vn * 1.18;
+          p.vz -= wallHit.nz * vn * 1.18;
           p.yawVel += vn * 0.16;
         }
       }
@@ -3322,7 +3325,7 @@ export function buildTrafficSystem(
 
           const rvn = (p.vx - q.vx) * nx + (p.vz - q.vz) * nz;
           if (rvn < 0) {
-            const jImp = (-(1 + 0.34) * rvn) / invS;
+            const jImp = (-(1 + 0.26) * rvn) / invS;
             p.vx += nx * jImp * invP;
             p.vz += nz * jImp * invP;
             q.vx -= nx * jImp * invQ;
@@ -3570,7 +3573,9 @@ export function buildTrafficSystem(
             outIsParked = false;
           }
 
-          const e = a.mass >= 4.5 ? 0.48 : 0.42;
+          // Restitution turned down (Lotty, Nov 28, 2026): ordinary hits
+          // thud and shove instead of bouncing cars apart.
+          const e = a.mass >= 4.5 ? 0.34 : 0.3;
           const jImpulse = (-(1 + e) * relVn) / invSum;
 
           outDvx += res.bestNx * (jImpulse * invMPlayer);
@@ -3586,15 +3591,18 @@ export function buildTrafficSystem(
           if (closingSpeed > 2.2) {
             a.knockVx = newAVx;
             a.knockVz = newAVz;
-            a.knockYawVel = THREE.MathUtils.clamp(a.knockYawVel + torque * 0.24, -6.5, 6.5);
+            a.knockYawVel = THREE.MathUtils.clamp(a.knockYawVel + torque * 0.18, -6.5, 6.5);
             a.knockPitchVel = THREE.MathUtils.clamp(
-              a.knockPitchVel + (res.bestFront ? 1 : -1) * closingSpeed * 0.045,
+              a.knockPitchVel + (res.bestFront ? 1 : -1) * closingSpeed * 0.032,
               -2.2,
               2.2
             );
 
             // Multi-factor conditional rollover / tumble evaluation:
             // Requires high closing speed + clean broadside/oblique alignment + tall CG (trucks/vans/buses/SUVs) + moving tire-trip momentum!
+            // SEVERITY GATE (Lotty, Nov 28, 2026): thresholds raised so a
+            // tumble is only for SERIOUS collisions — ordinary bumps just
+            // knock the car sideways (impulse above), never roll it.
             const specs = getVehicleRollSpecs(a.archetype);
             const cosH = Math.cos(a.heading);
             const sinH = Math.sin(a.heading);
@@ -3604,12 +3612,12 @@ export function buildTrafficSystem(
             const movingTripBonus = 1.0 + Math.min(0.68, aSpd / 16.5);
             const strikeScore = closingSpeed * absSide * specs.cgFactor * movingTripBonus;
 
-            const broadsideTumble = absSide >= 0.46 && closingSpeed >= 14.5 && strikeScore >= 27.5;
+            const broadsideTumble = absSide >= 0.46 && closingSpeed >= 17.0 && strikeScore >= 31.0;
             const obliqueCornerFlip =
               res.bestCorner > 0.78 && closingSpeed >= 30.5 && specs.cgFactor >= 0.95 && absSide >= 0.34;
 
             if (broadsideTumble || obliqueCornerFlip) {
-              const excess = Math.max(0, strikeScore - 27.5);
+              const excess = Math.max(0, strikeScore - 31.0);
               a.tumbleActive = true;
               a.tumbleHoldTimer = Math.max(a.tumbleHoldTimer, 5.8);
               // Give a realistic lateral shove so heavy trucks carry sideways into their barrel roll!
@@ -3624,10 +3632,10 @@ export function buildTrafficSystem(
                 2.6
               );
               a.knockTimer = Math.max(a.knockTimer, Math.min(6.4, 3.2 + excess * 0.14));
-            } else if (absSide >= 0.44 && strikeScore >= 17.0) {
-              // Dramatic near-threshold two-wheel heel (~22°–34°) that hangs briefly & slams back onto suspension!
-              a.knockRollVel += rollSign * THREE.MathUtils.clamp((strikeScore - 15.5) * 0.17, 0.85, 2.25);
-              a.knockVy = Math.max(a.knockVy, THREE.MathUtils.clamp((strikeScore - 16.0) * 0.13, 0.65, 1.85));
+            } else if (absSide >= 0.44 && strikeScore >= 21.0) {
+              // Near-severe two-wheel heel that hangs briefly & slams back onto suspension!
+              a.knockRollVel += rollSign * THREE.MathUtils.clamp((strikeScore - 15.5) * 0.17, 0.85, 1.85);
+              a.knockVy = Math.max(a.knockVy, THREE.MathUtils.clamp((strikeScore - 16.0) * 0.13, 0.65, 1.5));
               a.knockTimer = Math.max(a.knockTimer, Math.min(4.0, 1.7 + closingSpeed * 0.08));
             } else {
               a.knockTimer = Math.max(a.knockTimer, Math.min(3.8, 1.4 + closingSpeed * 0.08));
@@ -3704,20 +3712,21 @@ export function buildTrafficSystem(
             outIsParked = true;
           }
 
-          const e = 0.38;
+          const e = 0.28;
           const jImpulse = (-(1 + e) * relVn) / invSum;
 
           outDvx += res.bestNx * (jImpulse * invMPlayer);
           outDvz += res.bestNz * (jImpulse * invMPlayer);
 
-          // Launch, spin & conditionally rollover the parked car on brutal high-speed broadside hits!
+          // Shove & spin the parked car; launch / rollover only on a
+          // SERIOUS broadside hit (severity gate, Lotty Nov 28, 2026)!
           p.vx -= res.bestNx * (jImpulse * invMP);
           p.vz -= res.bestNz * (jImpulse * invMP);
           const armX = res.bestHitX - p.x;
           const armZ = res.bestHitZ - p.z;
           const torque = (armX * (-res.bestNz) - armZ * (-res.bestNx)) * jImpulse * invMP;
-          p.yawVel = THREE.MathUtils.clamp(p.yawVel + torque * 0.3, -7.5, 7.5);
-          p.pitchVel = THREE.MathUtils.clamp(p.pitchVel + closingSpeed * 0.055, -2.2, 2.2);
+          p.yawVel = THREE.MathUtils.clamp(p.yawVel + torque * 0.24, -7.5, 7.5);
+          p.pitchVel = THREE.MathUtils.clamp(p.pitchVel + closingSpeed * 0.04, -2.2, 2.2);
 
           const pSpecs = getVehicleRollSpecs(p.archetype);
           const pCosH = Math.cos(p.heading);
@@ -3727,16 +3736,17 @@ export function buildTrafficSystem(
           const pRollSign = pSideDot >= 0 ? 1 : -1;
           const pStrikeScore = closingSpeed * pAbsSide * pSpecs.cgFactor;
 
-          if (pAbsSide >= 0.48 && closingSpeed >= 18.0 && pStrikeScore >= 24.5) {
-            const excess = pStrikeScore - 24.5;
+          if (pAbsSide >= 0.48 && closingSpeed >= 20.0 && pStrikeScore >= 28.0) {
+            const excess = pStrikeScore - 28.0;
             p.tumbleActive = true;
             p.rollVel += pRollSign * THREE.MathUtils.clamp(2.9 + excess * 0.22, 2.9, 8.0);
             p.vy = Math.max(p.vy, THREE.MathUtils.clamp(2.5 + excess * 0.18, 2.5, 7.0));
-          } else if (pAbsSide >= 0.45 && pStrikeScore >= 15.5) {
-            p.rollVel += pRollSign * THREE.MathUtils.clamp((pStrikeScore - 14.0) * 0.17, 0.8, 2.1);
-            p.vy = Math.max(p.vy, Math.min(2.2, 0.9 + (pStrikeScore - 15.5) * 0.12));
-          } else if (closingSpeed > 8.5) {
-            p.vy = Math.max(p.vy, Math.min(4.6, (closingSpeed - 7.5) * 0.22));
+          } else if (pAbsSide >= 0.45 && pStrikeScore >= 19.5) {
+            p.rollVel += pRollSign * THREE.MathUtils.clamp((pStrikeScore - 14.0) * 0.17, 0.8, 1.8);
+            p.vy = Math.max(p.vy, Math.min(1.7, 0.9 + (pStrikeScore - 15.5) * 0.12));
+          } else if (closingSpeed >= 14.0) {
+            // Hard hit hop — serious impacts only; ordinary taps just shove
+            p.vy = Math.max(p.vy, Math.min(2.8, (closingSpeed - 12.0) * 0.2));
           }
         } else if (maxImpactSpeed === 0) {
           outNx = res.bestNx;
