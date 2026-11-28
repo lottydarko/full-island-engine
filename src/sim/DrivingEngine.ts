@@ -103,6 +103,10 @@ export interface TelemetrySnapshot {
   carCallPointerAngleRad: number;
   carCallDistM: number;
   carCallBlocked: boolean;
+  navActive: boolean;
+  navLabel: string;
+  navDistM: number;
+  navPointerAngleRad: number;
   npcSubtitle: string;
 }
 
@@ -463,7 +467,9 @@ export class DrivingEngine {
   private onToggleMap?: () => void;
   private onMapZoomDelta?: (delta: number) => void;
   private onMapLegendNav?: (delta: number) => void;
+  private onMapLegendConfirm?: () => void;
   private isMapExpandedCheck?: () => boolean;
+  private navTarget: { x: number; z: number; label: string } | null = null;
 
   // Zero-GC reusable math objects
   private readonly _focusVec = new THREE.Vector3();
@@ -959,11 +965,23 @@ export class DrivingEngine {
   public setMapCallbacks(cbs: {
     onZoomDelta?: (delta: number) => void;
     onLegendNav?: (delta: number) => void;
+    onLegendConfirm?: () => void;
     isExpanded?: () => boolean;
   }) {
     this.onMapZoomDelta = cbs.onZoomDelta;
     this.onMapLegendNav = cbs.onLegendNav;
+    this.onMapLegendConfirm = cbs.onLegendConfirm;
     this.isMapExpandedCheck = cbs.isExpanded;
+  }
+
+  public setNavTarget(x: number, z: number, label: string) {
+    this.navTarget = { x, z, label };
+    this.setActionToast(`Navigation · ${label}`, 3.5);
+  }
+
+  public clearNavTarget() {
+    if (this.navTarget) this.setActionToast('Navigation cleared', 2.2);
+    this.navTarget = null;
   }
 
   private setActionToast(msg: string, duration = 4.2) {
@@ -1456,8 +1474,10 @@ export class DrivingEngine {
         return cur && !prev;
       };
 
-      if (this.trainMode && isJustPressed(0)) this.trainSitToggleQueued = true;
-      if (this.walkMode && isJustPressed(0)) this.walkJumpQueued = true;
+      const mapOpen = Boolean(this.isMapExpandedCheck?.());
+      if (mapOpen && isJustPressed(0)) this.onMapLegendConfirm?.();
+      if (!mapOpen && this.trainMode && isJustPressed(0)) this.trainSitToggleQueued = true;
+      if (!mapOpen && this.walkMode && isJustPressed(0)) this.walkJumpQueued = true;
       if (isJustPressed(2)) {
         if (this.walkMode) {
           if (this.nearestInteractable) {
@@ -1476,7 +1496,7 @@ export class DrivingEngine {
       }
       if (isJustPressed(3)) {
         if (this.walkMode || this.trainMode) this.fpsWeaponView.toggleDraw();
-        else this.cycleCameraPreset();
+        else this.stepOutOnFoot();
       }
       if ((this.walkMode || this.trainMode) && rt > 0.25) {
         this.fpsWeaponView.triggerFire();
@@ -2196,6 +2216,34 @@ export class DrivingEngine {
       );
     }
 
+    let navDistM = 0;
+    let navPointerAngleRad = 0;
+    if (this.navTarget) {
+      const ndx = this.navTarget.x - activeX;
+      const ndz = this.navTarget.z - activeZ;
+      navDistM = Math.round(Math.hypot(ndx, ndz));
+      const lookLambda = this.walkMode
+        ? this.walkYaw + this.camOrbitYaw
+        : this.trainMode
+        ? Math.atan2(-trainState.forwardDir.x, -trainState.forwardDir.z) +
+          Math.PI +
+          this.camOrbitYaw
+        : s.heading + Math.PI + this.camOrbitYaw;
+      const navFwdX = Math.sin(lookLambda);
+      const navFwdZ = Math.cos(lookLambda);
+      const navRightX = -Math.cos(lookLambda);
+      const navRightZ = Math.sin(lookLambda);
+      navPointerAngleRad = Math.atan2(
+        ndx * navRightX + ndz * navRightZ,
+        ndx * navFwdX + ndz * navFwdZ
+      );
+      if (navDistM <= 30) {
+        this.setActionToast(`Arrived · ${this.navTarget.label}`, 4);
+        this.navTarget = null;
+        navDistM = 0;
+      }
+    }
+
     const activeY = this.trainMode
       ? trainState.eyePos.y
       : this.walkMode
@@ -2255,6 +2303,10 @@ export class DrivingEngine {
       carCallActive: pointerShowing,
       carCallPointerAngleRad,
       carCallDistM,
+      navActive: Boolean(this.navTarget),
+      navLabel: this.navTarget?.label ?? '',
+      navDistM,
+      navPointerAngleRad,
       carCallBlocked: this.carCallBlocked,
       npcSubtitle,
     });
