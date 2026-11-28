@@ -8,3 +8,7 @@
 
 [build.environment]
   NODE_VERSION = "20"
+  # The repo's esbuild pin (^0.25) conflicts with vite 8's peer range on a
+  # clean install (ERESOLVE) — Netlify's npm needs the legacy resolver.
+  # Local installs already carry node_modules, so this only affects Netlify.
+  NPM_FLAGS = "--legacy-peer-deps"
