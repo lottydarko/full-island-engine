@@ -1,0 +1,10 @@
+# Netlify — ARCHIVE island game, FULL detailed build (not the lite build).
+# Lotty, Nov 28, 2026: "give us the detailed version in netlify".
+# Production branch is set in the Netlify UI to muse/weapons-on-bodies
+# until the body-system merge lands on main.
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
