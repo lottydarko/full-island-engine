@@ -2567,6 +2567,30 @@ export interface LowBoxLedge {
   height: number;
 }
 
+/**
+ * A runnable building wall face near a query point — the city counterpart
+ * of wallRunPhysics' WallCandidate (same field semantics), produced by
+ * CollisionWorld.queryWallCandidate. City colliders are heightless, so
+ * boxTop/boxBot are unbounded (see the query's doc comment).
+ */
+export interface WallFaceCandidate {
+  boxId: string;
+  faceId: string;
+  /** World-space outward face normal (points from the wall toward the player). */
+  normalX: number;
+  normalZ: number;
+  /** Distance from the query center to the wall surface (meters). */
+  distance: number;
+  /** Length of the face along its run direction (meters). */
+  faceLength: number;
+  boxTop: number;
+  boxBot: number;
+  /** World-space point on the face closest to the query center. */
+  contactX: number;
+  contactZ: number;
+  climbable: boolean;
+}
+
 export class CollisionWorld {
   public readonly boxes: ColliderBox[] = [];
   public readonly circles: { cx: number; cz: number; r: number }[] = [];
@@ -2770,6 +2794,96 @@ export class CollisionWorld {
     }
 
     return { x: px, z: pz, hit, nx: outNx, nz: outNz };
+  }
+
+  /**
+   * Read-only wall-face query for the on-foot wall-run locomotion
+   * (src/sim/cityLocomotion.ts). Mirrors the WallCandidate semantics of
+   * src/lab/wallRunPhysics.ts: nearest snapped box face within
+   * radius + maxReach, scored by surface distance, using the exact same
+   * local-frame transform as resolveCircle (cos/sin of +rotY — see addBox).
+   *
+   * City eligibility on top of the kit's face-length rule (>= 3m): the box
+   * must also be at least 2.2m deep, so thin colliders — bollards, bus
+   * shelters, parked cars, signs, bridge rails — never read as runnable
+   * building walls. City colliders carry no height, so boxTop/boxBot are
+   * reported unbounded: a building wall stands from the terrain past any
+   * playable jump height.
+   */
+  queryWallCandidate(
+    x: number,
+    z: number,
+    radius: number,
+    maxReach: number
+  ): WallFaceCandidate | null {
+    const maxDetect = radius + maxReach;
+    let best: WallFaceCandidate | null = null;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < this.boxes.length; i++) {
+      const b = this.boxes[i];
+      const dx = x - b.cx;
+      const dz = z - b.cz;
+      const maxR = b.radius + maxDetect;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+
+      const clampedX = Math.max(-b.hx, Math.min(b.hx, lx));
+      const clampedZ = Math.max(-b.hz, Math.min(b.hz, lz));
+      const diffX = lx - clampedX;
+      const diffZ = lz - clampedZ;
+      const dist = Math.hypot(diffX, diffZ);
+      if (dist > maxDetect || dist >= bestDist) continue;
+
+      let lnx = 0;
+      let lnz = 0;
+      if (dist > 1e-5) {
+        lnx = diffX / dist;
+        lnz = diffZ / dist;
+      } else {
+        // Center inside the footprint: min-penetration axis, same
+        // fallback as resolveCircle.
+        const penX = b.hx - Math.abs(lx);
+        const penZ = b.hz - Math.abs(lz);
+        if (penX < penZ) {
+          lnx = lx >= 0 ? 1 : -1;
+        } else {
+          lnz = lz >= 0 ? 1 : -1;
+        }
+      }
+
+      // Snap to the dominant axis face, exactly like the kit solver.
+      const isXFace = Math.abs(lnx) >= Math.abs(lnz);
+      const snapLnx = isXFace ? (lnx >= 0 ? 1 : -1) : 0;
+      const snapLnz = isXFace ? 0 : lnz >= 0 ? 1 : -1;
+      const faceLength = isXFace ? b.hz * 2 : b.hx * 2;
+      const faceDepth = isXFace ? b.hx * 2 : b.hz * 2;
+      if (faceLength < 3.0 || faceDepth < 2.2) continue;
+
+      const fnx = snapLnx * b.cos + snapLnz * b.sin;
+      const fnz = -snapLnx * b.sin + snapLnz * b.cos;
+      const localContactX = isXFace ? snapLnx * b.hx : clampedX;
+      const localContactZ = isXFace ? clampedZ : snapLnz * b.hz;
+      const boxId = `box#${i}`;
+      best = {
+        boxId,
+        faceId: `${boxId}:${isXFace ? (snapLnx > 0 ? 'px' : 'nx') : snapLnz > 0 ? 'pz' : 'nz'}`,
+        normalX: fnx,
+        normalZ: fnz,
+        distance: dist,
+        faceLength,
+        boxTop: Number.POSITIVE_INFINITY,
+        boxBot: Number.NEGATIVE_INFINITY,
+        contactX: b.cx + localContactX * b.cos + localContactZ * b.sin,
+        contactZ: b.cz - localContactX * b.sin + localContactZ * b.cos,
+        climbable: false,
+      };
+      bestDist = dist;
+    }
+
+    return best;
   }
 
   /**

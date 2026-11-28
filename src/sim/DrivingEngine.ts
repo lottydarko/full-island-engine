@@ -6,6 +6,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { getLiteLevel, isLightBuild } from './perfMode';
 import { CarRadio } from './carRadio';
+import { CityLocomotion } from './cityLocomotion';
 import { createTextureLibrary, TextureLibrary } from './textures';
 import {
   CollisionWorld,
@@ -403,6 +404,14 @@ export class DrivingEngine {
   private walkNearCar = false;
   private walkJumpQueued = false;
   private walkReboardCooldown = 0;
+  // Wall-run locomotion (src/sim/cityLocomotion.ts): horizontal velocity
+  // owned by the kit movement model; pad sprint = kit LS-click latch.
+  private walkVelX = 0;
+  private walkVelZ = 0;
+  private cityLoco = new CityLocomotion();
+  private padSprintLatched = false;
+  private padPrevLsPressed = false;
+  private padStickSprint = false;
 
   // Pause & CRT Menu state (boot paused on START screen)
   private paused = true;
@@ -591,6 +600,7 @@ export class DrivingEngine {
         this.walkMode = true;
         this.walkPos.set(x, y, z);
         this.walkVy = 0;
+        this.resetWalkLocomotion();
         if (typeof yaw === 'number') this.walkYaw = yaw;
         this.camOrbitYaw = 0;
         this.camOrbitPitch = 0;
@@ -1102,6 +1112,12 @@ export class DrivingEngine {
     return out;
   }
 
+  private resetWalkLocomotion(): void {
+    this.walkVelX = 0;
+    this.walkVelZ = 0;
+    this.cityLoco.reset();
+  }
+
   public stepOutOnFoot(): boolean {
     if (this.trainMode) {
       const trState = this.metro.getOperatedTrainState();
@@ -1115,6 +1131,7 @@ export class DrivingEngine {
       this.walkMode = true;
       this.walkPos.copy(exitPt.pos);
       this.walkVy = 0;
+      this.resetWalkLocomotion();
       this.walkYaw = exitPt.yaw;
       this.walkStationName = exitPt.stationName;
       this.walkOnStationShelter = true;
@@ -1132,6 +1149,7 @@ export class DrivingEngine {
       this.walkMode = true;
       this.walkPos.set(s.x - rightX * 2.15, Math.max(0.11, s.y), s.z - rightZ * 2.15);
       this.walkVy = 0;
+      this.resetWalkLocomotion();
       this.walkYaw = s.heading + Math.PI;
       this.walkOnStationShelter = false;
       this.walkStationName = '';
@@ -1453,6 +1471,27 @@ export class DrivingEngine {
         else brake = Math.max(brake, magY);
       }
 
+      // On-foot gamepad sprint — the kit's scheme (config.gamepad:
+      // sprintButton = LS click): clicking LS while the stick is pushed
+      // forward/diagonal latches sprint; centering the stick unlatches.
+      // Full-tilt stick also reads as sprint.
+      const lsPressed = Boolean(activePad.buttons[10]?.pressed);
+      if (this.walkMode && !mapOpenEarly) {
+        const rawMag = Math.hypot(lx, ly);
+        const fwdAmt = -ly; // stick up (ly < 0) is forward
+        if (lsPressed && !this.padPrevLsPressed && rawMag > 0.15 && fwdAmt > -0.32) {
+          this.padSprintLatched = true;
+        }
+        if (rawMag <= 0.1 && !lsPressed) {
+          this.padSprintLatched = false;
+        }
+        this.padStickSprint = this.padSprintLatched || rawMag > 0.92;
+      } else {
+        this.padSprintLatched = false;
+        this.padStickSprint = false;
+      }
+      this.padPrevLsPressed = lsPressed;
+
       const rt = activePad.buttons[7]?.value ?? 0;
       const lt = activePad.buttons[6]?.value ?? 0;
       if (!mapOpenEarly && rt > 0.04) {
@@ -1706,6 +1745,7 @@ export class DrivingEngine {
         this.walkMode = true;
         this.walkPos.copy(riderRes.exitWorldPos);
         this.walkVy = 0;
+        this.resetWalkLocomotion();
         this.walkYaw = riderRes.exitYaw ?? 0;
         this.walkStationName = riderRes.stationName ?? 'Metro Station';
         this.walkOnStationShelter = true;
@@ -1727,31 +1767,64 @@ export class DrivingEngine {
       this.walkReboardCooldown = Math.max(0, this.walkReboardCooldown - dt);
       const moveFwd = input.throttle - input.brake;
       const moveStrafe = input.steer; // +1 left, -1 right
-      const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-      const walkSpd = sprint ? 7.8 : 4.3;
+      const sprint =
+        this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.padStickSprint;
       const lookYaw = this.walkYaw + this.camOrbitYaw;
       const fwdX = Math.sin(lookYaw);
       const fwdZ = Math.cos(lookYaw);
       const leftX = Math.cos(lookYaw);
       const leftZ = -Math.sin(lookYaw);
 
-      const mag = Math.hypot(moveFwd, moveStrafe);
-      let vx = 0;
-      let vz = 0;
-      if (mag > 0.04) {
-        const norm = Math.min(1, mag);
-        const nf = moveFwd / mag;
-        const ns = moveStrafe / mag;
-        vx = (fwdX * nf + leftX * ns) * walkSpd * norm;
-        vz = (fwdZ * nf + leftZ * ns) * walkSpd * norm;
-        this.walkBobPhase += dt * (sprint ? 13.5 : 9.4) * norm;
+      // Wall-running is an open-city move: station floors and the Ark
+      // vault keep their own ground logic, so wall attach is disabled
+      // there (checked at the pre-move position).
+      const stPre = this.metro.getWalkableStationInfo(this.walkPos.x, this.walkPos.z);
+      const inVaultPre =
+        this.walkPos.y < -15.0 &&
+        Math.abs(this.walkPos.x - 1865) < 13.4 &&
+        Math.abs(this.walkPos.z + 475) < 13.4;
+
+      // Kit movement model (cityLocomotion): acceleration-based ground
+      // locomotion, phased gravity + jump tuning, wall-run / wall-slide
+      // against building colliders. Replaces the old instant-velocity
+      // walker (4.3/7.8 m/s, jump 6.2, gravity 18.5).
+      const body = {
+        x: this.walkPos.x,
+        y: this.walkPos.y,
+        z: this.walkPos.z,
+        vx: this.walkVelX,
+        vz: this.walkVelZ,
+        vy: this.walkVy,
+      };
+      this.cityLoco.step(
+        dt,
+        {
+          moveFwd,
+          moveStrafe,
+          sprint,
+          jumpPressed: this.walkJumpQueued,
+          fwdX,
+          fwdZ,
+          leftX,
+          leftZ,
+          allowWallRun: !stPre.onStation && !inVaultPre,
+        },
+        body,
+        this.collisionWorld
+      );
+      this.walkJumpQueued = false;
+      this.walkPos.set(body.x, body.y, body.z);
+      this.walkVelX = body.vx;
+      this.walkVelZ = body.vz;
+      this.walkVy = body.vy;
+
+      const horizSpeed = Math.hypot(this.walkVelX, this.walkVelZ);
+      if (this.cityLoco.grounded && horizSpeed > 0.4) {
+        this.walkBobPhase += dt * horizSpeed * 2.05;
       } else {
         this.walkBobPhase = THREE.MathUtils.damp(this.walkBobPhase, 0, 6, dt);
       }
-      this.walkSpeedKmh = Math.hypot(vx, vz) * 3.6;
-
-      this.walkPos.x += vx * dt;
-      this.walkPos.z += vz * dt;
+      this.walkSpeedKmh = horizSpeed * 3.6;
 
       // Resolve station platform / inclined escalator ramp / street pavilion vs open-world ground height!
       const stWalk = this.metro.getWalkableStationInfo(this.walkPos.x, this.walkPos.z);
@@ -1790,21 +1863,20 @@ export class DrivingEngine {
         }
       }
 
-      if (this.walkJumpQueued && this.walkPos.y <= groundY + 0.12) {
-        this.walkVy = 6.2;
-      }
-      this.walkJumpQueued = false;
-
-      if (this.walkPos.y > groundY + 0.02 || this.walkVy > 0) {
-        this.walkVy -= 18.5 * dt;
-        this.walkPos.y += this.walkVy * dt;
-        if (this.walkPos.y <= groundY) {
-          this.walkPos.y = groundY;
-          this.walkVy = 0;
-        }
-      } else {
-        this.walkPos.y = THREE.MathUtils.damp(this.walkPos.y, groundY, 16, dt);
-      }
+      // Ground resolution against the city ground model computed above:
+      // kit landing impact (compression dip + spring-back), ground
+      // snapping and slope glue live in CityLocomotion.resolveGround.
+      const groundBody = {
+        x: this.walkPos.x,
+        y: this.walkPos.y,
+        z: this.walkPos.z,
+        vx: this.walkVelX,
+        vz: this.walkVelZ,
+        vy: this.walkVy,
+      };
+      this.cityLoco.resolveGround(groundY, groundBody, dt);
+      this.walkPos.y = groundBody.y;
+      this.walkVy = groundBody.vy;
 
       this.walkNearCar = Math.hypot(this.walkPos.x - s.x, this.walkPos.z - s.z) < 5.6;
       if (this.walkNearCar && !this.carCallActive) {
@@ -1842,14 +1914,18 @@ export class DrivingEngine {
       this.camera.lookAt(this._desiredLook);
       this._focusVec.copy(trainState.worldPos);
     } else if (this.walkMode) {
-      const targetFov = 66;
+      const targetFov = 66 + this.cityLoco.fovBonusDeg;
       if (Math.abs(this.camera.fov - targetFov) > 0.05) {
         this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
         this.camera.updateProjectionMatrix();
       }
 
       const headBob = Math.sin(this.walkBobPhase) * 0.042;
-      this.camPos.set(this.walkPos.x, this.walkPos.y + FPS_EYE_HEIGHT_M + headBob, this.walkPos.z);
+      this.camPos.set(
+        this.walkPos.x,
+        this.walkPos.y + FPS_EYE_HEIGHT_M + headBob + this.cityLoco.eyeDip,
+        this.walkPos.z
+      );
 
       const lookYaw = this.walkYaw + this.camOrbitYaw;
       const lookPitch = THREE.MathUtils.clamp(-this.camOrbitPitch, -0.68, 0.68);
@@ -1861,6 +1937,11 @@ export class DrivingEngine {
       );
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this._desiredLook);
+      // TILT LAW: while wall-running the camera rolls toward the wall —
+      // the weapon viewmodel is a camera child, so the gun tilts with
+      // the camera exactly as it does in the kit.
+      const wallRoll = this.cityLoco.camRoll;
+      if (Math.abs(wallRoll) > 0.0005) this.camera.rotateZ(wallRoll);
       this._focusVec.copy(this.walkPos);
     } else {
       const speedAbs = Math.abs(s.forwardSpeed);
