@@ -343,9 +343,11 @@ function assignBodyManifest(
   districtId: string,
   rng: () => number
 ): BodyManifestEntry {
+  // Lite 3 loads only the first 24 bodies (memory) — assign from those.
+  const poolN = getLiteLevel() >= 3 ? 24 : BODY_POOL_MANIFEST.length;
   let totalWeight = 0;
-  const weights = new Float64Array(BODY_POOL_MANIFEST.length);
-  for (let i = 0; i < BODY_POOL_MANIFEST.length; i++) {
+  const weights = new Float64Array(poolN);
+  for (let i = 0; i < poolN; i++) {
     const entry = BODY_POOL_MANIFEST[i];
     const b = entry.build;
     let w = 1.0;
@@ -381,7 +383,7 @@ function assignBodyManifest(
   }
 
   let pickRoll = rng() * totalWeight;
-  for (let i = 0; i < BODY_POOL_MANIFEST.length; i++) {
+  for (let i = 0; i < poolN; i++) {
     pickRoll -= weights[i];
     if (pickRoll <= 0) return BODY_POOL_MANIFEST[i];
   }
@@ -745,7 +747,7 @@ export function buildPedestrianSystem(
     };
 
     // 1. SIDEWALK WALKERS (104 civilians + 20 gang crew members = exact 314 existing cap!)
-    const sidewalkCount = LITE === 2 ? 32 : LITE === 1 ? 52 : 104;
+    const sidewalkCount = LITE === 3 ? 20 : LITE === 2 ? 32 : LITE === 1 ? 52 : 104;
     for (let i = 0; i < sidewalkCount; i++) {
       const civClass = ALL_CLASSES[i % ALL_CLASSES.length];
       const ag = makeBaseAgent('sidewalk', civClass);
@@ -806,7 +808,7 @@ export function buildPedestrianSystem(
       const bs = BUS_STOPS[bIdx];
       const cosR = Math.cos(bs.rotY);
       const sinR = Math.sin(bs.rotY);
-      for (let w = 0; w < (LITE === 2 ? 1 : LITE === 1 ? 2 : 3); w++) {
+      for (let w = 0; w < (LITE >= 2 ? 1 : LITE === 1 ? 2 : 3); w++) {
         const civClass = ALL_CLASSES[(bIdx * 2 + w) % ALL_CLASSES.length];
         const ag = makeBaseAgent('bus_wait', civClass);
         ag.busStopIdx = bIdx;
@@ -831,7 +833,7 @@ export function buildPedestrianSystem(
       const sinY = Math.sin(st.yaw);
       const centerX = st.platWorldX - -4.8 * cosY; // station spline origin X
       const centerZ = st.platWorldZ + -4.8 * sinY; // station spline origin Z
-      for (let p = 0; p < (LITE > 0 ? 6 : 8); p++) {
+      for (let p = 0; p < (LITE === 3 ? 5 : LITE > 0 ? 6 : 8); p++) {
         const isElevated = p < 5;
         const civClass =
           p === 0

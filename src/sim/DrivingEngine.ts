@@ -504,11 +504,13 @@ export class DrivingEngine {
     this.renderer.setPixelRatio(
       this.isSoftwareGl
         ? 1
-        : this.liteLevel === 2
-          ? 0.75
-          : this.liteLevel === 1
-            ? 1
-            : Math.min(window.devicePixelRatio, 2)
+        : this.liteLevel === 3
+          ? 0.6
+          : this.liteLevel === 2
+            ? 0.75
+            : this.liteLevel === 1
+              ? 1
+              : Math.min(window.devicePixelRatio, 2)
     );
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.lite;
@@ -527,7 +529,7 @@ export class DrivingEngine {
       58,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.15,
-      this.stillMode ? 480 : this.liteLevel === 2 ? 900 : 1900
+      this.stillMode ? 480 : this.liteLevel === 3 ? 700 : this.liteLevel === 2 ? 900 : 1900
     );
     this.scene.add(this.camera);
 

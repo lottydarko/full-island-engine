@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { TextureLibrary } from './textures';
+import { getLiteLevel } from './perfMode';
 
 export type HumanBuildType = 'athletic_male' | 'slender_female' | 'stocky_heavy' | 'tall_lean';
 export type HairStyleType =
@@ -1551,7 +1552,11 @@ export function preloadHumanBodyPool(
   if (poolPreloadPromise) return poolPreloadPromise;
   poolLoadStarted = true;
 
-  const queue = [...BODY_POOL_MANIFEST];
+  // Lite 3 (memory notch): load only the first 24 bodies — all 50 parsed
+  // and resident is what gets the tab killed on a 2.7 GB machine. Spawn
+  // assignment is limited to the same 24 (see assignBodyManifest).
+  const queue =
+    getLiteLevel() >= 3 ? BODY_POOL_MANIFEST.slice(0, 24) : [...BODY_POOL_MANIFEST];
   const total = queue.length;
   let completed = 0;
   const CONCURRENCY = 6;
