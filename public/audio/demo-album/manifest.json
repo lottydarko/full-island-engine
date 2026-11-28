@@ -1,0 +1,35 @@
+{
+ "album": "ARCHIVE Demo — Orchestral",
+ "tracks": [
+  {
+   "file": "01-borodin-steppes.mp3",
+   "title": "Borodin — In the Steppes of Central Asia",
+   "durationSec": 458.0
+  },
+  {
+   "file": "02-grieg-mountain-king.mp3",
+   "title": "Grieg — Peer Gynt: In the Hall of the Mountain King",
+   "durationSec": 154.0
+  },
+  {
+   "file": "03-mozart-magic-flute-overture.mp3",
+   "title": "Mozart — The Magic Flute: Overture",
+   "durationSec": 401.0
+  },
+  {
+   "file": "04-beethoven-eroica-scherzo.mp3",
+   "title": "Beethoven — Symphony No. 3 \"Eroica\": Scherzo",
+   "durationSec": 349.0
+  },
+  {
+   "file": "05-brahms-sym3-poco-allegretto.mp3",
+   "title": "Brahms — Symphony No. 3: Poco allegretto",
+   "durationSec": 370.0
+  },
+  {
+   "file": "06-mendelssohn-italian-allegro-vivace.mp3",
+   "title": "Mendelssohn — Symphony No. 4 \"Italian\": Allegro vivace",
+   "durationSec": 463.0
+  }
+ ]
+}

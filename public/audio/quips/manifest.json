@@ -1,0 +1,162 @@
+{
+ "wave_start": [
+  {
+   "file": "wave_start_1.mp3",
+   "ru": "Волна номер... да какая разница. Всех в расход.",
+   "en": "Wave number... who cares. All of them go down.",
+   "durationSec": 3.13
+  },
+  {
+   "file": "wave_start_2.mp3",
+   "ru": "Очередь, пожалуйста. По одному. Шучу — все сразу.",
+   "en": "Form a line, please. One at a time. Kidding — all at once.",
+   "durationSec": 3.03
+  },
+  {
+   "file": "wave_start_3.mp3",
+   "ru": "Опять они. Калуга, ты щедрая.",
+   "en": "Them again. Kaluga, you're generous.",
+   "durationSec": 2.04
+  },
+  {
+   "file": "wave_start_4.mp3",
+   "ru": "Музыка громче. Гости пришли.",
+   "en": "Music up. Guests have arrived.",
+   "durationSec": 2.02
+  }
+ ],
+ "wave_clear": [
+  {
+   "file": "wave_clear_1.mp3",
+   "ru": "Тихо. Подозрительно тихо. Мне нравится.",
+   "en": "Quiet. Suspiciously quiet. I like it.",
+   "durationSec": 2.39
+  },
+  {
+   "file": "wave_clear_2.mp3",
+   "ru": "Волна закрыта. Как отчёт — в срок и без ошибок.",
+   "en": "Wave closed. Like a report — on time, no errors.",
+   "durationSec": 3.37
+  },
+  {
+   "file": "wave_clear_3.mp3",
+   "ru": "Передышка. Перезарядка. Улыбка.",
+   "en": "Breather. Reload. Smile.",
+   "durationSec": 1.94
+  }
+ ],
+ "kill_streak": [
+  {
+   "file": "kill_streak_1.mp3",
+   "ru": "Три подряд. Это уже статистика.",
+   "en": "Three in a row. That's statistics now.",
+   "durationSec": 2.36
+  },
+  {
+   "file": "kill_streak_2.mp3",
+   "ru": "Я не злюсь. Я работаю.",
+   "en": "I'm not angry. I'm working.",
+   "durationSec": 2.0
+  },
+  {
+   "file": "kill_streak_3.mp3",
+   "ru": "Кто-то заказывал тишину? Доставляю.",
+   "en": "Someone ordered silence? Delivering.",
+   "durationSec": 2.11
+  },
+  {
+   "file": "kill_streak_4.mp3",
+   "ru": "Продолжайте. У меня патронов — как у государства долгов.",
+   "en": "Keep coming. I have as much ammo as the state has debt.",
+   "durationSec": 3.54
+  }
+ ],
+ "reload": [
+  {
+   "file": "reload_1.mp3",
+   "ru": "Секунду. Магазин тоже хочет внимания.",
+   "en": "One second. The magazine wants attention too.",
+   "durationSec": 2.51
+  },
+  {
+   "file": "reload_2.mp3",
+   "ru": "Перезарядка. Не умирай без меня.",
+   "en": "Reloading. Don't die without me.",
+   "durationSec": 1.92
+  },
+  {
+   "file": "reload_3.mp3",
+   "ru": "Тишина на две секунды. Цени её.",
+   "en": "Two seconds of quiet. Treasure it.",
+   "durationSec": 2.31
+  }
+ ],
+ "damage": [
+  {
+   "file": "damage_1.mp3",
+   "ru": "Ай. Это было лишнее.",
+   "en": "Ow. That was uncalled for.",
+   "durationSec": 1.72
+  },
+  {
+   "file": "damage_2.mp3",
+   "ru": "Ты только что подписал себе приговор.",
+   "en": "You just signed your own sentence.",
+   "durationSec": 1.87
+  },
+  {
+   "file": "damage_3.mp3",
+   "ru": "Больно? Мне — нет. Уже нет.",
+   "en": "Hurt? Me — no. Not anymore.",
+   "durationSec": 1.74
+  }
+ ],
+ "low_health": [
+  {
+   "file": "low_health_1.mp3",
+   "ru": "Так. Дышим. Мы ещё не закончили.",
+   "en": "Okay. Breathe. We're not done yet.",
+   "durationSec": 2.35
+  },
+  {
+   "file": "low_health_2.mp3",
+   "ru": "Если я упаду — встану злее.",
+   "en": "If I fall, I get up angrier.",
+   "durationSec": 2.04
+  },
+  {
+   "file": "low_health_3.mp3",
+   "ru": "Медицина подождёт. Сначала — вы.",
+   "en": "Medicine can wait. You first.",
+   "durationSec": 2.26
+  }
+ ],
+ "weapon_switch": [
+  {
+   "file": "weapon_switch_1.mp3",
+   "ru": "Сменим инструмент. Оркестр должен играть всё.",
+   "en": "Change of instrument. The orchestra plays everything.",
+   "durationSec": 3.75
+  },
+  {
+   "file": "weapon_switch_2.mp3",
+   "ru": "Этот — для особых гостей.",
+   "en": "This one is for special guests.",
+   "durationSec": 1.7
+  }
+ ],
+ "idle": [
+  {
+   "file": "idle_1.mp3",
+   "ru": "Калуга спит. Я — нет.",
+   "en": "Kaluga sleeps. I don't.",
+   "durationSec": 1.8
+  },
+  {
+   "file": "idle_2.mp3",
+   "ru": "Тишина — тоже музыка. Просто тихая.",
+   "en": "Silence is music too. Just quiet.",
+   "durationSec": 2.59
+  }
+ ]
+}

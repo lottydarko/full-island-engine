@@ -130,11 +130,25 @@ export interface ZombieCivilianTarget {
   z: number;
 }
 
+export interface ZombieSpawnOptions {
+  hp?: number;
+  isSprinter?: boolean;
+  detectRadius?: number;
+  /** Spawn already hunting the player (demo waves). */
+  alerted?: boolean;
+}
+
 export interface ZombieSystemHandles {
   root: THREE.Group;
   agents: ZombieAgent[];
   isReady: () => boolean;
   whenReady: () => Promise<void>;
+  /**
+   * Spawn control (demo waves): create a new agent at a world position at
+   * runtime. The agent is dressed with the shared zombie model/clips as
+   * soon as assets are ready (immediately if they already are).
+   */
+  spawnAgentAt: (x: number, z: number, opts?: ZombieSpawnOptions) => ZombieAgent | null;
   update: (
     dt: number,
     elapsed: number,
@@ -533,8 +547,50 @@ export function buildZombieSystem(
     metalness: 0.05,
   });
 
-  for (let i = 0; i < planned.length; i++) {
-    const sp = planned[i];
+  // Model assets, captured when the async load lands so runtime-spawned
+  // agents (demo waves) can be dressed identically to planned ones.
+  let modelProto: THREE.Object3D | null = null;
+  let modelClips: Partial<Record<ZombieClipKey, THREE.AnimationClip>> = {};
+  let modelNormScale = 1;
+  let modelBoxMinY = 0;
+
+  function dressAgent(ag: ZombieAgent) {
+    if (!modelProto) return;
+    const proxy = ag.root.getObjectByName('ZombieProxy');
+    if (proxy) ag.root.remove(proxy);
+
+    const clone = SkeletonUtils.clone(modelProto) as THREE.Group;
+    clone.scale.setScalar(modelNormScale);
+    // Align feet cleanly onto y = 0
+    clone.position.set(0, -modelBoxMinY * modelNormScale, 0);
+    ag.root.add(clone);
+
+    const mixer = new THREE.AnimationMixer(clone);
+    ag.mixer = mixer;
+    for (const key of Object.keys(CLIP_FILES) as ZombieClipKey[]) {
+      const c = modelClips[key];
+      if (!c) continue;
+      const act = mixer.clipAction(c);
+      if (key === 'death') {
+        act.setLoop(THREE.LoopOnce, 1);
+        act.clampWhenFinished = true;
+      }
+      ag.actions[key] = act;
+    }
+
+    const startClip: ZombieClipKey = ag.isCrawler ? 'crawl' : 'idle';
+    const initAct = ag.actions[startClip] ?? ag.actions.idle;
+    if (initAct) {
+      initAct.reset().play();
+      ag.activeAction = initAct;
+      ag.clipKey = startClip;
+    }
+    // Offset starting phase so groups don't animate in lockstep
+    mixer.update((ag.id % 11) * 0.23);
+  }
+
+  function createAgent(sp: PlannedSpawn): ZombieAgent {
+    const i = agents.length;
     const agRoot = new THREE.Group();
     agRoot.name = `Zombie_${i}`;
     agRoot.position.set(sp.x, sp.y, sp.z);
@@ -613,6 +669,39 @@ export function buildZombieSystem(
       activeAction: null,
       suspicionSprite,
     });
+
+    const ag = agents[agents.length - 1];
+    if (modelProto) dressAgent(ag);
+    return ag;
+  }
+
+  for (const sp of planned) {
+    createAgent(sp);
+  }
+
+  function spawnAgentAt(x: number, z: number, opts?: ZombieSpawnOptions): ZombieAgent | null {
+    if (disposed) return null;
+    const ag = createAgent({
+      x,
+      y: sampleGroundY(x, z),
+      z,
+      zone: 'city',
+      districtId: 'DEMO',
+      isSprinter: opts?.isSprinter ?? false,
+      dormant: false,
+    });
+    if (opts?.hp !== undefined) {
+      ag.hp = opts.hp;
+      ag.maxHp = opts.hp;
+    }
+    if (opts?.detectRadius !== undefined) {
+      ag.detectRadius = opts.detectRadius;
+    }
+    if (opts?.alerted) {
+      ag.alerted = true;
+      ag.suspicion = 1;
+    }
+    return ag;
   }
 
   let assetsReady = false;
@@ -661,39 +750,15 @@ export function buildZombieSystem(
         }
       }
 
+      // Capture for runtime spawns, then dress every existing agent.
+      modelProto = proto;
+      modelClips = clips;
+      modelNormScale = normScale;
+      modelBoxMinY = box.min.y;
+
       for (const ag of agents) {
         if (disposed) return;
-        const proxy = ag.root.getObjectByName('ZombieProxy');
-        if (proxy) ag.root.remove(proxy);
-
-        const clone = SkeletonUtils.clone(proto) as THREE.Group;
-        clone.scale.setScalar(normScale);
-        // Align feet cleanly onto y = 0
-        clone.position.set(0, -box.min.y * normScale, 0);
-        ag.root.add(clone);
-
-        const mixer = new THREE.AnimationMixer(clone);
-        ag.mixer = mixer;
-        for (const key of Object.keys(CLIP_FILES) as ZombieClipKey[]) {
-          const c = clips[key];
-          if (!c) continue;
-          const act = mixer.clipAction(c);
-          if (key === 'death') {
-            act.setLoop(THREE.LoopOnce, 1);
-            act.clampWhenFinished = true;
-          }
-          ag.actions[key] = act;
-        }
-
-        const startClip: ZombieClipKey = ag.isCrawler ? 'crawl' : 'idle';
-        const initAct = ag.actions[startClip] ?? ag.actions.idle;
-        if (initAct) {
-          initAct.reset().play();
-          ag.activeAction = initAct;
-          ag.clipKey = startClip;
-        }
-        // Offset starting phase so groups don't animate in lockstep
-        mixer.update((ag.id % 11) * 0.23);
+        dressAgent(ag);
       }
 
       assetsReady = true;
@@ -1202,6 +1267,7 @@ export function buildZombieSystem(
     agents,
     isReady: () => assetsReady,
     whenReady: () => readyPromise,
+    spawnAgentAt,
     update,
     getRayTargets,
     applyDamage,

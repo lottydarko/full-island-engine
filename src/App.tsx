@@ -16,7 +16,14 @@ import {
 import { DrivingEngine, TelemetrySnapshot } from './sim/DrivingEngine';
 import { MAP_SCALE, METRO_STATIONS, m2w, w2m } from './sim/mapData';
 import { menuMusic } from './sim/menuMusic';
+import { DemoDirector, isDemoMode, type DemoHudState } from './sim/demoMode';
+import { demoAlbum } from './sim/demoAlbum';
+import { DemoOverlay } from './ui/DemoOverlay';
 import { CrtMenuMode, CrtMenuOverlay } from './ui/CrtMenuOverlay';
+
+// Demo mode (?demo=1): arena-only, on foot, endless zombie waves. The
+// main game is untouched when the param is absent.
+const DEMO_MODE = isDemoMode();
 
 const BLUEPRINT_IMAGE_URL = '/assets/tactical-map.png';
 
@@ -107,6 +114,9 @@ export default function App() {
       ? null
       : 'start'
   );
+  const demoDirectorRef = useRef<DemoDirector | null>(null);
+  const demoBegunRef = useRef(false);
+  const [demoHud, setDemoHud] = useState<DemoHudState | null>(null);
   const [crtWarp, setCrtWarp] = useState(true);
   const [muted, setMuted] = useState(false);
 
@@ -192,7 +202,7 @@ export default function App() {
       el,
       (snap) => setTelemetry(snap),
       () => {
-        if (menuModeRef.current === null) {
+        if (menuModeRef.current === null && !DEMO_MODE) {
           setMapExpanded((prev) => !prev);
         }
       }
@@ -219,6 +229,33 @@ export default function App() {
     engine.setPaused(menuModeRef.current !== null);
     engineRef.current = engine;
 
+    // Demo mode: build the wave director and start the demo album (it
+    // plays under menus and gameplay alike; there is no other music in
+    // the demo and no controls for it).
+    let demoRaf = 0;
+    let demoLast = performance.now();
+    if (DEMO_MODE) {
+      const director = new DemoDirector(engine);
+      demoDirectorRef.current = director;
+      demoAlbum.start();
+      const loop = (nowMs: number) => {
+        demoRaf = requestAnimationFrame(loop);
+        const dt = Math.min(0.05, Math.max(0.001, (nowMs - demoLast) / 1000));
+        demoLast = nowMs;
+        if (menuModeRef.current === null && !engine.isPaused()) {
+          if (!demoBegunRef.current) {
+            demoBegunRef.current = true;
+            director.begin();
+          }
+          director.update(dt);
+        }
+        if (demoBegunRef.current) {
+          setDemoHud(director.getHudState());
+        }
+      };
+      demoRaf = requestAnimationFrame(loop);
+    }
+
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         if (mapExpandedRef.current) {
@@ -232,7 +269,7 @@ export default function App() {
       }
       if (menuModeRef.current !== null) return;
       if (e.code === 'KeyM') {
-        setMapExpanded((prev) => !prev);
+        if (!DEMO_MODE) setMapExpanded((prev) => !prev);
       } else if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.code === 'BracketRight') {
         stepZoom(1);
       } else if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.code === 'BracketLeft') {
@@ -243,6 +280,12 @@ export default function App() {
 
     return () => {
       window.removeEventListener('keydown', onKey);
+      if (DEMO_MODE) {
+        cancelAnimationFrame(demoRaf);
+        demoDirectorRef.current?.dispose();
+        demoDirectorRef.current = null;
+        demoAlbum.dispose();
+      }
       engine.dispose();
       engineRef.current = null;
     };
@@ -254,13 +297,16 @@ export default function App() {
 
   // Menu music: the orchestral running list plays while a menu is on
   // screen (boot 'start' or 'paused') and stops in the world. No controls.
+  // In demo mode the menu list never plays — the demo album runs instead.
   useEffect(() => {
+    if (DEMO_MODE) return;
     if (menuMode !== null) menuMusic.start();
     else menuMusic.stop();
   }, [menuMode]);
 
   useEffect(() => {
-    menuMusic.setMuted(muted);
+    if (DEMO_MODE) demoAlbum.setMuted(muted);
+    else menuMusic.setMuted(muted);
   }, [muted]);
 
   // Controller-only flow: A or Start on the pad enters the world from the
@@ -381,7 +427,7 @@ export default function App() {
       />
 
       {/* TOP-LEFT: District Only — appears on entry/change and fades out moderately quickly */}
-      {!menuMode && (
+      {!menuMode && !DEMO_MODE && (
         <div
           className={`pointer-events-none fixed top-5 left-6 z-10 transition-opacity duration-700 ${
             districtVisible ? 'opacity-100' : 'opacity-0'
@@ -396,7 +442,7 @@ export default function App() {
       )}
 
       {/* ON-SCREEN DIRECTIONAL POINTERS (CAR CALL + STATION NAVIGATION) */}
-      {!menuMode && !mapExpanded && (telemetry.navActive || (telemetry.walkMode && telemetry.carCallActive)) && (
+      {!menuMode && !DEMO_MODE && !mapExpanded && (telemetry.navActive || (telemetry.walkMode && telemetry.carCallActive)) && (
         <div className="pointer-events-none fixed top-6 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2">
           {telemetry.walkMode && telemetry.carCallActive && (
             <div className="flex items-center gap-2.5 px-3.5 py-1.5 rounded bg-slate-950/85 border border-amber-400/55 shadow-lg backdrop-blur-sm">
@@ -479,7 +525,7 @@ export default function App() {
       )}
 
       {/* BOTTOM-LEFT: Zoomable Smaller-Radius Minimap + On-Foot Call Car Button */}
-      {!menuMode && (
+      {!menuMode && !DEMO_MODE && (
         <div className="fixed bottom-5 left-5 z-10 flex flex-col items-start gap-2">
           {telemetry.walkMode && (
             <div className="flex items-center gap-1.5">
@@ -677,7 +723,7 @@ export default function App() {
       )}
 
       {/* EXPANDED INTERACTIVE MAP & LEGEND SELECTOR */}
-      {mapExpanded && (
+      {mapExpanded && !DEMO_MODE && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center bg-black/80 p-4 md:p-6"
           onClick={() => setMapExpanded(false)}
@@ -974,6 +1020,11 @@ export default function App() {
 
       {/* Controller connected: this is a pad-first game — hide the mouse cursor */}
       {telemetry.gamepadConnected && <style>{'*{cursor:none !important}'}</style>}
+
+      {/* DEMO HUD (arena demo only) */}
+      {DEMO_MODE && !menuMode && demoHud && (
+        <DemoOverlay hud={demoHud} onRestart={() => window.location.reload()} />
+      )}
 
       {/* 3D FLOATING CRT MENU (START ON BOOT, PAUSED ON ESC) */}
       {menuMode !== null && (

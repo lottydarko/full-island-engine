@@ -58,6 +58,17 @@ import {
 } from './zombieSystem';
 import { buildCrimeDirector, CrimeDirectorHandles } from './crimeDirector';
 import { buildRadioSystem, RadioSystemHandles } from './radioSystem';
+import {
+  buildDemoArena,
+  createDemoCrimeStub,
+  createDemoMetroStub,
+  createDemoPedestrianStub,
+  createDemoRadioStub,
+  createDemoTrafficStub,
+  DEMO_SPAWN,
+  demoGroundHeightAt,
+  isDemoMode,
+} from './demoMode';
 
 export type CameraPreset = 'chase' | 'close' | 'hood';
 
@@ -487,6 +498,10 @@ export class DrivingEngine {
   private isMapExpandedCheck?: () => boolean;
   private navTarget: { x: number; z: number; label: string } | null = null;
   private carRadio = new CarRadio();
+  /** Demo mode (?demo=1): on foot only — traffic/pedestrian/metro/crime/
+   *  radio systems are never constructed (no-op stubs instead), driving
+   *  and the car are disabled, and the arena is the whole world. */
+  private demoActive = false;
   private lastRadioRetry = 0;
 
   // Zero-GC reusable math objects
@@ -515,6 +530,7 @@ export class DrivingEngine {
     this.isSoftwareGl = detectSoftwareWebGL();
     this.liteLevel = getLiteLevel();
     this.lite = this.liteLevel > 0;
+    this.demoActive = isDemoMode();
     this.carRadio.onAnnounce = (msg) => this.setActionToast(msg, 2.6);
 
     // 1. Renderer setup (ACES Filmic Tone Mapping + Controlled Dark Exposure!)
@@ -626,32 +642,47 @@ export class DrivingEngine {
     this.infrastructure = buildInfrastructureSystem(this.collisionWorld);
     this.scene.add(this.infrastructure.root);
 
-    this.metro = buildMetroSystem(
-      this.textures,
-      this.collisionWorld,
-      this.interiorRegistry,
-      archipelagoCallbacks
-    );
+    this.metro = this.demoActive
+      ? createDemoMetroStub()
+      : buildMetroSystem(
+          this.textures,
+          this.collisionWorld,
+          this.interiorRegistry,
+          archipelagoCallbacks
+        );
     this.scene.add(this.metro.root);
 
-    this.traffic = buildTrafficSystem(this.textures, this.collisionWorld);
+    this.traffic = this.demoActive
+      ? createDemoTrafficStub()
+      : buildTrafficSystem(this.textures, this.collisionWorld);
     this.scene.add(this.traffic.root);
 
     this.tireTrails = createTireTrailSystem();
     this.scene.add(this.tireTrails.root);
 
-    this.pedestrians = buildPedestrianSystem(
-      this.textures,
-      this.metro.getStationInfos(),
-      this.collisionWorld
-    );
+    this.pedestrians = this.demoActive
+      ? createDemoPedestrianStub()
+      : buildPedestrianSystem(
+          this.textures,
+          this.metro.getStationInfos(),
+          this.collisionWorld
+        );
     this.scene.add(this.pedestrians.root);
 
     this.zombies = buildZombieSystem(this.collisionWorld);
     this.scene.add(this.zombies.root);
 
+    if (this.demoActive) {
+      buildDemoArena(this.scene, this.collisionWorld);
+    }
+
     this.car = createHeroCar(this.textures, this.isSoftwareGl);
     this.scene.add(this.car.root);
+    if (this.demoActive) {
+      // On foot only: the hero car exists for the (gated) driving code
+      // paths but is never visible or reachable in the demo.
+      this.car.root.visible = false;
+    }
 
     // Faint live running city reflection CubeCamera on hero car paint & glass (hardware WebGL only)
     if (!this.isSoftwareGl) {
@@ -679,9 +710,13 @@ export class DrivingEngine {
 
     this.fpsWeaponFxPool = new SharedWeaponFxPool(24);
     this.scene.add(this.fpsWeaponFxPool.root);
-    this.crimeDirector = buildCrimeDirector(this.collisionWorld, this.fpsWeaponFxPool);
+    this.crimeDirector = this.demoActive
+      ? createDemoCrimeStub()
+      : buildCrimeDirector(this.collisionWorld, this.fpsWeaponFxPool);
     this.scene.add(this.crimeDirector.root);
-    this.radio = buildRadioSystem(this.textures, this.collisionWorld, this.interiorRegistry);
+    this.radio = this.demoActive
+      ? createDemoRadioStub()
+      : buildRadioSystem(this.textures, this.collisionWorld, this.interiorRegistry);
     this.scene.add(this.radio.root);
     this.fpsWeaponView = createFpsWeaponView(this.camera, {
       getRayTargets: (origin, radiusM) => this.getFpsRayTargets(origin, radiusM),
@@ -709,6 +744,11 @@ export class DrivingEngine {
     }
 
     this.bindEvents();
+    if (this.demoActive) {
+      // Start on foot inside the arena (the demo director re-teleports
+      // and starts wave 1 when the player enters the world).
+      this.teleportOnFoot(DEMO_SPAWN.x, DEMO_SPAWN.z, DEMO_SPAWN.yawDeg);
+    }
     this.lastTimestamp = performance.now();
     (window as unknown as { __islandEngine?: DrivingEngine }).__islandEngine = this;
     if (this.stillMode) {
@@ -724,6 +764,47 @@ export class DrivingEngine {
 
   public getZombies(): ZombieSystemHandles {
     return this.zombies;
+  }
+
+  // --- Demo-mode accessors (used by the demo director / extra weapons) ---
+  public isDemoActive(): boolean {
+    return this.demoActive;
+  }
+
+  public getCamera(): THREE.PerspectiveCamera {
+    return this.camera;
+  }
+
+  public getScene(): THREE.Scene {
+    return this.scene;
+  }
+
+  public getCollisionWorld(): CollisionWorld {
+    return this.collisionWorld;
+  }
+
+  public getWalkPosition(): THREE.Vector3 {
+    return this.walkPos;
+  }
+
+  public getPlayerHealth(): number {
+    return this.physics ? this.physics.state.health : 100;
+  }
+
+  /** Place the on-foot player at a world position (same state changes as
+   *  the archipelago teleport callback). */
+  public teleportOnFoot(x: number, z: number, yawDeg: number) {
+    this.trainMode = false;
+    this.metro?.setRiderMode(false, x, z);
+    this.walkMode = true;
+    this.walkPos.set(x, 0, z);
+    this.walkVy = 0;
+    this.resetWalkLocomotion();
+    this.walkYaw = THREE.MathUtils.degToRad(yawDeg);
+    this.camOrbitYaw = 0;
+    this.camOrbitPitch = 0;
+    this.fpsBridge.mode = 'onFoot';
+    this.fpsBridge.hooks?.onEnterOnFoot(this.walkPos, this.walkYaw);
   }
 
   public getCrimeDirector(): CrimeDirectorHandles {
@@ -1119,6 +1200,7 @@ export class DrivingEngine {
   }
 
   public stepOutOnFoot(): boolean {
+    if (this.demoActive) return false;
     if (this.trainMode) {
       const trState = this.metro.getOperatedTrainState();
       if (!trState.doorsOpen) {
@@ -1165,6 +1247,7 @@ export class DrivingEngine {
   }
 
   public enterCar() {
+    if (this.demoActive) return;
     if (this.trainMode) {
       this.trainMode = false;
       const s = this.physics.state;
@@ -1184,6 +1267,7 @@ export class DrivingEngine {
   }
 
   public toggleTrainMode(): boolean {
+    if (this.demoActive) return false;
     if (this.trainMode) {
       return this.stepOutOnFoot();
     }
@@ -1209,6 +1293,7 @@ export class DrivingEngine {
   }
 
   public callCar(): boolean {
+    if (this.demoActive) return false;
     if (this.trainMode) {
       this.setActionToast('Cannot call car from inside the train');
       return false;
@@ -1681,51 +1766,57 @@ export class DrivingEngine {
         ? { throttle: 0, brake: 0.4, steer: 0, handbrake: true }
         : input;
 
-    this.physics.step(
-      dt,
-      carInput,
-      0.93,
-      this.collisionWorld,
-      this.traffic.resolvePlayerTrafficCollision
-    );
+    if (!this.demoActive) {
+      this.physics.step(
+        dt,
+        carInput,
+        0.93,
+        this.collisionWorld,
+        this.traffic.resolvePlayerTrafficCollision
+      );
+    }
 
     const s = this.physics.state;
 
     // 2. Sync Black Hero Car Transform, Flowing Water-Film Mechanics, Damage Visuals & Lamps
-    this.car.root.position.set(s.x, s.y, s.z);
-    this.car.root.rotation.y = s.heading;
-    this.car.setBrakeReverse(s.isBraking, s.isReversing);
-    this.car.updateVisuals(
-      s.steerAngle,
-      s.wheelSpinDelta,
-      s.pitch,
-      s.roll,
-      s.heave,
-      this.elapsed,
-      s.forwardSpeed,
-      s.yawRate * Math.min(24, Math.abs(s.forwardSpeed)) * 0.14
-    );
-    this.car.applyDamageVisuals(
-      s.damageFront,
-      s.damageRear,
-      s.damageLeft,
-      s.damageRight,
-      s.health,
-      this.elapsed,
-      dt
-    );
+    if (!this.demoActive) {
+      this.car.root.position.set(s.x, s.y, s.z);
+      this.car.root.rotation.y = s.heading;
+      this.car.setBrakeReverse(s.isBraking, s.isReversing);
+      this.car.updateVisuals(
+        s.steerAngle,
+        s.wheelSpinDelta,
+        s.pitch,
+        s.roll,
+        s.heave,
+        this.elapsed,
+        s.forwardSpeed,
+        s.yawRate * Math.min(24, Math.abs(s.forwardSpeed)) * 0.14
+      );
+      this.car.applyDamageVisuals(
+        s.damageFront,
+        s.damageRear,
+        s.damageLeft,
+        s.damageRight,
+        s.health,
+        this.elapsed,
+        dt
+      );
+    }
 
     // 3. Stamp Persistent Wet Grass Tracks & Varied Asphalt Streaks
-    this.tireTrails.update(
-      s.x,
-      s.y,
-      s.z,
-      s.heading,
-      s.forwardSpeed,
-      s.slipRatio,
-      s.isBraking,
-      s.surface
-    );
+    if (!this.demoActive) {
+      this.tireTrails.update(
+        s.x,
+        s.y,
+        s.z,
+        s.heading,
+        s.forwardSpeed,
+        s.slipRatio,
+        s.isBraking,
+        s.surface
+      );
+    }
 
     // 4. Update Walkable 3-Car Autopilot Metro Trains + Rider Walk/Sit/Platform-Exit Controls!
     if (this.trainMode) {
@@ -1838,7 +1929,28 @@ export class DrivingEngine {
         Math.abs(this.walkPos.x - 1865) < 13.4 &&
         Math.abs(this.walkPos.z + 475) < 13.4;
 
-      if (inArkVault) {
+      // Demo arena ground: flat floor + standable block tops (ledges).
+      // Blocks stay solid from the sides via resolveCircle, except when
+      // the player is already standing on a ledge top at this spot.
+      const demoGroundY = this.demoActive
+        ? demoGroundHeightAt(this.walkPos.x, this.walkPos.z)
+        : null;
+
+      if (demoGroundY !== null) {
+        groundY = demoGroundY;
+        const ledge = this.collisionWorld.sampleLedgeHeight(this.walkPos.x, this.walkPos.z);
+        if (ledge.height > 0) {
+          groundY = Math.max(groundY, groundY + ledge.height);
+        }
+        const onLedgeTop = ledge.height > 0 && this.walkPos.y >= groundY - 0.25;
+        if (!onLedgeTop && this.walkPos.y < groundY + 3.0) {
+          const hitCol = this.collisionWorld.resolveCircle(this.walkPos.x, this.walkPos.z, 0.45);
+          if (hitCol.hit) {
+            this.walkPos.x = hitCol.x;
+            this.walkPos.z = hitCol.z;
+          }
+        }
+      } else if (inArkVault) {
         groundY = -22.0;
         this.walkPos.x = THREE.MathUtils.clamp(this.walkPos.x, 1852.2, 1877.8);
         this.walkPos.z = THREE.MathUtils.clamp(this.walkPos.z, -487.8, -462.2);
@@ -2190,13 +2302,13 @@ export class DrivingEngine {
       this.pedestrians.getHiddenHeat()
     );
 
-    if (this.elapsed - this.lastRadioRetry > 1.5) {
+    if (!this.demoActive && this.elapsed - this.lastRadioRetry > 1.5) {
       this.lastRadioRetry = this.elapsed;
       this.carRadio.retryTick();
     }
 
     // 7b. Faint Live Running City Reflections on the Hero Car (throttled every 3rd frame for smooth 60fps!)
-    if (this.carCubeCam && !this.trainMode && !this.isSoftwareGl && !isLightBuild()) {
+    if (this.carCubeCam && !this.demoActive && !this.trainMode && !this.isSoftwareGl && !isLightBuild()) {
       this.envFrameCounter = (this.envFrameCounter + 1) % 3;
       if (this.envFrameCounter === 0) {
         this.carCubeCam.position.set(s.x, s.y + 1.18, s.z);
