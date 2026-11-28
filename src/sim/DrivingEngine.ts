@@ -4,6 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { isLiteMode } from './perfMode';
 import { createTextureLibrary, TextureLibrary } from './textures';
 import {
   CollisionWorld,
@@ -335,6 +336,7 @@ export class DrivingEngine {
   private composer: EffectComposer | null = null;
   private motionPass: ShaderPass | null = null;
   private isSoftwareGl: boolean;
+  private lite: boolean;
 
   private textures: TextureLibrary;
   private collisionWorld: CollisionWorld;
@@ -486,10 +488,11 @@ export class DrivingEngine {
     this.onToggleMap = onToggleMap;
 
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.lite = isLiteMode();
 
     // 1. Renderer setup (ACES Filmic Tone Mapping + Controlled Dark Exposure!)
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.lite,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: this.stillMode,
     });
@@ -497,10 +500,10 @@ export class DrivingEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
+      this.isSoftwareGl || this.lite ? 1 : Math.min(window.devicePixelRatio, 2)
     );
     this.renderer.setSize(container.clientWidth, container.clientHeight);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.lite;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
@@ -521,7 +524,7 @@ export class DrivingEngine {
     this.scene.add(this.camera);
 
     // 4. Ultra-Restrained Post-Processing (High threshold 1.45 prevents ANY blinding reflection fireball!)
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && !this.lite) {
       const composer = new EffectComposer(this.renderer);
       composer.addPass(new RenderPass(this.scene, this.camera));
 
