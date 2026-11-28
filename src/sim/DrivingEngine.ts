@@ -474,6 +474,7 @@ export class DrivingEngine {
   private onMapZoomDelta?: (delta: number) => void;
   private onMapLegendNav?: (delta: number) => void;
   private onMapLegendConfirm?: () => void;
+  private onMapPan?: (lx: number, ly: number, dt: number) => void;
   private isMapExpandedCheck?: () => boolean;
   private navTarget: { x: number; z: number; label: string } | null = null;
   private carRadio = new CarRadio();
@@ -984,11 +985,13 @@ export class DrivingEngine {
     onZoomDelta?: (delta: number) => void;
     onLegendNav?: (delta: number) => void;
     onLegendConfirm?: () => void;
+    onPan?: (lx: number, ly: number, dt: number) => void;
     isExpanded?: () => boolean;
   }) {
     this.onMapZoomDelta = cbs.onZoomDelta;
     this.onMapLegendNav = cbs.onLegendNav;
     this.onMapLegendConfirm = cbs.onLegendConfirm;
+    this.onMapPan = cbs.onPan;
     this.isMapExpandedCheck = cbs.isExpanded;
   }
 
@@ -1433,12 +1436,18 @@ export class DrivingEngine {
     if (activePad) {
       const lx = activePad.axes[0] ?? 0;
       const ly = activePad.axes[1] ?? 0;
-      if (Math.abs(lx) > 0.1) {
+      // While the big map is open the left stick pans the map instead of
+      // steering/walking, and drive inputs are parked (see the return).
+      const mapOpenEarly = Boolean(this.isMapExpandedCheck?.());
+      if (mapOpenEarly && (Math.abs(lx) > 0.12 || Math.abs(ly) > 0.12)) {
+        this.onMapPan?.(lx, ly, dt);
+      }
+      if (!mapOpenEarly && Math.abs(lx) > 0.1) {
         const mag = (Math.abs(lx) - 0.1) / 0.9;
         steer = -Math.sign(lx) * Math.pow(mag, 1.35);
         this.hasDriven = true;
       }
-      if ((this.trainMode || this.walkMode) && Math.abs(ly) > 0.12) {
+      if (!mapOpenEarly && (this.trainMode || this.walkMode) && Math.abs(ly) > 0.12) {
         const magY = (Math.abs(ly) - 0.12) / 0.88;
         if (ly < 0) throttle = Math.max(throttle, magY);
         else brake = Math.max(brake, magY);
@@ -1446,12 +1455,12 @@ export class DrivingEngine {
 
       const rt = activePad.buttons[7]?.value ?? 0;
       const lt = activePad.buttons[6]?.value ?? 0;
-      if (rt > 0.04) {
+      if (!mapOpenEarly && rt > 0.04) {
         throttle = Math.max(throttle, rt);
         this.hasDriven = true;
         this.audio.start();
       }
-      if (lt > 0.04) {
+      if (!mapOpenEarly && lt > 0.04) {
         brake = Math.max(brake, lt);
         this.hasDriven = true;
         this.audio.start();
@@ -1474,6 +1483,11 @@ export class DrivingEngine {
       if (Math.abs(ry) > stickDeadzone) {
         const normY = (Math.abs(ry) - stickDeadzone) / (1 - stickDeadzone);
         targetPitchVel = Math.sign(ry) * Math.pow(normY, 1.35) * 3.4;
+      }
+
+      if (mapOpenEarly) {
+        targetYawVel = 0;
+        targetPitchVel = 0;
       }
 
       this.camYawVel = THREE.MathUtils.damp(this.camYawVel, targetYawVel, 16, dt);
@@ -1530,6 +1544,7 @@ export class DrivingEngine {
       }
       if (isJustPressed(11)) this.recenterCamera();
       if (isJustPressed(4)) this.onToggleMap?.();
+      if (mapOpen && isJustPressed(1)) this.onToggleMap?.();
       if (isJustPressed(5)) {
         if (this.walkMode || this.trainMode) this.fpsWeaponView.triggerReload();
         else this.resetToNearestRoad();
@@ -1545,6 +1560,16 @@ export class DrivingEngine {
     } else {
       this.camYawVel = THREE.MathUtils.damp(this.camYawVel, 0, 12, dt);
       this.camPitchVel = THREE.MathUtils.damp(this.camPitchVel, 0, 12, dt);
+    }
+
+    // Browsing the big map parks the car / holds the walker: no driving
+    // off while you pick a destination. (On foot brake would read as
+    // walk-backward, so there it is zero + handbrake instead.)
+    if (this.isMapExpandedCheck?.()) {
+      throttle = 0;
+      brake = this.walkMode || this.trainMode ? 0 : 0.4;
+      steer = 0;
+      handbrake = true;
     }
 
     return { throttle, brake, steer, handbrake };

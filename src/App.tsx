@@ -169,6 +169,7 @@ export default function App() {
   menuModeRef.current = menuMode;
   const mapExpandedRef = useRef(mapExpanded);
   mapExpandedRef.current = mapExpanded;
+  const expandedZoomRef = useRef(2.0);
 
   const stepZoom = (delta: number) => {
     if (mapExpandedRef.current) {
@@ -204,6 +205,13 @@ export default function App() {
       onLegendConfirm: () => {
         const st = METRO_STATIONS[legendSelIdxRef.current];
         if (st) navigateToStationRef.current(st);
+      },
+      onPan: (lx, ly, dt) => {
+        const zoom = expandedZoomRef.current;
+        setMapFocusPct((prev) => ({
+          leftPct: Math.max(-20, Math.min(220, prev.leftPct + (lx * 55 * dt) / zoom)),
+          topPct: Math.max(-20, Math.min(130, prev.topPct + (ly * 55 * dt) / zoom)),
+        }));
       },
       isExpanded: () => mapExpandedRef.current,
     });
@@ -241,6 +249,26 @@ export default function App() {
 
   useEffect(() => {
     engineRef.current?.setPaused(menuMode !== null);
+  }, [menuMode]);
+
+  // Controller-only flow: A or Start on the pad enters the world from the
+  // boot / pause menu — no mouse click needed.
+  useEffect(() => {
+    if (menuMode === null) return;
+    let prev = false;
+    const id = window.setInterval(() => {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      let pressed = false;
+      for (const p of pads) {
+        if (p && (p.buttons[0]?.pressed || p.buttons[9]?.pressed)) {
+          pressed = true;
+          break;
+        }
+      }
+      if (pressed && !prev) setMenuMode(null);
+      prev = pressed;
+    }, 90);
+    return () => window.clearInterval(id);
   }, [menuMode]);
 
   // Center expanded map cleanly around player when first opened
@@ -322,6 +350,7 @@ export default function App() {
   const minimapTyPct = 50 - minimapZoom * playerPct.topPct;
 
   const expandedZoom = MAP_ZOOM_LEVELS[expandedZoomIdx];
+  expandedZoomRef.current = expandedZoom;
   const expandedTxPct = 50 - expandedZoom * mapFocusPct.leftPct;
   const expandedTyPct = 50 - expandedZoom * mapFocusPct.topPct;
 
@@ -920,7 +949,7 @@ export default function App() {
                     </button>
                   ) : (
                     <div className="text-[10px] leading-relaxed text-slate-400">
-                      Controller: D-pad ↑↓ to pick, A to navigate. Mouse: click a
+                      Controller: left stick pans, D-pad ↑↓ picks a station, A navigates, B closes. Mouse: click a
                       station or its pin on the map.
                     </div>
                   )}
@@ -930,6 +959,9 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Controller connected: this is a pad-first game — hide the mouse cursor */}
+      {telemetry.gamepadConnected && <style>{'*{cursor:none !important}'}</style>}
 
       {/* 3D FLOATING CRT MENU (START ON BOOT, PAUSED ON ESC) */}
       {menuMode !== null && (
