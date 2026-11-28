@@ -1872,27 +1872,28 @@ export const LANDMARKS: LandmarkPoint[] = [
 
 // =========================================================================
 // FULL PUBLIC TRANSPORTATION LOOP: 18 CURBSIDE BUS STOPS CONNECTING ALL 4 DISTRICTS & METRO STATIONS!
-// Placed cleanly on curbside sidewalks outside road ribbons (zero road obstruction!)
+// Placed on curbside sidewalks outside the road ribbons — verified by
+// scripts/check-bus-stops.mts (10 stops were ON the asphalt until Nov 28, 2026).
 // =========================================================================
 export const BUS_STOPS: BusStopSpec[] = [
   { id: 'bs_1', name: 'Central Reliquary North', cyrillic: 'РЕЛИКВАРИЙ СЕВЕР', routes: 'М1 · 47', x: m2w(21), z: m2w(-170), rotY: -Math.PI * 0.5 },
-  { id: 'bs_2', name: 'Commercial · Casino Row', cyrillic: 'ТОРГОВАЯ · КАЗИНО', routes: 'М1 · 08', x: m2w(-430), z: m2w(-347), rotY: 0 },
+  { id: 'bs_2', name: 'Commercial · Casino Row', cyrillic: 'ТОРГОВАЯ · КАЗИНО', routes: 'М1 · 08', x: m2w(-413.7), z: m2w(-350.3), rotY: 0 },
   { id: 'bs_3', name: 'West Avenue · Market 24/7', cyrillic: 'ЗАПАДНЫЙ ПРОСПЕКТ', routes: 'М2 · 08', x: m2w(-525), z: m2w(-21), rotY: 0 },
   { id: 'bs_4', name: 'District 2 · Parks & Flats', cyrillic: 'СЕКТОР-2 · ПАРКИ', routes: '47 · 99', x: m2w(240), z: m2w(-532), rotY: 0 },
-  { id: 'bs_5', name: 'Soviet Monument Plaza', cyrillic: 'ПЛОЩАДЬ МОНУМЕНТА', routes: 'М1 · М2', x: m2w(220), z: m2w(-21), rotY: 0 },
-  { id: 'bs_6', name: 'East Avenue · Sector 2', cyrillic: 'ВОСТОЧНЫЙ ПР.', routes: 'М2 · 99', x: m2w(480), z: m2w(21), rotY: Math.PI },
+  { id: 'bs_5', name: 'Soviet Monument Plaza', cyrillic: 'ПЛОЩАДЬ МОНУМЕНТА', routes: 'М1 · М2', x: m2w(210.5), z: m2w(-30.5), rotY: 0 },
+  { id: 'bs_6', name: 'East Avenue · Sector 2', cyrillic: 'ВОСТОЧНЫЙ ПР.', routes: 'М2 · 99', x: m2w(493.7), z: m2w(34.7), rotY: Math.PI },
   { id: 'bs_7', name: 'Transit Hub South', cyrillic: 'ТРАНЗИТ ЮГ', routes: 'М1 · 12', x: m2w(-21), z: m2w(195), rotY: Math.PI * 0.5 },
-  { id: 'bs_8', name: 'Reinstach Prison Gate', cyrillic: 'РЕЙНШТАХ · ПОСТ', routes: '12 · 99', x: m2w(-21), z: m2w(460), rotY: Math.PI * 0.5 },
-  { id: 'bs_9', name: 'Dense Urban St. · Railyard', cyrillic: 'ПЛОТНАЯ · ДЕПО-4', routes: '12 · 47', x: m2w(420), z: m2w(268), rotY: 0 },
+  { id: 'bs_8', name: 'Reinstach Prison Gate', cyrillic: 'РЕЙНШТАХ · ПОСТ', routes: '12 · 99', x: m2w(-21), z: m2w(469.5), rotY: Math.PI * 0.5 },
+  { id: 'bs_9', name: 'Dense Urban St. · Railyard', cyrillic: 'ПЛОТНАЯ · ДЕПО-4', routes: '12 · 47', x: m2w(409.6), z: m2w(263.1), rotY: 0 },
   { id: 'bs_10', name: 'Metro Transfer · North Gate', cyrillic: 'МЕТРО СЕВЕРНЫЙ ПОСТ', routes: 'М1 · 47 · [M]', x: m2w(21), z: m2w(-735), rotY: -Math.PI * 0.5 },
   { id: 'bs_11', name: 'Metro Transfer · West Promenade', cyrillic: 'МЕТРО ЗАПАДНАЯ', routes: '08 · 99 · [M]', x: m2w(-738), z: m2w(-215), rotY: -Math.PI * 0.5 },
-  { id: 'bs_12', name: 'NE Residential Ring', cyrillic: 'СЕВЕРО-ВОСТ. КВАРТАЛ', routes: '47 · 99', x: m2w(445), z: m2w(-155), rotY: -Math.PI * 0.5 },
+  { id: 'bs_12', name: 'NE Residential Ring', cyrillic: 'СЕВЕРО-ВОСТ. КВАРТАЛ', routes: '47 · 99', x: m2w(454.5), z: m2w(-155), rotY: -Math.PI * 0.5 },
   // 6 Additional Metro Transfer & District Loop Stops for full island transit loop!
-  { id: 'bs_13', name: 'Metro Transfer · NE Sector 2', cyrillic: 'МЕТРО СЕКТОР-2', routes: '47 · 99 · [M]', x: m2w(722), z: m2w(-505), rotY: Math.PI * 0.5 },
-  { id: 'bs_14', name: 'Metro Transfer · East Coast', cyrillic: 'МЕТРО ВОСТОК', routes: 'М2 · 99 · [M]', x: m2w(725), z: m2w(135), rotY: Math.PI * 0.5 },
-  { id: 'bs_15', name: 'Metro Transfer · Railyard Docks', cyrillic: 'МЕТРО ДЕПО-4 · ДОКИ', routes: '12 · 99 · [M]', x: m2w(520), z: m2w(658), rotY: Math.PI },
+  { id: 'bs_13', name: 'Metro Transfer · NE Sector 2', cyrillic: 'МЕТРО СЕКТОР-2', routes: '47 · 99 · [M]', x: m2w(709.9), z: m2w(-502.8), rotY: Math.PI * 0.5 },
+  { id: 'bs_14', name: 'Metro Transfer · East Coast', cyrillic: 'МЕТРО ВОСТОК', routes: 'М2 · 99 · [M]', x: m2w(728.1), z: m2w(139.6), rotY: Math.PI * 0.5 },
+  { id: 'bs_15', name: 'Metro Transfer · Railyard Docks', cyrillic: 'МЕТРО ДЕПО-4 · ДОКИ', routes: '12 · 99 · [M]', x: m2w(520), z: m2w(672.7), rotY: Math.PI },
   { id: 'bs_16', name: 'Metro Transfer · South Ferry', cyrillic: 'МЕТРО ЮЖНЫЙ ПАРОМ', routes: '12 · 99 · [M]', x: m2w(-180), z: m2w(685), rotY: Math.PI },
-  { id: 'bs_17', name: 'Cyber Arcade · District 1', cyrillic: 'КИБЕР-АРКАДА · Р-1', routes: 'М1 · 08', x: m2w(-210), z: m2w(-228), rotY: Math.PI },
+  { id: 'bs_17', name: 'Cyber Arcade · District 1', cyrillic: 'КИБЕР-АРКАДА · Р-1', routes: 'М1 · 08', x: m2w(-194.6), z: m2w(-221.6), rotY: Math.PI },
   { id: 'bs_18', name: 'District 3 · Garrison Access', cyrillic: 'РАЙОН-3 · ГАРНИЗОН', routes: 'М2 · 12', x: m2w(-305), z: m2w(21), rotY: Math.PI },
 ];
 

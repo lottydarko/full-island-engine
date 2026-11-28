@@ -14,25 +14,31 @@ import {
   X,
 } from 'lucide-react';
 import { DrivingEngine, TelemetrySnapshot } from './sim/DrivingEngine';
-import { MAP_SCALE, METRO_STATIONS, w2m } from './sim/mapData';
+import { MAP_SCALE, METRO_STATIONS, m2w, w2m } from './sim/mapData';
 import { CrtMenuMode, CrtMenuOverlay } from './ui/CrtMenuOverlay';
 
-const BLUEPRINT_IMAGE_URL =
-  '/assets/aistudio/Gemini_Generated_Image_28lsl228lsl228ls_ce269edc.jpeg';
+const BLUEPRINT_IMAGE_URL = '/assets/tactical-map.png';
 
 const MAP_ZOOM_LEVELS = [1.0, 1.4, 2.0, 2.8, 3.8, 5.2];
 const DEFAULT_MINIMAP_ZOOM_IDX = 3; // 2.8x smaller default radius
 const DEFAULT_EXPANDED_ZOOM_IDX = 2; // 2.0x focused radius when inspecting map
 
-function bpToPct(bpX: number, bpZ: number): { leftPct: number; topPct: number } {
+// The tactical map (scripts/render-tactical-map.py) is drawn from the
+// game's own land/road/station data over this exact world rectangle, so
+// world -> percent is a plain linear map and markers line up with the
+// streets by construction. North is up: world -Z is the top edge.
+// MAP_RECT must match the render script.
+const MAP_RECT = { minX: -850, maxX: 2605, minZ: -770, maxZ: 849 };
+
+function worldToPct(worldX: number, worldZ: number): { leftPct: number; topPct: number } {
   return {
-    leftPct: 3.8 + ((bpX + 1000) / 2000) * 92.4,
-    topPct: 8.5 + ((bpZ + 1000) / 2000) * 87.0,
+    leftPct: ((worldX - MAP_RECT.minX) / (MAP_RECT.maxX - MAP_RECT.minX)) * 100,
+    topPct: ((worldZ - MAP_RECT.minZ) / (MAP_RECT.maxZ - MAP_RECT.minZ)) * 100,
   };
 }
 
-function worldToPct(worldX: number, worldZ: number): { leftPct: number; topPct: number } {
-  return bpToPct(w2m(worldX), w2m(worldZ));
+function bpToPct(bpX: number, bpZ: number): { leftPct: number; topPct: number } {
+  return worldToPct(m2w(bpX), m2w(bpZ));
 }
 
 export default function App() {

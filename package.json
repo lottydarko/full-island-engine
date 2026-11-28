@@ -7,6 +7,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
+    "check:bus": "tsx scripts/check-bus-stops.mts",
     "build:light": "LIGHT_BUILD=1 vite build --outDir dist-light",
     "preview:light": "vite preview --outDir dist-light --port 4174",
     "clean": "rm -rf dist server.js",
