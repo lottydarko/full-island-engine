@@ -6,6 +6,11 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    define: {
+      // Set by `npm run build:light` — bakes the lightest performance
+      // profile into that bundle (see src/sim/perfMode.ts).
+      __LIGHT_BUILD__: JSON.stringify(process.env.LIGHT_BUILD === '1'),
+    },
     plugins: [
       react(),
       tailwindcss(),

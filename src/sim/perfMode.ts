@@ -6,10 +6,26 @@
 // localStorage so later visits stay lite. ?lite=0 turns it back off.
 // Nothing about the world, systems or canon changes — only how much the
 // machine is asked to draw, simulate and hold in memory.
+declare const __LIGHT_BUILD__: boolean | undefined;
+
+/**
+ * The LIGHT BUILD (npm run build:light) bakes the lightest profile into the
+ * bundle itself: lite level 3 is always on, no URL parameter or saved
+ * setting needed, and the engine skips extras like live car reflections.
+ * Same game, same world — just pre-set for the weakest hardware.
+ */
+export function isLightBuild(): boolean {
+  return typeof __LIGHT_BUILD__ !== 'undefined' && __LIGHT_BUILD__ === true;
+}
+
 let cachedLevel: number | null = null;
 
 export function getLiteLevel(): number {
   if (cachedLevel !== null) return cachedLevel;
+  if (isLightBuild()) {
+    cachedLevel = 3;
+    return cachedLevel;
+  }
   let level = 0;
   try {
     const q = new URLSearchParams(window.location.search);

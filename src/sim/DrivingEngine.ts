@@ -4,7 +4,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { getLiteLevel } from './perfMode';
+import { getLiteLevel, isLightBuild } from './perfMode';
+import { CarRadio } from './carRadio';
 import { createTextureLibrary, TextureLibrary } from './textures';
 import {
   CollisionWorld,
@@ -107,6 +108,11 @@ export interface TelemetrySnapshot {
   navLabel: string;
   navDistM: number;
   navPointerAngleRad: number;
+  radioOn: boolean;
+  radioStation: string;
+  radioFreq: string;
+  radioDj: string;
+  radioTrack: string;
   npcSubtitle: string;
 }
 
@@ -470,6 +476,8 @@ export class DrivingEngine {
   private onMapLegendConfirm?: () => void;
   private isMapExpandedCheck?: () => boolean;
   private navTarget: { x: number; z: number; label: string } | null = null;
+  private carRadio = new CarRadio();
+  private lastRadioRetry = 0;
 
   // Zero-GC reusable math objects
   private readonly _focusVec = new THREE.Vector3();
@@ -497,6 +505,7 @@ export class DrivingEngine {
     this.isSoftwareGl = detectSoftwareWebGL();
     this.liteLevel = getLiteLevel();
     this.lite = this.liteLevel > 0;
+    this.carRadio.onAnnounce = (msg) => this.setActionToast(msg, 2.6);
 
     // 1. Renderer setup (ACES Filmic Tone Mapping + Controlled Dark Exposure!)
     this.renderer = new THREE.WebGLRenderer({
@@ -878,6 +887,14 @@ export class DrivingEngine {
     } else if (code === 'KeyR') {
       if (this.walkMode || this.trainMode) this.fpsWeaponView.triggerReload();
       else this.resetToNearestRoad();
+    } else if (code === 'KeyN') {
+      if (!this.walkMode && !this.trainMode) this.carRadio.nextStation();
+      else this.setActionToast('The radio is in the car');
+    } else if (code === 'KeyB') {
+      if (!this.walkMode && !this.trainMode) this.carRadio.prevStation();
+      else this.setActionToast('The radio is in the car');
+    } else if (code === 'KeyP') {
+      if (!this.walkMode && !this.trainMode) this.carRadio.togglePower();
     } else if (code === 'KeyV') this.recenterCamera();
     else if (code === 'KeyT') this.toggleTrainMode();
     else if (code === 'KeyG') {
@@ -960,6 +977,7 @@ export class DrivingEngine {
   public setMuted(muted: boolean) {
     this.audioMuted = muted;
     this.audio.setMuted(muted);
+    this.carRadio.setMuted(muted);
   }
 
   public setMapCallbacks(cbs: {
@@ -1119,6 +1137,7 @@ export class DrivingEngine {
       this.camOrbitPitch = 0;
       this.fpsBridge.mode = 'onFoot';
       this.fpsBridge.hooks?.onEnterOnFoot(this.walkPos, this.walkYaw);
+      this.carRadio.setInCar(false);
       return true;
     }
     return false;
@@ -1140,6 +1159,7 @@ export class DrivingEngine {
     this.fpsBridge.mode = 'driving';
     this.fpsBridge.hooks?.onEnterVehicle();
     this.snapCameraBehindCar();
+    this.carRadio.setInCar(true);
   }
 
   public toggleTrainMode(): boolean {
@@ -1497,6 +1517,13 @@ export class DrivingEngine {
       if (isJustPressed(3)) {
         if (this.walkMode || this.trainMode) this.fpsWeaponView.toggleDraw();
         else this.stepOutOnFoot();
+      }
+
+      // Car radio on the pad: View = previous station, Menu = next, L3 = power
+      if (!this.walkMode && !this.trainMode && !mapOpen) {
+        if (isJustPressed(9)) this.carRadio.nextStation();
+        if (isJustPressed(8)) this.carRadio.prevStation();
+        if (isJustPressed(10)) this.carRadio.togglePower();
       }
       if ((this.walkMode || this.trainMode) && rt > 0.25) {
         this.fpsWeaponView.triggerFire();
@@ -2057,8 +2084,13 @@ export class DrivingEngine {
       this.pedestrians.getHiddenHeat()
     );
 
+    if (this.elapsed - this.lastRadioRetry > 1.5) {
+      this.lastRadioRetry = this.elapsed;
+      this.carRadio.retryTick();
+    }
+
     // 7b. Faint Live Running City Reflections on the Hero Car (throttled every 3rd frame for smooth 60fps!)
-    if (this.carCubeCam && !this.trainMode && !this.isSoftwareGl) {
+    if (this.carCubeCam && !this.trainMode && !this.isSoftwareGl && !isLightBuild()) {
       this.envFrameCounter = (this.envFrameCounter + 1) % 3;
       if (this.envFrameCounter === 0) {
         this.carCubeCam.position.set(s.x, s.y + 1.18, s.z);
@@ -2268,6 +2300,16 @@ export class DrivingEngine {
           ? `${this.walkStationName}`
           : getDistrictAt(activeX, activeZ),
       roadLabel,
+      ...(() => {
+        const rs = this.carRadio.getState();
+        return {
+          radioOn: rs.power,
+          radioStation: rs.stationName,
+          radioFreq: rs.freq,
+          radioDj: rs.dj,
+          radioTrack: rs.trackTitle,
+        };
+      })(),
       metroHint: this.metro.getNearestTrainStatus(activeX, activeZ),
       interactPrompt: this.nearestInteractable?.prompt ?? '',
       actionToast: this.actionToast,
@@ -2332,6 +2374,7 @@ export class DrivingEngine {
     this.zombies.dispose();
     this.crimeDirector.dispose();
     this.radio.dispose();
+    this.carRadio.dispose();
 
     this.audio.dispose();
     this.textures.dispose();

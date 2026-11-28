@@ -10,6 +10,7 @@ import {
   Minus,
   Navigation,
   Plus,
+  Radio,
   X,
 } from 'lucide-react';
 import { DrivingEngine, TelemetrySnapshot } from './sim/DrivingEngine';
@@ -86,6 +87,11 @@ export default function App() {
     navLabel: '',
     navDistM: 0,
     navPointerAngleRad: 0,
+    radioOn: false,
+    radioStation: '',
+    radioFreq: '',
+    radioDj: '',
+    radioTrack: '',
     npcSubtitle: '',
   });
 
@@ -379,6 +385,28 @@ export default function App() {
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* CAR RADIO READOUT (DRIVING ONLY) */}
+      {!menuMode && !telemetry.walkMode && !telemetry.trainMode && (
+        <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2.5 px-3.5 py-1.5 rounded bg-slate-950/85 border border-white/15 shadow-lg backdrop-blur-sm max-w-[92vw]">
+          <Radio
+            className={`w-4 h-4 shrink-0 ${telemetry.radioOn ? 'text-cyan-300' : 'text-slate-500'}`}
+          />
+          {telemetry.radioOn ? (
+            <span className="text-xs font-mono-hud tracking-wide text-slate-100 truncate">
+              {telemetry.radioFreq} · {telemetry.radioStation}
+              <span className="text-slate-400"> — {telemetry.radioTrack}</span>
+            </span>
+          ) : (
+            <span className="text-xs font-mono-hud tracking-wide text-slate-400">
+              RADIO OFF
+            </span>
+          )}
+          <span className="text-[10px] text-slate-500 font-mono-hud shrink-0 hidden sm:inline">
+            N/B station · P power
+          </span>
         </div>
       )}
 
