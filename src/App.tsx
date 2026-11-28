@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DrivingEngine, TelemetrySnapshot } from './sim/DrivingEngine';
 import { MAP_SCALE, METRO_STATIONS, m2w, w2m } from './sim/mapData';
+import { menuMusic } from './sim/menuMusic';
 import { CrtMenuMode, CrtMenuOverlay } from './ui/CrtMenuOverlay';
 
 const BLUEPRINT_IMAGE_URL = '/assets/tactical-map.png';
@@ -250,6 +251,17 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setPaused(menuMode !== null);
   }, [menuMode]);
+
+  // Menu music: the orchestral running list plays while a menu is on
+  // screen (boot 'start' or 'paused') and stops in the world. No controls.
+  useEffect(() => {
+    if (menuMode !== null) menuMusic.start();
+    else menuMusic.stop();
+  }, [menuMode]);
+
+  useEffect(() => {
+    menuMusic.setMuted(muted);
+  }, [muted]);
 
   // Controller-only flow: A or Start on the pad enters the world from the
   // boot / pause menu — no mouse click needed.

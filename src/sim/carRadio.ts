@@ -1,12 +1,19 @@
 // Car radio — the in-car tuner for the nine Kaluga stations.
-// Slice 1: each station carries a small starter playlist from the licensed
-// harvest (music), the produced news bulletins (Вести Калуги) and the talk
-// bank (Голос Калуги). The full station library wires in later; the tuner,
-// controls and HUD contract stay the same.
+//
+// Music stations STREAM the full license-filtered harvest library from
+// archive.org: /audio/radio/library.json (built by
+// scripts/build-radio-manifest.py from the genre shelves) carries
+// per-station {title, url, dur} arrays — hundreds of tracks per station.
+// The two local files per station below are the instant-start / offline
+// fallback: they play immediately and head every playlist; the streamed
+// library appends behind them once the manifest lands. Вести Калуги
+// (produced news bulletins) and Голос Калуги (talk bank) are local-only.
 //
 // Controls (wired in DrivingEngine): N / B or gamepad View/Menu step the
 // dial, P or L3 toggles power. The radio is only audible in the car — it
-// pauses when you step out and resumes when you get back in.
+// pauses when you step out and resumes when you get back in. A dead
+// stream link skips to the next track; if streams keep failing the
+// station falls back to its local tracks instead of stalling.
 
 export interface RadioTrackDef {
   file: string;
@@ -115,6 +122,47 @@ export const RADIO_STATIONS: RadioStationDef[] = [
   },
 ];
 
+interface StreamTrack {
+  title: string;
+  url: string;
+  dur: number;
+}
+
+interface PlayItem {
+  title: string;
+  src: string;
+  streamed: boolean;
+}
+
+/** Significant-word set of a title, for spotting the same song twice
+ *  (the local fallback tracks were picked from the same shelves the
+ *  stream library is built from). */
+function titleTokens(title: string): Set<string> {
+  return new Set(
+    title
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2)
+  );
+}
+
+function sameSong(a: Set<string>, b: Set<string>): boolean {
+  if (a.size === 0 || b.size === 0) return false;
+  let inter = 0;
+  for (const w of a) if (b.has(w)) inter++;
+  const union = a.size + b.size - inter;
+  return union > 0 && inter / union >= 0.8;
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 export interface CarRadioState {
   power: boolean;
   stationIdx: number;
@@ -123,6 +171,9 @@ export interface CarRadioState {
   dj: string;
   trackTitle: string;
 }
+
+const STREAM_ERROR_LIMIT = 12;
+const STREAM_STALL_MS = 12000;
 
 export class CarRadio {
   power = true;
@@ -133,6 +184,11 @@ export class CarRadio {
   private audio: HTMLAudioElement | null = null;
   private inCar = false;
   private errorStreak = 0;
+  private library: Record<string, StreamTrack[]> | null = null;
+  private libraryRequested = false;
+  private streamDeadStations = new Set<string>();
+  private attemptAt = 0;
+  private attemptStreamed = false;
 
   private ensureAudio(): HTMLAudioElement | null {
     if (typeof window === 'undefined') return null;
@@ -141,33 +197,101 @@ export class CarRadio {
       a.volume = 0.45;
       a.preload = 'auto';
       a.addEventListener('ended', () => this.nextTrack());
-      a.addEventListener('error', () => {
-        this.errorStreak++;
-        if (this.errorStreak <= RADIO_STATIONS.length * 3) this.nextTrack();
-      });
+      a.addEventListener('error', () => this.onTrackError());
       a.addEventListener('canplay', () => {
         this.errorStreak = 0;
       });
       this.audio = a;
+      this.requestLibrary();
     }
     return this.audio;
+  }
+
+  /** Fetch the streaming manifest once; fail-soft (locals keep playing). */
+  private requestLibrary() {
+    if (this.libraryRequested || typeof fetch === 'undefined') return;
+    this.libraryRequested = true;
+    fetch('/audio/radio/library.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const stations = (data as { stations?: Record<string, StreamTrack[]> } | null)
+          ?.stations;
+        if (!stations) return;
+        const lib: Record<string, StreamTrack[]> = {};
+        for (const [id, tracks] of Object.entries(stations)) {
+          if (Array.isArray(tracks) && tracks.length > 0) {
+            lib[id] = shuffle([...tracks]);
+          }
+        }
+        this.library = lib;
+      })
+      .catch(() => {
+        // Offline or missing manifest — local fallback keeps playing.
+      });
   }
 
   private currentStation(): RadioStationDef {
     return RADIO_STATIONS[this.stationIdx];
   }
 
+  /** Effective playlist: local fallback tracks first, then the station's
+   *  streamed library (minus streamed copies of the local songs). */
+  private playlist(): PlayItem[] {
+    const st = this.currentStation();
+    const items: PlayItem[] = st.tracks.map((t) => ({
+      title: t.title,
+      src: `/audio/radio/${t.file}`,
+      streamed: false,
+    }));
+    const streamed = this.library?.[st.id];
+    if (streamed && !this.streamDeadStations.has(st.id)) {
+      const localTokens = st.tracks.map((t) => titleTokens(t.title));
+      for (const s of streamed) {
+        const tokens = titleTokens(s.title);
+        if (localTokens.some((lt) => sameSong(lt, tokens))) continue;
+        items.push({ title: s.title, src: s.url, streamed: true });
+      }
+    }
+    return items;
+  }
+
+  private currentItem(): PlayItem {
+    const items = this.playlist();
+    return items[this.trackIdx % items.length];
+  }
+
   private playCurrent() {
     const a = this.ensureAudio();
     if (!a) return;
-    const st = this.currentStation();
-    const track = st.tracks[this.trackIdx % st.tracks.length];
-    const src = `/audio/radio/${track.file}`;
-    if (!a.src.endsWith(src)) a.src = src;
+    const item = this.currentItem();
+    if (!a.src.endsWith(item.src) && a.src !== item.src) {
+      a.src = item.src;
+      this.attemptAt = performance.now();
+      this.attemptStreamed = item.streamed;
+    }
     void a.play().catch(() => {
       // Autoplay can be blocked until the first user gesture; retryTick
       // keeps trying while the player is in the car.
     });
+  }
+
+  private onTrackError() {
+    this.errorStreak++;
+    const st = this.currentStation();
+    if (this.errorStreak > STREAM_ERROR_LIMIT) {
+      // Streams (or files) keep failing — drop to the local fallback for
+      // this station rather than skipping forever.
+      if (!this.streamDeadStations.has(st.id)) {
+        this.streamDeadStations.add(st.id);
+        this.trackIdx = 0;
+        this.errorStreak = 0;
+        if (this.inCar && this.power) this.playCurrent();
+        return;
+      }
+      this.errorStreak = 0;
+      return;
+    }
+    this.nextTrack();
   }
 
   private announce() {
@@ -217,8 +341,8 @@ export class CarRadio {
   }
 
   nextTrack() {
-    const st = this.currentStation();
-    this.trackIdx = (this.trackIdx + 1) % st.tracks.length;
+    const items = this.playlist();
+    this.trackIdx = (this.trackIdx + 1) % items.length;
     if (this.inCar && this.power) this.playCurrent();
   }
 
@@ -226,11 +350,21 @@ export class CarRadio {
     if (this.audio) this.audio.muted = muted;
   }
 
-  /** Called periodically by the engine: recover playback after autoplay blocks. */
+  /** Called periodically by the engine: recover playback after autoplay
+   *  blocks, and skip streamed tracks that stall without data. */
   retryTick() {
     if (!this.inCar || !this.power || !this.audio) return;
-    if (this.audio.paused && !this.audio.ended && this.errorStreak === 0) {
-      void this.audio.play().catch(() => {});
+    const a = this.audio;
+    if (
+      this.attemptStreamed &&
+      a.readyState < 2 &&
+      performance.now() - this.attemptAt > STREAM_STALL_MS
+    ) {
+      this.onTrackError();
+      return;
+    }
+    if (a.paused && !a.ended && this.errorStreak === 0) {
+      void a.play().catch(() => {});
     }
   }
 
@@ -242,7 +376,7 @@ export class CarRadio {
       stationName: st.name,
       freq: st.freq,
       dj: st.dj,
-      trackTitle: st.tracks[this.trackIdx % st.tracks.length].title,
+      trackTitle: this.currentItem().title,
     };
   }
 
