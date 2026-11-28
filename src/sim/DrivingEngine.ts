@@ -4,7 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { isLiteMode } from './perfMode';
+import { getLiteLevel } from './perfMode';
 import { createTextureLibrary, TextureLibrary } from './textures';
 import {
   CollisionWorld,
@@ -337,6 +337,7 @@ export class DrivingEngine {
   private motionPass: ShaderPass | null = null;
   private isSoftwareGl: boolean;
   private lite: boolean;
+  private liteLevel: number;
 
   private textures: TextureLibrary;
   private collisionWorld: CollisionWorld;
@@ -488,7 +489,8 @@ export class DrivingEngine {
     this.onToggleMap = onToggleMap;
 
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.lite = isLiteMode();
+    this.liteLevel = getLiteLevel();
+    this.lite = this.liteLevel > 0;
 
     // 1. Renderer setup (ACES Filmic Tone Mapping + Controlled Dark Exposure!)
     this.renderer = new THREE.WebGLRenderer({
@@ -500,7 +502,13 @@ export class DrivingEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl || this.lite ? 1 : Math.min(window.devicePixelRatio, 2)
+      this.isSoftwareGl
+        ? 1
+        : this.liteLevel === 2
+          ? 0.75
+          : this.liteLevel === 1
+            ? 1
+            : Math.min(window.devicePixelRatio, 2)
     );
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.lite;
@@ -519,7 +527,7 @@ export class DrivingEngine {
       58,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.15,
-      this.stillMode ? 480 : 1900
+      this.stillMode ? 480 : this.liteLevel === 2 ? 900 : 1900
     );
     this.scene.add(this.camera);
 

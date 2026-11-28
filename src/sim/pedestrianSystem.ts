@@ -15,7 +15,7 @@ import { FpsRayTarget } from './fpsBridge';
 import { getIntersectionSignal } from './infrastructureSystem';
 import { MetroStationRuntimeInfo } from './metroSystem';
 import { TextureLibrary } from './textures';
-import { isLiteMode } from './perfMode';
+import { getLiteLevel } from './perfMode';
 import {
   BODY_MANIFEST_MAP,
   BODY_POOL_MANIFEST,
@@ -610,7 +610,7 @@ export function buildPedestrianSystem(
 
   const spawnAgents = () => {
     // Lite mode: same city, thinner crowd (gang crews stay full strength).
-    const LITE = isLiteMode();
+    const LITE = getLiteLevel();
     agents.length = 0;
     let nextId = 0;
 
@@ -745,7 +745,7 @@ export function buildPedestrianSystem(
     };
 
     // 1. SIDEWALK WALKERS (104 civilians + 20 gang crew members = exact 314 existing cap!)
-    const sidewalkCount = LITE ? 52 : 104;
+    const sidewalkCount = LITE === 2 ? 32 : LITE === 1 ? 52 : 104;
     for (let i = 0; i < sidewalkCount; i++) {
       const civClass = ALL_CLASSES[i % ALL_CLASSES.length];
       const ag = makeBaseAgent('sidewalk', civClass);
@@ -766,7 +766,7 @@ export function buildPedestrianSystem(
     // 2. CROSSWALK WAITERS & CROSSERS (72 civilians — 4 per each of the 18 Signalized Intersections)
     for (let ixIdx = 0; ixIdx < SIGNALIZED_INTERSECTIONS.length; ixIdx++) {
       const ix = SIGNALIZED_INTERSECTIONS[ixIdx];
-      for (let k = 0; k < (LITE ? 2 : 4); k++) {
+      for (let k = 0; k < (LITE > 0 ? 2 : 4); k++) {
         const civClass = ALL_CLASSES[(ixIdx * 3 + k) % ALL_CLASSES.length];
         const ag = makeBaseAgent('crosswalk', civClass);
         ag.ixIdx = ixIdx;
@@ -806,7 +806,7 @@ export function buildPedestrianSystem(
       const bs = BUS_STOPS[bIdx];
       const cosR = Math.cos(bs.rotY);
       const sinR = Math.sin(bs.rotY);
-      for (let w = 0; w < (LITE ? 2 : 3); w++) {
+      for (let w = 0; w < (LITE === 2 ? 1 : LITE === 1 ? 2 : 3); w++) {
         const civClass = ALL_CLASSES[(bIdx * 2 + w) % ALL_CLASSES.length];
         const ag = makeBaseAgent('bus_wait', civClass);
         ag.busStopIdx = bIdx;
@@ -831,7 +831,7 @@ export function buildPedestrianSystem(
       const sinY = Math.sin(st.yaw);
       const centerX = st.platWorldX - -4.8 * cosY; // station spline origin X
       const centerZ = st.platWorldZ + -4.8 * sinY; // station spline origin Z
-      for (let p = 0; p < (LITE ? 6 : 8); p++) {
+      for (let p = 0; p < (LITE > 0 ? 6 : 8); p++) {
         const isElevated = p < 5;
         const civClass =
           p === 0
