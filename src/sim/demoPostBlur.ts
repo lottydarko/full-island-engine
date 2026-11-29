@@ -107,18 +107,25 @@ uniform float uSpeedAmt;
 uniform float uRecoilAmt;
 uniform float uAspect;
 uniform float uBlurActive;
+uniform float uTime;
 
 varying vec2 vUv;
+
+float hashGrain(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 
 void main() {
   vec3 sharp = texture2D(tSharp, vUv).rgb;
   vec3 color = sharp;
 
-  if (uBlurActive > 0.5) {
-    vec2 fromCenter = vUv - vec2(0.5);
-    vec2 aspectDelta = vec2(fromCenter.x * uAspect, fromCenter.y);
-    float dist = length(aspectDelta);
+  vec2 fromCenter = vUv - vec2(0.5);
+  vec2 aspectDelta = vec2(fromCenter.x * uAspect, fromCenter.y);
+  float dist = length(aspectDelta);
 
+  if (uBlurActive > 0.5) {
     // Center crosshair zone stays sharpest; periphery takes full Gaussian + radial rush.
     float turnMask   = mix(0.26, 1.0, smoothstep(0.08, 0.50, dist));
     float jumpMask   = mix(0.16, 1.0, smoothstep(0.10, 0.56, dist));
@@ -148,6 +155,12 @@ void main() {
     );
     color = mix(sharp, blurred, weight);
   }
+
+  // Subtle gritty horror mood pass: soft peripheral vignette + fine film grain (rendered under HUD)
+  float vig = mix(1.0, 0.72, smoothstep(0.36, 1.02, dist));
+  color *= vig;
+  float g = hashGrain(gl_FragCoord.xy + vec2(fract(uTime * 17.3) * 193.0, fract(uTime * 29.1) * 241.0)) - 0.5;
+  color = max(vec3(0.0), color + g * 0.014);
 
   gl_FragColor = vec4(color, 1.0);
   #include <tonemapping_fragment>
@@ -373,6 +386,7 @@ export class DemoPostBlur {
   private fullH = 1;
   private halfW = 1;
   private halfH = 1;
+  private grainClockSec = 0;
   private disposed = false;
 
   constructor(
@@ -468,6 +482,7 @@ export class DemoPostBlur {
         uRecoilAmt: { value: 0 },
         uAspect: { value: this.fullW / this.fullH },
         uBlurActive: { value: 0 },
+        uTime: { value: 0 },
       },
       depthTest: false,
       depthWrite: false,
@@ -541,6 +556,7 @@ export class DemoPostBlur {
     }
 
     // Pass 3: Full-res composite + ACESFilmic tone mapping + sRGB output to screen
+    this.grainClockSec = (this.grainClockSec + Math.min(0.05, Math.max(0.001, input.dt))) % 600;
     const cu = this.compositeMat.uniforms;
     cu.uTurnAmt.value = s.turnMag;
     cu.uJumpAmt.value = s.jumpBlur;
@@ -548,6 +564,7 @@ export class DemoPostBlur {
     cu.uRecoilAmt.value = s.recoilPulse;
     cu.uAspect.value = input.aspect > 0.01 ? input.aspect : this.fullW / this.fullH;
     cu.uBlurActive.value = passesActive ? 1.0 : 0.0;
+    cu.uTime.value = this.grainClockSec;
 
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.compositeScene, this.orthoCam);

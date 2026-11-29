@@ -2,12 +2,13 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { FpsAudioSynth } from '../fps/fpsAudio';
 import { DEFAULT_PLAYER_CONFIG } from '../fps/playerConfig';
+import type { PlayerKitState, PlayerWeaponId } from '../fps/playerKit';
+import type { ParkourLoadoutId } from '../sim/loadoutParkourAnims';
 import {
-  createPlayerKit,
-  PlayerKit,
-  PlayerKitState,
-  PlayerWeaponId,
-} from '../fps/playerKit';
+  createWallRunPlayerController,
+  WallRunPlayerController,
+  type WallRunParkourExtensionState,
+} from './wallRunPlayerController';
 import type { PlayerSoundEventPayload } from '../fps/soundEvents';
 import { createCigaretteSmokeRig, type CigaretteSmokeRig } from '../sim/cigaretteRig';
 import { Demo2Director, type DemoHudState } from '../sim/demo2Mode';
@@ -61,7 +62,7 @@ export class WallRunEngine {
   private course: CourseBuildResult;
   private fxPool: ParkourFxPool;
   private audio: FpsAudioSynth;
-  private player: PlayerKit;
+  private player: WallRunPlayerController;
 
   private mode: 'lab' | 'demo2';
   private demo2Room: Demo2RoomResult | null = null;
@@ -93,9 +94,6 @@ export class WallRunEngine {
   private _walkSpeedKmh = 0;
   private _pointerLocked = false;
   private _parkourState: ParkourAnimState = createDefaultParkourAnimState();
-  private _prevParkourMode: ParkourAnimState['parkourState'] = 'ground';
-  private pkLeftHand: THREE.Object3D | null = null;
-  private pkLeftElbow: THREE.Object3D | null = null;
   private _hitJoltPitch = 0;
   private _hitJoltRoll = 0;
   private _hitJoltSign = 1;
@@ -244,10 +242,10 @@ export class WallRunEngine {
     this.fxPool = new ParkourFxPool(this.scene);
     this.audio = new FpsAudioSynth();
 
-    // In ?demo=2, PlayerKit uses DEFAULT_PLAYER_CONFIG movement/slide/wallRun/camera
-    // 100% untouched. Only weapon-slot/fire/reload bindings are decoupled so the
-    // 6-slot demo arsenal (fpsWeaponView + DemoWeapons) owns weapons cleanly.
-    this.player = createPlayerKit({
+    // Movement Law player controller (src/lab/wallRunPlayerController.ts) keeps
+    // src/fps/ 100% byte-untouched while enforcing the 200ms wall-contact window,
+    // momentum-scaled wall jumps, continuous late climbs, and per-loadout poses.
+    this.player = createWallRunPlayerController({
       scene: this.scene,
       camera: this.camera,
       domElement: this.renderer.domElement,
@@ -374,16 +372,6 @@ export class WallRunEngine {
       resetActiveTraversalState();
       // Sync standing eye height, camera spawn pose, and legs before frame 1
       this.player.update(0.001);
-
-      // Hide PlayerKit's bare-hand weaponPivot so only the active weapon + kit hands render,
-      // while caching its live LeftHandPivot & leftElbowPivot so above-shoulder climbs mirror
-      // PlayerKit's EXACT world-locked hand transforms with zero invented/flipped poses!
-      const pkPivot = this.camera.getObjectByName('PlayerKitWeaponPivot');
-      if (pkPivot) {
-        pkPivot.visible = false;
-        this.pkLeftHand = pkPivot.getObjectByName('LeftHandPivot') ?? null;
-        this.pkLeftElbow = pkPivot.getObjectByName('leftElbowPivot') ?? null;
-      }
 
       // Procedural grounded zombies built from scratch in code (plain street-clothes
       // look, zero imported models, zero glowing heads, zero English audio).
@@ -541,8 +529,15 @@ export class WallRunEngine {
 
   private syncParkourStateFromPlayer(dt: number) {
     const st = this.player.getState();
+    const ext = this.player.getParkourExtensionState();
     const pk = this._parkourState;
     const mode = st.parkourState;
+
+    const loadoutId: ParkourLoadoutId = this.demo2Director
+      ? this.demo2Director.getActiveLoadoutId()
+      : this.player.getLoadoutId();
+    this.player.setLoadoutId(loadoutId);
+    pk.loadoutId = loadoutId;
 
     const vy = (st.position.y - this._prevPlayerY) / Math.max(0.001, dt);
     this._prevPlayerY = st.position.y;
@@ -560,20 +555,21 @@ export class WallRunEngine {
     pk.wallSlideSpeed01 =
       mode === 'wallSlide' ? THREE.MathUtils.clamp(st.wallSlideTimer * 0.75 + 0.25, 0, 1) : 0;
 
-    // Exact PlayerKit 1.08 s 4-beat ledge climb timeline (Reach -> Load -> Pull -> Mantle)
-    if (mode === 'ledgeClimb') {
-      if (this._prevParkourMode !== 'ledgeClimb') {
-        pk.ledgeClimbProgress01 = 0;
-      } else {
-        pk.ledgeClimbProgress01 = Math.min(1, pk.ledgeClimbProgress01 + dt / 1.08);
-      }
-    } else if (mode === 'ledgeHang') {
-      pk.ledgeClimbProgress01 = 0;
-    }
+    // Movement Law timing window, wall-jump, and momentum-scaled late climb state
+    pk.wallContactWindowActive = ext.wallContactWindowActive;
+    pk.wallContactElapsedSec = ext.wallContactElapsedSec;
+    pk.wallContactWindowSec = ext.wallContactWindowSec;
+    pk.wallContactCompression01 = ext.wallContactCompression01;
+    pk.wallContactBlend = ext.wallContactBlend;
 
-    if (mode === 'armClimb') {
-      pk.armClimbPhase += dt * 7.2;
-    }
+    pk.wallJumpActive = ext.wallJumpActive;
+    pk.wallJumpBlend = ext.wallJumpBlend;
+    pk.wallJumpProgress01 = ext.wallJumpProgress01;
+
+    pk.ledgeClimbProgress01 = ext.ledgeClimbProgress01;
+    pk.lateClimbDurationSec = ext.lateClimbDurationSec;
+    pk.lateClimbSpeedScale = ext.lateClimbSpeedScale;
+    pk.armClimbPhase = ext.armClimbPhase;
 
     if (mode === 'wallRun' || mode === 'wallRunUp' || (st.isGrounded && st.speedMps > 0.4)) {
       pk.stridePhase += dt * Math.max(4.5, st.speedMps * 1.42);
@@ -582,13 +578,19 @@ export class WallRunEngine {
     pk.wallContactPulse = Math.max(0, pk.wallContactPulse - dt * 5.2);
     pk.landPulse = Math.max(0, pk.landPulse - dt * 4.4);
 
-    // Smooth exponential damping on state blends matching PlayerKit's feel
+    // Smooth exponential damping on state blends
     const damp = (cur: number, target: number, rate: number) =>
       THREE.MathUtils.lerp(cur, target, 1 - Math.exp(-rate * dt));
 
     const isLedge = mode === 'ledgeHang' || mode === 'ledgeClimb';
-    pk.ledgeBlend = damp(pk.ledgeBlend, isLedge ? 1 : 0, isLedge ? 16 : 12);
-    pk.armClimbBlend = damp(pk.armClimbBlend, mode === 'armClimb' ? 1 : 0, 15);
+    if (ext.wallContactWindowActive || ext.wallJumpActive) {
+      // Strictly ZERO hands up during the ~200ms wall-contact window or wall-jump cancel
+      pk.ledgeBlend = 0;
+      pk.armClimbBlend = 0;
+    } else {
+      pk.ledgeBlend = damp(pk.ledgeBlend, isLedge ? 1 : 0, isLedge ? 22 : 14);
+      pk.armClimbBlend = damp(pk.armClimbBlend, mode === 'armClimb' ? 1 : 0, 22);
+    }
     pk.wallRunBlend = damp(pk.wallRunBlend, mode === 'wallRun' ? 1 : 0, 14);
     pk.wallRunUpBlend = damp(pk.wallRunUpBlend, mode === 'wallRunUp' ? 1 : 0, 15);
     pk.wallSlideBlend = damp(pk.wallSlideBlend, mode === 'wallSlide' ? 1 : 0, 14);
@@ -597,6 +599,7 @@ export class WallRunEngine {
       pk.airBlend,
       !st.isGrounded &&
         !isLedge &&
+        !ext.wallContactWindowActive &&
         mode !== 'wallRun' &&
         mode !== 'wallRunUp' &&
         mode !== 'wallSlide' &&
@@ -606,20 +609,19 @@ export class WallRunEngine {
       12,
     );
 
-    // Mirror PlayerKit's live LeftHandPivot & leftElbowPivot world transforms
-    // (Three.js updates child world matrices even while PlayerKitWeaponPivot.visible = false)
-    this.camera.updateMatrixWorld(true);
-    if (this.pkLeftHand) {
-      this.pkLeftHand.getWorldPosition(pk.pkLeftHandWorldPos);
-      this.pkLeftHand.getWorldQuaternion(pk.pkLeftHandWorldQuat);
-      if (this.pkLeftElbow) {
-        pk.pkLeftElbowRot.copy(this.pkLeftElbow.rotation);
-      } else {
-        pk.pkLeftElbowRot.set(0, 0, 0);
-      }
+    if (ext.hasClimbHandPoses && !ext.wallContactWindowActive && pk.vaultBlend <= 0.02) {
+      pk.pkLeftHandWorldPos.copy(ext.leftHandWorldPos);
+      pk.pkLeftHandWorldQuat.copy(ext.leftHandWorldQuat);
+      pk.pkLeftElbowRot.copy(ext.leftElbowRot);
       pk.hasPkLeftHandPose = true;
+
+      pk.pkRightHandWorldPos.copy(ext.rightHandWorldPos);
+      pk.pkRightHandWorldQuat.copy(ext.rightHandWorldQuat);
+      pk.pkRightElbowRot.copy(ext.rightElbowRot);
+      pk.hasPkRightHandPose = true;
     } else {
       pk.hasPkLeftHandPose = false;
+      pk.hasPkRightHandPose = false;
     }
 
     // Sync height-tiered athletic traversal state (waist hood-vault & chest step-up scramble)
@@ -677,8 +679,6 @@ export class WallRunEngine {
     }
     this._travCamPitch = damp(this._travCamPitch, targetTravPitch, 18);
     this._travCamRoll = damp(this._travCamRoll, targetTravRoll, 18);
-
-    this._prevParkourMode = mode;
   }
 
   private scheduleNextFrame = () => {
@@ -850,6 +850,14 @@ export class WallRunEngine {
 
   public selectDemo2Slot(slotIndex: number) {
     this.demo2Director?.selectSlot(slotIndex);
+  }
+
+  public getParkourExtensionState(): Readonly<WallRunParkourExtensionState> {
+    return this.player.getParkourExtensionState();
+  }
+
+  public getParkourAnimState(): Readonly<ParkourAnimState> {
+    return this._parkourState;
   }
 
   public startFight() {

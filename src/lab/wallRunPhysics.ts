@@ -145,7 +145,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /** Find the highest supporting floor surface directly beneath (x, z) below maxY. */
-function findFloorBelow(
+export function findSupportingFloorY(
   x: number,
   z: number,
   maxY: number,
@@ -213,6 +213,7 @@ function tryStartTieredTraversal(
   playerRadius: number,
   playerHeight: number,
   boxes: readonly CourseBox[],
+  maxTraversalRelHeightM: number = TRAVERSAL_THRESHOLDS.chestMaxM,
 ): boolean {
   // Only vault / chest-step when upright (not ground-sliding or crouching)
   if (playerHeight < 1.48) return false;
@@ -274,13 +275,13 @@ function tryStartTieredTraversal(
     const inwardSpeed = horizSpeed * intoDot;
 
     // Measure ledge top against player's body height at the supporting floor
-    const floorBelow = findFloorBelow(pos.x, pos.z, pos.y + 0.25, playerRadius, boxes, b.id);
+    const floorBelow = findSupportingFloorY(pos.x, pos.z, pos.y + 0.25, playerRadius, boxes, b.id);
     const baseRefY =
       floorBelow > -Infinity && pos.y - floorBelow < 1.25 ? floorBelow : pos.y;
     const relH = boxTop - baseRefY;
 
-    // Strictly waist (0.50..1.10 m) or chest below shoulders (1.10..1.45 m)
-    if (relH <= TRAVERSAL_THRESHOLDS.kneeMaxM || relH > TRAVERSAL_THRESHOLDS.chestMaxM) {
+    // Strictly knee..waist (0.50..1.10 m) or up to configured maxTraversalRelHeightM
+    if (relH <= TRAVERSAL_THRESHOLDS.kneeMaxM || relH > maxTraversalRelHeightM) {
       continue;
     }
 
@@ -343,7 +344,7 @@ function tryStartTieredTraversal(
     const farZ = bestContactZ + intoZ * farDist;
 
     if (bestBoxDepth <= 2.45) {
-      const fY = findFloorBelow(farX, farZ, boxTop - 0.15, playerRadius, boxes, bestBox.id);
+      const fY = findSupportingFloorY(farX, farZ, boxTop - 0.15, playerRadius, boxes, bestBox.id);
       if (fY > -Infinity && boxTop - fY <= 2.2) {
         if (isHeadroomClear(farX, fY, farZ, playerRadius, 1.65, boxes, bestBox.id)) {
           doSlideOver = true;
@@ -353,7 +354,7 @@ function tryStartTieredTraversal(
     }
 
     _tFarFloorY = farFloorY;
-    const exitSpeed = Math.max(horizSpeed, doSlideOver ? 6.9 : 6.2);
+    const exitSpeed = Math.max(horizSpeed, doSlideOver ? 7.8 : 6.9);
     _tExitSpeed = exitSpeed;
 
     if (doSlideOver) {
@@ -364,7 +365,7 @@ function tryStartTieredTraversal(
       );
       _tEndPos.set(farX, farFloorY, farZ);
       const spanM = Math.hypot(_tEndPos.x - _tStartPos.x, _tEndPos.z - _tStartPos.z);
-      _activeTraversal.duration = THREE.MathUtils.clamp(spanM / exitSpeed, 0.28, 0.38);
+      _activeTraversal.duration = THREE.MathUtils.clamp(spanM / exitSpeed, 0.21, 0.28);
     } else {
       const topStep = playerRadius + 0.56;
       _tMidPos.set(
@@ -377,7 +378,7 @@ function tryStartTieredTraversal(
         boxTop,
         bestContactZ + intoZ * topStep,
       );
-      _activeTraversal.duration = 0.27;
+      _activeTraversal.duration = 0.21;
     }
 
     _activeTraversal.tier = 'vault';
@@ -385,7 +386,7 @@ function tryStartTieredTraversal(
     _activeTraversal.lastTriggeredTier = 'vault';
   } else {
     // TIER 3: CHEST HEIGHT BELOW SHOULDERS (1.10–1.45 m) -> Fast STEP-UP SCRAMBLE!
-    // Jump, leg up, stand — over in a beat (~0.36 s), NO two-hand pull, NO dead stop.
+    // Jump, leg up, one-hand support, stand — over in a fast beat (~0.24 s).
     const topStep = Math.min(bestBoxDepth - 0.22, playerRadius + 0.48);
     _tMidPos.set(
       bestContactX + intoX * (topStep * 0.38),
@@ -397,9 +398,9 @@ function tryStartTieredTraversal(
       boxTop,
       bestContactZ + intoZ * Math.max(0.32, topStep),
     );
-    _tExitSpeed = Math.max(horizSpeed * 0.85, 4.8);
+    _tExitSpeed = Math.max(horizSpeed * 0.92, 5.4);
     _tFarFloorY = boxTop;
-    _activeTraversal.duration = 0.36;
+    _activeTraversal.duration = 0.24;
     _activeTraversal.tier = 'chestStepUp';
     _activeTraversal.isSlideOver = false;
     _activeTraversal.lastTriggeredTier = 'chestStepUp';
@@ -437,6 +438,7 @@ export function integrateAndResolveCourseCollision(
   playerHeight: number,
   mountReach: number,
   boxes: readonly CourseBox[],
+  maxTraversalRelHeightM: number = TRAVERSAL_THRESHOLDS.chestMaxM,
 ): CollisionStepResult {
   _activeTraversal.justStarted = false;
   _activeTraversal.justEnded = false;
@@ -447,7 +449,7 @@ export function integrateAndResolveCourseCollision(
 
   // If no vault/step-up is active and cooldown expired, check waist/chest traversal trigger
   if (_activeTraversal.tier === 'none' && _tCooldown <= 0) {
-    tryStartTieredTraversal(pos, vel, playerRadius, playerHeight, boxes);
+    tryStartTieredTraversal(pos, vel, playerRadius, playerHeight, boxes, maxTraversalRelHeightM);
   }
 
   // Drive active VAULT or CHEST STEP-UP smoothly with preserved forward momentum!
@@ -811,8 +813,13 @@ export function detectLedgeGrabCandidate(
   playerRadius: number,
   playerHeight: number,
   boxes: readonly CourseBox[],
+  options?: {
+    minRelLedgeHeightM?: number;
+    minEdgeDeltaY?: number;
+    maxReachHoriz?: number;
+  },
 ): LedgeCandidate | null {
-  // Never trigger a full climb while executing or exiting a waist vault / chest step-up
+  // Never trigger a climb while executing or exiting a waist vault
   if (_activeTraversal.tier !== 'none' || _tCooldown > 0.08) {
     return null;
   }
@@ -820,9 +827,10 @@ export function detectLedgeGrabCandidate(
   let bestScore = Infinity;
   let best: LedgeCandidate | null = null;
 
-  const maxReachHoriz = playerRadius + 0.72;
-  const minEdgeY = pos.y + 0.45;
+  const maxReachHoriz = options?.maxReachHoriz ?? playerRadius + 0.72;
+  const minEdgeY = pos.y + (options?.minEdgeDeltaY ?? 0.45);
   const maxEdgeY = pos.y + playerHeight + 0.62;
+  const minRelLedgeHeightM = options?.minRelLedgeHeightM ?? TRAVERSAL_THRESHOLDS.chestMaxM;
 
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
@@ -878,7 +886,7 @@ export function detectLedgeGrabCandidate(
     const hangZ = contactZ + wnz * (playerRadius + 0.04);
 
     // Find supporting floor directly below hang spot so we measure ledge height against player's body
-    const floorBelowY = findFloorBelow(
+    const floorBelowY = findSupportingFloorY(
       hangX,
       hangZ,
       boxTop - 0.35,
@@ -887,13 +895,11 @@ export function detectLedgeGrabCandidate(
       b.id,
     );
 
-    // STRICT SHOULDER-HEIGHT GATE (> 1.45 m):
-    // When jumping from a floor within 1.35 m below current feet, measure against that floor;
-    // when high off the ground (e.g. wall-running / arm-climbing), measure against current feet.
+    // Height gate (> 1.10m for window law, > 1.45m for legacy PlayerKit):
     const baseRefY =
       floorBelowY > -Infinity && pos.y - floorBelowY < 1.35 ? floorBelowY : pos.y;
     const relLedgeHeight = boxTop - baseRefY;
-    if (relLedgeHeight <= TRAVERSAL_THRESHOLDS.chestMaxM) {
+    if (relLedgeHeight <= minRelLedgeHeightM) {
       continue;
     }
 

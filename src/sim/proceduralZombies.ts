@@ -56,6 +56,9 @@ interface ProceduralZombieAgent extends ZombieAgent {
   hunchBase: number;
   armReachOffset: number;
   staggerTimer: number;
+  flinchPitch: number;
+  flinchYaw: number;
+  flinchArmSide: -1 | 1;
   fallDir: -1 | 1;
   fallRoll: number;
   deathProgress: number;
@@ -189,44 +192,51 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
     attackLean = 0.14 * ru;
     attackTwist = 0.12 * ru;
   }
-  const spineX = baseHunch + attackLean + Math.abs(c) * 0.075 - stagger01 * 0.34;
+  const spineX =
+    baseHunch +
+    attackLean +
+    Math.abs(c) * 0.085 +
+    ag.flinchPitch * stagger01;
   const spineZ =
-    -pelvisZ * 1.12 +
-    ag.limpSide * 0.065 +
-    Math.sin(elapsed * 1.65 + ag.id * 1.1) * 0.06;
-  const spineY = -pelvisYTwist * 0.8 + attackTwist + Math.sin(rawPh * 0.5 + ag.id) * 0.07;
+    -pelvisZ * 1.24 +
+    ag.limpSide * 0.085 +
+    Math.sin(elapsed * 1.9 + ag.id * 1.1) * 0.085;
+  const spineY =
+    -pelvisYTwist * 0.85 +
+    attackTwist +
+    Math.sin(rawPh * 0.5 + ag.id) * 0.085 +
+    ag.flinchYaw * stagger01;
   L.spinePivot.rotation.set(spineX, spineY, spineZ);
 
-  // Slow, uneven dead-weight head loll (tilting & rolling out of phase with the stride)
-  const lollSlow = Math.sin(elapsed * 1.05 + ag.id * 1.9);
-  const lollDrift = Math.sin(elapsed * 0.57 + ag.id * 3.1);
+  // Dead-weight head loll + hit snap (tilting & rolling out of phase with the stride)
+  const lollSlow = Math.sin(elapsed * 1.15 + ag.id * 1.9);
+  const lollDrift = Math.sin(elapsed * 0.62 + ag.id * 3.1);
   const headX =
-    -spineX * 0.38 +
-    0.06 +
-    Math.sin(elapsed * 1.75 + ag.id * 1.3) * 0.09 +
-    stagger01 * 0.3;
+    -spineX * 0.34 +
+    0.09 +
+    Math.sin(elapsed * 1.85 + ag.id * 1.3) * 0.11 +
+    ag.flinchPitch * 1.15 * stagger01;
   const headZ =
-    lollSlow * 0.20 +
-    lollDrift * 0.14 +
-    ag.limpSide * 0.12 +
-    s * 0.05;
+    lollSlow * 0.25 +
+    lollDrift * 0.17 +
+    ag.limpSide * 0.14 +
+    s * 0.06;
   const headY =
-    Math.sin(elapsed * 0.92 + ag.id * 0.7) * 0.17 +
-    Math.cos(elapsed * 1.6 + ag.id * 1.4) * 0.06;
+    Math.sin(elapsed * 0.98 + ag.id * 0.7) * 0.21 +
+    Math.cos(elapsed * 1.65 + ag.id * 1.4) * 0.08 -
+    ag.flinchYaw * 0.85 * stagger01;
   L.headPivot.rotation.set(headX, headY, headZ);
 
-  // Arms swaying unevenly & out of sync (negative X reaches forward toward +Z)
+  // Arms swaying unevenly, optional dragging limb, & asymmetric hit jerk
   if (attacking) {
     if (ag.attackState === 'windup') {
       const wu = Math.min(1, ag.attackTimer / 0.34);
-      // Raise both clawed arms high overhead in unmistakable telegraph
       const raise = THREE.MathUtils.lerp(-1.25, -2.55, wu);
       L.leftShoulderPivot.rotation.set(raise, 0.22 * wu, -0.34 * wu);
       L.leftElbowPivot.rotation.set(-0.85 * wu, 0, 0.16);
       L.rightShoulderPivot.rotation.set(raise - 0.12, -0.22 * wu, 0.34 * wu);
       L.rightElbowPivot.rotation.set(-0.92 * wu, 0, -0.16);
     } else {
-      // Explosive downward claw swipe through strike impact
       const au = Math.min(1, ag.attackTimer / 0.28);
       const swipe = THREE.MathUtils.lerp(-2.55, -0.45, Math.min(1, au * 1.65));
       L.leftShoulderPivot.rotation.set(swipe, -0.18 + au * 0.36, -0.18);
@@ -235,35 +245,37 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
       L.rightElbowPivot.rotation.set(-0.34, 0, -0.10);
     }
   } else {
-    // Distinct out-of-sync arm sway & asymmetric hang/reach per side
-    const reachBaseL = (sprinter ? -1.06 : -1.02) + L.armAsymL;
-    const reachBaseR = (sprinter ? -1.18 : -1.16) + L.armAsymR;
+    const dragL = L.dragArmSide === -1 ? 0.38 : 0;
+    const dragR = L.dragArmSide === 1 ? 0.38 : 0;
+    const reachBaseL = (sprinter ? -1.06 : -1.02) + L.armAsymL + dragL;
+    const reachBaseR = (sprinter ? -1.18 : -1.16) + L.armAsymR + dragR;
     const armBobL =
       Math.sin(rawPh * 0.94 + ag.armReachOffset) * (sprinter ? 0.38 : 0.22) +
       Math.sin(elapsed * 1.35 + ag.id) * 0.08;
     const armBobR =
       Math.sin(rawPh * 1.07 + 2.35 + ag.armReachOffset * 0.6) * (sprinter ? 0.38 : 0.24) +
       Math.cos(elapsed * 1.15 + ag.id * 1.7) * 0.09;
-    const flinchLift = -stagger01 * 0.35;
+    const flinchLiftL = stagger01 * (ag.flinchArmSide < 0 ? -0.58 : 0.26);
+    const flinchLiftR = stagger01 * (ag.flinchArmSide > 0 ? -0.58 : 0.26);
 
     L.leftShoulderPivot.rotation.set(
-      reachBaseL + armBobL + flinchLift,
+      reachBaseL + armBobL + flinchLiftL,
       0.09 + Math.sin(elapsed * 1.9 + ag.id) * 0.09,
-      -0.11 - Math.abs(s) * 0.06,
+      -0.11 - Math.abs(s) * 0.06 - stagger01 * (ag.flinchArmSide < 0 ? 0.32 : 0),
     );
     L.leftElbowPivot.rotation.set(
-      -0.46 - Math.max(0, -armBobL) * 0.38 - Math.sin(rawPh - 0.5) * 0.08,
+      -0.46 + dragL * 0.45 - Math.max(0, -armBobL) * 0.38 - Math.sin(rawPh - 0.5) * 0.08,
       0,
       0.14,
     );
 
     L.rightShoulderPivot.rotation.set(
-      reachBaseR + armBobR + flinchLift,
+      reachBaseR + armBobR + flinchLiftR,
       -0.09 - Math.sin(elapsed * 1.55 + ag.id * 1.4) * 0.09,
-      0.13 + Math.abs(s) * 0.06,
+      0.13 + Math.abs(s) * 0.06 + stagger01 * (ag.flinchArmSide > 0 ? 0.32 : 0),
     );
     L.rightElbowPivot.rotation.set(
-      -0.54 - Math.max(0, -armBobR) * 0.42 - Math.cos(rawPh - 0.8) * 0.09,
+      -0.54 + dragR * 0.45 - Math.max(0, -armBobR) * 0.42 - Math.cos(rawPh - 0.8) * 0.09,
       0,
       -0.14,
     );
@@ -304,28 +316,30 @@ function animateDyingZombie(ag: ProceduralZombieAgent, dt: number) {
   const pelvisZShift = ag.fallDir * 0.16 * Math.sin(Math.abs(curPitch));
 
   L.pelvisPivot.position.set(0, pelvisY, pelvisZShift);
-  L.pelvisPivot.rotation.set(curPitch, 0, 0);
+  L.pelvisPivot.rotation.set(curPitch, 0, ag.fallRoll * 0.22 * fall01);
 
-  // Flatten spine & head completely onto the floor
+  // Flatten spine & head onto floor with corpse twist variation
   L.spinePivot.rotation.set(
     THREE.MathUtils.lerp(ag.hunchBase, 0.0, fall01),
     0,
-    ag.fallRoll * 0.05 * fall01,
+    ag.fallRoll * 0.08 * fall01,
   );
   L.headPivot.rotation.set(
     THREE.MathUtils.lerp(0.08, 0.0, fall01),
-    ag.fallRoll * 0.35 * fall01,
+    ag.fallRoll * 0.38 * fall01,
     0,
   );
 
-  // Legs straighten and relax flat on the floor
+  // Legs relax with natural randomized knee bend settle on the floor
+  const kneeSettleL = (0.10 + Math.max(0, ag.fallRoll) * 0.26) * fall01;
+  const kneeSettleR = (0.10 + Math.max(0, -ag.fallRoll) * 0.26) * fall01;
   L.leftHipPivot.rotation.set(
-    THREE.MathUtils.lerp(L.leftHipPivot.rotation.x, 0.0, Math.min(1, dt * 12)),
+    THREE.MathUtils.lerp(L.leftHipPivot.rotation.x, -kneeSettleL * 0.45, Math.min(1, dt * 12)),
     0,
-    -0.11 * fall01,
+    (-0.11 - Math.abs(ag.fallRoll) * 0.08) * fall01,
   );
   L.leftKneePivot.rotation.set(
-    THREE.MathUtils.lerp(L.leftKneePivot.rotation.x, 0.0, Math.min(1, dt * 12)),
+    THREE.MathUtils.lerp(L.leftKneePivot.rotation.x, kneeSettleL, Math.min(1, dt * 12)),
     0,
     0,
   );
@@ -334,22 +348,22 @@ function animateDyingZombie(ag: ProceduralZombieAgent, dt: number) {
   L.leftAnklePivot.rotation.set(flatAnkle * fall01, 0, 0);
 
   L.rightHipPivot.rotation.set(
-    THREE.MathUtils.lerp(L.rightHipPivot.rotation.x, 0.0, Math.min(1, dt * 12)),
+    THREE.MathUtils.lerp(L.rightHipPivot.rotation.x, -kneeSettleR * 0.45, Math.min(1, dt * 12)),
     0,
-    0.13 * fall01,
+    (0.13 + Math.abs(ag.fallRoll) * 0.08) * fall01,
   );
   L.rightKneePivot.rotation.set(
-    THREE.MathUtils.lerp(L.rightKneePivot.rotation.x, 0.0, Math.min(1, dt * 12)),
+    THREE.MathUtils.lerp(L.rightKneePivot.rotation.x, kneeSettleR, Math.min(1, dt * 12)),
     0,
     0,
   );
   L.rightAnklePivot.rotation.set(flatAnkle * fall01, 0, 0);
 
-  // Arms splay outward horizontally flat along the floor plane (zero -Y penetration)
-  L.leftShoulderPivot.rotation.set(0, 0, -0.52 * fall01);
-  L.leftElbowPivot.rotation.set(0, 0, 0.16 * fall01);
-  L.rightShoulderPivot.rotation.set(0, 0, 0.58 * fall01);
-  L.rightElbowPivot.rotation.set(0, 0, -0.14 * fall01);
+  // Arms splay outward horizontally flat along the floor plane with per-corpse asymmetry
+  L.leftShoulderPivot.rotation.set(0, 0, (-0.52 - ag.fallRoll * 0.22) * fall01);
+  L.leftElbowPivot.rotation.set(0, 0, (0.16 + Math.abs(ag.fallRoll) * 0.14) * fall01);
+  L.rightShoulderPivot.rotation.set(0, 0, (0.58 + ag.fallRoll * 0.22) * fall01);
+  L.rightElbowPivot.rotation.set(0, 0, (-0.14 - Math.abs(ag.fallRoll) * 0.14) * fall01);
 
   // Growing persistent dark maroon blood pool flush on floor under torso
   if (u > 0.45) {
@@ -554,6 +568,9 @@ export function buildProceduralZombieSystem(
       hunchBase: 0.24 + rand() * 0.15,
       armReachOffset: rand() * Math.PI * 2,
       staggerTimer: 0,
+      flinchPitch: 0,
+      flinchYaw: 0,
+      flinchArmSide: rand() < 0.5 ? -1 : 1,
       fallDir: rand() < 0.62 ? -1 : 1,
       fallRoll: (rand() - 0.5) * 1.4,
       deathProgress: 0,
@@ -885,21 +902,58 @@ export function buildProceduralZombieSystem(
     agentKey: string,
     damage: number,
     shooterPos?: THREE.Vector3,
+    hitPoint?: THREE.Vector3,
   ): boolean => {
     const ag = agentsByKey.get(agentKey);
     if (!ag || !ag.alive || ag.dying) return false;
 
     ag.hp -= damage;
-    ag.staggerTimer = 0.22;
+    ag.staggerTimer = 0.24;
+
+    // Trigger torso/head snap & arm jerk away from incoming shot
+    let hitFromFront = true;
     if (shooterPos) {
-      // Immediately alert & pull attention to shooter's exact location
       ag.lastKnownX = shooterPos.x;
       ag.lastKnownZ = shooterPos.z;
       ag.hasLOS = true;
+      const toShooterX = shooterPos.x - ag.x;
+      const toShooterZ = shooterPos.z - ag.z;
+      const fwdX = Math.sin(ag.yaw);
+      const fwdZ = Math.cos(ag.yaw);
+      hitFromFront = toShooterX * fwdX + toShooterZ * fwdZ >= 0;
     }
+    ag.flinchPitch = hitFromFront ? -0.44 : 0.40;
+    ag.flinchYaw = (rand() < 0.5 ? -1 : 1) * (0.28 + rand() * 0.22);
+    ag.flinchArmSide = ag.flinchYaw >= 0 ? -1 : 1;
 
-    // Dark maroon blood particle burst on hit
-    spawnBloodBurst(ag.x, floorY + 1.15 * ag.bodyScale, ag.z, ag.hp <= 0 ? 10 : 5, shooterPos);
+    // Reveal & place persistent blood/wound decal on chest or back torso
+    const wd = ag.limbs.woundDecal;
+    const torsoZ = ag.isSprinter ? 0.104 : 0.118;
+    let woundX = (rand() - 0.5) * 0.14;
+    let woundY = 0.24 + rand() * 0.16;
+    if (hitPoint) {
+      const dx = hitPoint.x - ag.x;
+      const dz = hitPoint.z - ag.z;
+      const cosY = Math.cos(ag.yaw);
+      const sinY = Math.sin(ag.yaw);
+      const localX = dx * cosY - dz * sinY;
+      woundX = THREE.MathUtils.clamp(localX, -0.09, 0.09);
+      woundY = THREE.MathUtils.clamp(
+        (hitPoint.y - floorY) / Math.max(0.5, ag.bodyScale) - 0.92,
+        0.12,
+        0.44,
+      );
+    }
+    wd.position.set(woundX, woundY, hitFromFront ? torsoZ : -torsoZ);
+    wd.rotation.set(0, hitFromFront ? 0 : Math.PI, rand() * Math.PI * 2);
+    wd.scale.setScalar(0.85 + rand() * 0.45);
+    wd.visible = true;
+
+    // Dark maroon blood particle burst at impact point
+    const burstX = hitPoint ? hitPoint.x : ag.x;
+    const burstY = hitPoint ? hitPoint.y : floorY + 1.15 * ag.bodyScale;
+    const burstZ = hitPoint ? hitPoint.z : ag.z;
+    spawnBloodBurst(burstX, burstY, burstZ, ag.hp <= 0 ? 12 : 7, shooterPos);
 
     if (ag.hp <= 0) {
       ag.hp = 0;
@@ -909,13 +963,8 @@ export function buildProceduralZombieSystem(
       ag.deathProgress = 0;
       ag.state = ZOMBIE_STATES.DEATH;
       ag.attackState = 'none';
-      // Fall away from incoming shot direction when shot from the front
       if (shooterPos) {
-        const toShooterX = shooterPos.x - ag.x;
-        const toShooterZ = shooterPos.z - ag.z;
-        const fwdX = Math.sin(ag.yaw);
-        const fwdZ = Math.cos(ag.yaw);
-        ag.fallDir = toShooterX * fwdX + toShooterZ * fwdZ >= 0 ? -1 : 1;
+        ag.fallDir = hitFromFront ? -1 : 1;
       }
       return true;
     }

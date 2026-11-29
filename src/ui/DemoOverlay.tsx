@@ -108,7 +108,7 @@ export function DemoOverlay({
         </div>
         <div className="text-xs font-mono-hud tracking-wider text-slate-300">{hud.ammoLabel}</div>
         <div className="text-[10px] font-mono-hud tracking-wider text-slate-500 mt-1">
-          LT / ПКМ — ПРИЦЕЛ · 1–6 / Y / D-PAD
+          LT / ПКМ — ПРИЦЕЛ · 1–8 / Y / D-PAD
         </div>
       </div>
 

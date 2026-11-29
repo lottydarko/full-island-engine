@@ -171,7 +171,12 @@ export interface ZombieSystemHandles {
     onHitCivilian?: (pedId: string, damage: number, fromPos: THREE.Vector3) => void
   ) => void;
   getRayTargets: (origin: THREE.Vector3, radiusM: number) => FpsRayTarget[];
-  applyDamage: (agentKey: string, damage: number, shooterPos?: THREE.Vector3) => boolean;
+  applyDamage: (
+    agentKey: string,
+    damage: number,
+    shooterPos?: THREE.Vector3,
+    hitPoint?: THREE.Vector3,
+  ) => boolean;
   getSummary: () => {
     ready: boolean;
     total: number;

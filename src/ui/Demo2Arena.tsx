@@ -171,7 +171,7 @@ export function Demo2Arena() {
           className="fixed inset-0 z-25 flex items-center justify-center bg-black/25 cursor-crosshair"
         >
           <div className="px-5 py-2.5 bg-slate-950/90 border border-white/15 text-slate-100 text-xs font-mono-hud tracking-[0.22em] uppercase shadow-xl">
-            НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · WASD / ПРОБЕЛ / 1–6
+            НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · WASD / ПРОБЕЛ / 1–8
           </div>
         </button>
       )}

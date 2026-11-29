@@ -15,13 +15,20 @@ import {
   type DemoExtraWeaponId,
   type DemoWeaponsHost,
 } from './demoWeapons';
+import type { ParkourLoadoutId } from './loadoutParkourAnims';
 import type { ParkourAnimState } from './parkourAnimState';
 import type { SharedWeaponId } from './sharedWeapon';
 
+import { CIGARETTES_PER_PACK, type CigarettePickupManager } from './cigarettePickups';
+import type { EnemyShooterSystemHandles } from './enemyShooters';
+import type { ReloadCameraJolt } from './fpsWeaponView';
+
 export type DemoPhase = 'idle' | 'combat' | 'breather' | 'gameover';
+export type DemoMapId = 'archive_hall' | 'street_lot';
 
 export interface DemoHudState {
   phase: DemoPhase;
+  mapId: DemoMapId;
   wave: number;
   waveTotal: number;
   alive: number;
@@ -31,10 +38,17 @@ export interface DemoHudState {
   maxHealth: number;
   dopamine: number;
   cigarettes: number;
-  cigarettePuffsLeft: number;
-  cigaretteMaxPuffs: number;
+  cigarettePackLeft: number;
+  cigarettePackSize: number;
   isSmoking: boolean;
   adsBlend: number;
+  jumpCharge01: number;
+  inVehicle: boolean;
+  hijacking: boolean;
+  vehicleHp: number;
+  vehicleMaxHp: number;
+  vehicleSpeedKmh: number;
+  vehiclePrompt: string | null;
   weaponLabel: string;
   ammoLabel: string;
   banner: string | null;
@@ -54,6 +68,7 @@ export interface SmokeRenderState {
 export interface DopamineModifiers {
   speedScale: number;
   jumpScale: number;
+  wallRunScale: number;
   damageMultiplier: number;
 }
 
@@ -202,6 +217,9 @@ export interface Demo2DirectorHost extends DemoWeaponsHost {
   isPointerLocked: () => boolean;
   collisionWorld: CollisionWorld;
   edgeSpawnPoints: ReadonlyArray<{ x: number; z: number }>;
+  getEnemyShooters?: () => EnemyShooterSystemHandles | null;
+  getCigarettePickups?: () => CigarettePickupManager | null;
+  getMapId?: () => DemoMapId;
   onKitSoundEvent?: (payload: PlayerSoundEventPayload) => void;
   onDamageTaken?: (amount: number, remainingHealth: number) => void;
 }
@@ -214,46 +232,56 @@ const WATCHDOG_STALL_SEC = 3.0;
 const BREATHER_SEC = 6;
 const MAX_HEALTH = 100;
 
-// Cigarettes & Dopamine tuning
-const START_CIGARETTES = 5;
-const MAX_PUFFS_PER_CIG = 7;
-const SMOKE_DURATION_SEC = 2.35;
+// Cigarettes & Dopamine tuning: 7 cigarettes per green pack; RB smokes 1 cigarette for dopamine.
+const START_CIGARETTES = CIGARETTES_PER_PACK; // 7 (1 full green pack)
+const SMOKE_DURATION_SEC = 1.55;
 const START_DOPAMINE = 78;
-const DOPAMINE_PUFF_GAIN = 34;
-const DOPAMINE_DECAY_PER_SEC = 1.35;
-const PAD_Y_HOLD_SMOKE_SEC = 0.32;
+const DOPAMINE_CIG_GAIN = 36;
+const DOPAMINE_DECAY_PER_SEC = 1.45;
 
 const SHARED_SLOTS: SharedWeaponId[] = [
   'service_carbine',
   'full_auto_carbine',
   'pump_shotgun',
 ];
-const EXTRA_SLOTS: DemoExtraWeaponId[] = ['pistol', 'sword', 'flashlight'];
+const EXTRA_SLOTS: DemoExtraWeaponId[] = [
+  'futuristic',
+  'pistol',
+  'sword',
+  'flashlight',
+  'unarmed',
+];
 const SLOT_COUNT = SHARED_SLOTS.length + EXTRA_SLOTS.length;
 
-/** Exact mapping from demo 6-slot index to src/fps/playerKit.ts PlayerWeaponId for fpsAudio.ts */
+/** Exact mapping from demo 8-slot index to src/fps/playerKit.ts PlayerWeaponId for fpsAudio.ts */
 const SLOT_KIT_WEAPON_IDS: readonly PlayerWeaponId[] = [
   'retroSmg',
   'rustSmg',
   'rustShotgun',
+  'futuristic',
   'pistol9mm',
   'sword',
   'flashlight',
+  'unarmed',
 ];
 
 const EXTRA_TO_KIT_WEAPON_ID: Record<DemoExtraWeaponId, PlayerWeaponId> = {
+  futuristic: 'futuristic',
   pistol: 'pistol9mm',
   sword: 'sword',
   flashlight: 'flashlight',
+  unarmed: 'unarmed',
 };
 
 const SLOT_LABELS: Record<string, string> = {
   service_carbine: 'АК-74М «Вектор»',
   full_auto_carbine: 'ПП-41 «Гроза»',
   pump_shotgun: 'КС-23 «Восток»',
+  futuristic: 'VX-9 «Авангард»',
   pistol: 'Пистолет 9мм',
   sword: 'Тактический клинок',
   flashlight: 'Фонарь',
+  unarmed: 'Пустые руки',
 };
 
 function smoothstep01(edge0: number, edge1: number, x: number): number {
@@ -288,28 +316,37 @@ export class Demo2Director {
   private lastHealth = MAX_HEALTH;
   private lowHealthQuipped = false;
 
-  // Dopamine & Cigarettes state
+  // Dopamine & Cigarettes state (7 cigarettes per pack)
   private dopamine = START_DOPAMINE;
   private cigarettes = START_CIGARETTES;
-  private cigarettePuffsLeft = MAX_PUFFS_PER_CIG;
   private isSmoking = false;
   private smokeTimer = 0;
   private smokePuffApplied = false;
-  private smokeIsFirstPuff = false;
   private smokeLower01 = 0;
   private _smokeRender: SmokeRenderState = {
     active01: 0,
     smokeLift01: 0,
     isLighting01: 0,
     ashTap01: 0,
-    puffsLeft: MAX_PUFFS_PER_CIG,
-    maxPuffs: MAX_PUFFS_PER_CIG,
+    puffsLeft: CIGARETTES_PER_PACK,
+    maxPuffs: CIGARETTES_PER_PACK,
   };
   private _dopamineMods: DopamineModifiers = {
     speedScale: 1.0,
     jumpScale: 1.0,
+    wallRunScale: 1.0,
     damageMultiplier: 1.0,
   };
+
+  // Vehicle & Parkour HUD sync
+  private inVehicle = false;
+  private hijacking = false;
+  private vehicleHp = 0;
+  private vehicleMaxHp = 320;
+  private vehicleSpeedKmh = 0;
+  private vehiclePrompt: string | null = null;
+  private jumpCharge01 = 0;
+  private suppressPadReload = false;
 
   // ADS state
   private adsBlend = 0;
@@ -319,7 +356,7 @@ export class Demo2Director {
     activeKind: 'gun',
   };
 
-  private slot = 0; // 0..2 shared, 3 pistol, 4 sword, 5 flashlight
+  private slot = 0; // 0..2 shared, 3 vx9, 4 pistol, 5 sword, 6 flashlight, 7 unarmed
   private killStreak = 0;
   private streakWindowEnd = 0;
   private lastActionAt = 0;
@@ -329,14 +366,15 @@ export class Demo2Director {
   private rmbHeld = false;
   private padCycleWas = false;
   private padYWas = false;
-  private padYHoldSec = 0;
-  private padYHoldConsumed = false;
+  private padRbWas = false;
   private padReloadWas = false;
   private padRestartWas = false;
   private padStartFightWas = false;
   private padAnyAudioUnlocked = false;
   private prevSharedReloading = false;
   private countedDead = new Set<number>();
+  private countedDeadShooters = new Set<number>();
+  private aliveShootersThisWave = 0;
 
   // Scratch array for sorting edge spawn candidates without per-frame GC
   private spawnOrder: number[] = [];
@@ -388,6 +426,7 @@ export class Demo2Director {
 
   private handlePointerDown = (e: PointerEvent) => {
     if (!this.host.isPointerLocked()) return;
+    if (this.inVehicle || this.hijacking) return;
     if (e.button === 2) {
       this.rmbHeld = true;
       return;
@@ -413,6 +452,7 @@ export class Demo2Director {
 
   private handleKeyDown = (e: KeyboardEvent) => {
     if (!this.started || this.phase === 'gameover') return;
+    if (this.inVehicle || this.hijacking) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -421,37 +461,49 @@ export class Demo2Director {
       return;
     }
 
-    const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].indexOf(e.code);
+    const n = [
+      'Digit1',
+      'Digit2',
+      'Digit3',
+      'Digit4',
+      'Digit5',
+      'Digit6',
+      'Digit7',
+      'Digit8',
+    ].indexOf(e.code);
     if (n >= 0) {
       this.selectSlot(n);
       return;
     }
-    if (e.code === 'KeyR' && !this.isSmoking && this.slot < SHARED_SLOTS.length) {
+    if (e.code === 'KeyR' && !this.isSmoking && !this.suppressPadReload && this.slot < SHARED_SLOTS.length) {
       this.host.getFpsWeaponView().triggerReload();
     }
   };
 
-  /** Start a single cigarette puff (consumes 1 of 7 uses on current cigarette). */
+  /** Smoke 1 cigarette from the current 7-pack for a dopamine boost (RB / T). */
   tryStartSmoke(): boolean {
     const canFight = this.phase === 'combat' || this.phase === 'breather';
-    if (!this.started || !canFight || this.isSmoking) return false;
-    if (this.cigarettes <= 0 || this.cigarettePuffsLeft <= 0) return false;
+    if (!this.started || !canFight || this.isSmoking || this.inVehicle || this.hijacking) return false;
+    if (this.cigarettes <= 0) return false;
 
     this.isSmoking = true;
     this.smokeTimer = 0;
     this.smokePuffApplied = false;
-    this.smokeIsFirstPuff = this.cigarettePuffsLeft === MAX_PUFFS_PER_CIG;
     this.lastActionAt = this.elapsed;
     return true;
+  }
+
+  addCigarettePack(packCount = 1): void {
+    this.cigarettes = Math.min(35, this.cigarettes + packCount * CIGARETTES_PER_PACK);
   }
 
   private recomputeDopamineModifiers() {
     const d = THREE.MathUtils.clamp(this.dopamine / 100, 0, 1);
     const boost = Math.max(0, (d - 0.5) * 2);
-    // High dopamine: full 1.0 jump height, +22% speed, +40% weapon damage.
-    // As dopamine falls: jump height scales down continuously with dopamine.
-    this._dopamineMods.jumpScale = THREE.MathUtils.lerp(0.62, 1.0, Math.pow(d, 0.75));
-    this._dopamineMods.speedScale = THREE.MathUtils.lerp(0.86, 1.22, d);
+    // High dopamine keeps jump height & 4s wall-run at full capacity; low dopamine degrades BOTH.
+    this._dopamineMods.jumpScale = THREE.MathUtils.lerp(0.52, 1.0, Math.pow(d, 0.78));
+    this._dopamineMods.wallRunScale = THREE.MathUtils.lerp(0.24, 1.0, Math.pow(d, 0.8));
+    this._dopamineMods.speedScale = THREE.MathUtils.lerp(0.84, 1.22, d);
     this._dopamineMods.damageMultiplier = THREE.MathUtils.lerp(1.0, 1.4, boost);
   }
 
@@ -459,11 +511,117 @@ export class Demo2Director {
     return this._dopamineMods;
   }
 
+  getReloadCameraTilt(out: { pitch: number; roll: number }): void {
+    if (this.inVehicle || this.hijacking) {
+      out.pitch = 0;
+      out.roll = 0;
+      return;
+    }
+    if (this.slot < SHARED_SLOTS.length) {
+      this.host.getFpsWeaponView().getReloadCameraTilt(out);
+    } else {
+      this.weapons.getReloadCameraTilt(out);
+    }
+  }
+
+  consumeReloadJolt(out: ReloadCameraJolt): boolean {
+    if (this.slot < SHARED_SLOTS.length) {
+      return this.host.getFpsWeaponView().consumeReloadJolt(out);
+    }
+    return this.weapons.consumeReloadJolt(out);
+  }
+
+  setHijackPull(pull01: number): void {
+    this.host.getFpsWeaponView().setHijackPull(pull01);
+    this.weapons.setHijackPull(pull01);
+  }
+
+  setSuppressPadReload(suppress: boolean): void {
+    this.suppressPadReload = suppress;
+    this.weapons.setSuppressReload(suppress);
+  }
+
+  setJumpCharge01(charge01: number): void {
+    this.jumpCharge01 = THREE.MathUtils.clamp(charge01, 0, 1);
+  }
+
+  setVehicleHudState(opts: {
+    inVehicle: boolean;
+    hijacking: boolean;
+    vehicleHp: number;
+    vehicleMaxHp: number;
+    vehicleSpeedKmh: number;
+    vehiclePrompt: string | null;
+  }): void {
+    this.inVehicle = opts.inVehicle;
+    this.hijacking = opts.hijacking;
+    this.vehicleHp = opts.vehicleHp;
+    this.vehicleMaxHp = opts.vehicleMaxHp;
+    this.vehicleSpeedKmh = opts.vehicleSpeedKmh;
+    this.vehiclePrompt = opts.vehiclePrompt;
+    if (opts.inVehicle || opts.hijacking) {
+      this.lmbHeld = false;
+      this.rmbHeld = false;
+      this.adsBlend = 0;
+    }
+  }
+
+  isInVehicle(): boolean {
+    return this.inVehicle;
+  }
+
+  isHijacking(): boolean {
+    return this.hijacking;
+  }
+
+  setCollisionAndSpawns(
+    collisionWorld: CollisionWorld,
+    edgeSpawnPoints: ReadonlyArray<{ x: number; z: number }>,
+  ): void {
+    this.host.collisionWorld = collisionWorld;
+    this.host.edgeSpawnPoints = edgeSpawnPoints;
+    this.spawnOrder = edgeSpawnPoints.map((_, idx) => idx);
+  }
+
+  resetForMapSwitch(): void {
+    this.countedDead.clear();
+    this.countedDeadShooters.clear();
+    this.aliveShootersThisWave = 0;
+    this.wave = 0;
+    this.waveTotal = 0;
+    this.waveSpawned = 0;
+    this.aliveThisWave = 0;
+    this.isSmoking = false;
+    this.adsBlend = 0;
+    this.health = MAX_HEALTH;
+    this.lastHealth = MAX_HEALTH;
+    this.dopamine = START_DOPAMINE;
+    this.cigarettes = START_CIGARETTES;
+    this.recomputeDopamineModifiers();
+    this.inVehicle = false;
+    this.hijacking = false;
+    this.vehiclePrompt = null;
+    this.vehicleSpeedKmh = 0;
+    if (this.started) {
+      this.phase = 'combat';
+      this.startWave(1);
+    } else {
+      this.phase = 'idle';
+    }
+  }
+
   getAdsState(): AdsRenderState {
     this._adsRender.adsBlend = this.adsBlend;
     this._adsRender.activeKind =
-      this.slot === 4 ? 'sword' : this.slot === 5 ? 'flashlight' : 'gun';
+      this.slot === 5 ? 'sword' : this.slot === 6 ? 'flashlight' : 'gun';
     return this._adsRender;
+  }
+
+  getActiveLoadoutId(): ParkourLoadoutId {
+    if (this.slot < SHARED_SLOTS.length) {
+      return SHARED_SLOTS[this.slot];
+    }
+    return EXTRA_SLOTS[this.slot - SHARED_SLOTS.length] ?? 'unarmed';
   }
 
   getSmokeRenderState(): SmokeRenderState {
@@ -495,7 +653,6 @@ export class Demo2Director {
     this.lastHealth = MAX_HEALTH;
     this.dopamine = START_DOPAMINE;
     this.cigarettes = START_CIGARETTES;
-    this.cigarettePuffsLeft = MAX_PUFFS_PER_CIG;
     this.recomputeDopamineModifiers();
     this.startWave(1);
   }
@@ -655,6 +812,26 @@ export class Demo2Director {
       this.spawnNextEdgeZombie();
     }
 
+    // Spawn armed enemy shooters along perimeter slots
+    const shooters = this.host.getEnemyShooters?.();
+    if (shooters) {
+      const shooterCount = Math.min(4, 1 + Math.floor(n / 2));
+      const pts = this.host.edgeSpawnPoints;
+      for (let s = 0; s < shooterCount && pts.length > 0; s++) {
+        const pt = pts[(s * 5 + n * 2 + 3) % pts.length];
+        const valid = validateRoomSpawn(pt.x, pt.z, this.host.collisionWorld);
+        const yaw = Math.atan2(playerPos.x - valid.x, playerPos.z - valid.z);
+        shooters.spawnShooterAt(valid.x, valid.z, {
+          hp: Math.round(75 * (1 + 0.1 * (n - 1))),
+          weaponId: (s + n) % 2 === 0 ? 'service_carbine' : 'full_auto_carbine',
+          facingYaw: yaw,
+        });
+      }
+      this.aliveShootersThisWave = shooters.getAliveCount();
+    } else {
+      this.aliveShootersThisWave = 0;
+    }
+
     this.aliveThisWave = this.waveSpawned;
     this.showBanner(`ВОЛНА ${n}`);
     this.quips.tryPlay('wave_start');
@@ -673,7 +850,9 @@ export class Demo2Director {
       this.dopamine = Math.max(0, this.dopamine - DOPAMINE_DECAY_PER_SEC * 0.45 * dt);
     }
 
-    if (this.isSmoking && canFight) {
+    const packLeft = this.cigarettes > 0 ? ((this.cigarettes - 1) % CIGARETTES_PER_PACK) + 1 : 0;
+
+    if (this.isSmoking && canFight && !this.inVehicle && !this.hijacking) {
       this.smokeTimer += dt;
       const u = THREE.MathUtils.clamp(this.smokeTimer / SMOKE_DURATION_SEC, 0, 1);
 
@@ -684,23 +863,14 @@ export class Demo2Director {
       const liftIn = smoothstep01(0.18, 0.44, u);
       const liftOut = 1 - smoothstep01(0.66, 0.84, u);
 
-      const isLighting = this.smokeIsFirstPuff
-        ? Math.sin(THREE.MathUtils.clamp((u - 0.1) / 0.18, 0, 1) * Math.PI)
-        : 0;
-      const ashTap =
-        u > 0.72 && u < 0.86 ? Math.sin(((u - 0.72) / 0.14) * Math.PI) : 0;
+      const isLighting = Math.sin(THREE.MathUtils.clamp((u - 0.08) / 0.2, 0, 1) * Math.PI);
+      const ashTap = u > 0.72 && u < 0.86 ? Math.sin(((u - 0.72) / 0.14) * Math.PI) : 0;
 
-      // Consume 1 puff at the peak of the inhale and boost dopamine
-      if (u >= 0.48 && !this.smokePuffApplied) {
+      // Consume 1 cigarette from the 7-pack at inhale peak & restore dopamine
+      if (u >= 0.45 && !this.smokePuffApplied) {
         this.smokePuffApplied = true;
-        this.cigarettePuffsLeft = Math.max(0, this.cigarettePuffsLeft - 1);
-        if (this.cigarettePuffsLeft === 0) {
-          this.cigarettes = Math.max(0, this.cigarettes - 1);
-          if (this.cigarettes > 0) {
-            this.cigarettePuffsLeft = MAX_PUFFS_PER_CIG;
-          }
-        }
-        this.dopamine = Math.min(100, this.dopamine + DOPAMINE_PUFF_GAIN);
+        this.cigarettes = Math.max(0, this.cigarettes - 1);
+        this.dopamine = Math.min(100, this.dopamine + DOPAMINE_CIG_GAIN);
         this.host.onKitSoundEvent?.({
           event: 'weapon_lower',
           weaponId: SLOT_KIT_WEAPON_IDS[this.slot] ?? 'unarmed',
@@ -714,8 +884,8 @@ export class Demo2Director {
       this._smokeRender.smokeLift01 = liftIn * liftOut;
       this._smokeRender.isLighting01 = isLighting;
       this._smokeRender.ashTap01 = ashTap;
-      this._smokeRender.puffsLeft = Math.max(1, this.cigarettePuffsLeft);
-      this._smokeRender.maxPuffs = MAX_PUFFS_PER_CIG;
+      this._smokeRender.puffsLeft = Math.max(1, packLeft);
+      this._smokeRender.maxPuffs = CIGARETTES_PER_PACK;
 
       if (this.smokeTimer >= SMOKE_DURATION_SEC) {
         this.isSmoking = false;
@@ -732,8 +902,8 @@ export class Demo2Director {
       this._smokeRender.smokeLift01 = 0;
       this._smokeRender.isLighting01 = 0;
       this._smokeRender.ashTap01 = 0;
-      this._smokeRender.puffsLeft = this.cigarettePuffsLeft;
-      this._smokeRender.maxPuffs = MAX_PUFFS_PER_CIG;
+      this._smokeRender.puffsLeft = packLeft;
+      this._smokeRender.maxPuffs = CIGARETTES_PER_PACK;
     }
 
     this.recomputeDopamineModifiers();
@@ -784,30 +954,33 @@ export class Demo2Director {
         }
       }
 
-      // D-pad left (14) / right (15) switches weapons
-      const dpadDir = (pad.buttons[15]?.pressed ? 1 : 0) - (pad.buttons[14]?.pressed ? 1 : 0);
-      const cycleDown = dpadDir !== 0;
-      if (cycleDown && !this.padCycleWas && canFight) {
-        this.cycleSlot(dpadDir as 1 | -1);
-      }
-      this.padCycleWas = cycleDown;
-
-      // Y (button 3): tap (< 0.32s) swaps weapon forward; hold (>= 0.32s) takes a cigarette puff
-      const yDown = pad.buttons[3]?.pressed ?? false;
-      if (yDown) {
-        this.padYHoldSec += dt;
-        if (this.padYHoldSec >= PAD_Y_HOLD_SMOKE_SEC && !this.padYHoldConsumed && canFight) {
-          this.padYHoldConsumed = true;
-          this.tryStartSmoke();
+      if (!this.inVehicle && !this.hijacking) {
+        // D-pad left (14) / right (15) switches weapons
+        const dpadDir = (pad.buttons[15]?.pressed ? 1 : 0) - (pad.buttons[14]?.pressed ? 1 : 0);
+        const cycleDown = dpadDir !== 0;
+        if (cycleDown && !this.padCycleWas && canFight) {
+          this.cycleSlot(dpadDir as 1 | -1);
         }
-      } else {
-        if (this.padYWas && !this.padYHoldConsumed && canFight) {
+        this.padCycleWas = cycleDown;
+
+        // Y (button 3) swaps weapon forward on foot (used for exit when inside vehicle)
+        const yDown = pad.buttons[3]?.pressed ?? false;
+        if (yDown && !this.padYWas && canFight) {
           this.cycleSlot(1);
         }
-        this.padYHoldSec = 0;
-        this.padYHoldConsumed = false;
+        this.padYWas = yDown;
+
+        // RB (button 5) smokes 1 cigarette for dopamine (NEVER reloads!)
+        const rbDown = pad.buttons[5]?.pressed ?? false;
+        if (rbDown && !this.padRbWas && canFight) {
+          this.tryStartSmoke();
+        }
+        this.padRbWas = rbDown;
+      } else {
+        this.padCycleWas = false;
+        this.padYWas = pad.buttons[3]?.pressed ?? false;
+        this.padRbWas = false;
       }
-      this.padYWas = yDown;
 
       // Gamepad A (button 0) or Start (button 9) restarts on «ВЫ ПАЛИ» screen
       const restartDown = (pad.buttons[0]?.pressed ?? false) || (pad.buttons[9]?.pressed ?? false);
@@ -818,8 +991,7 @@ export class Demo2Director {
     } else {
       this.padCycleWas = false;
       this.padYWas = false;
-      this.padYHoldSec = 0;
-      this.padYHoldConsumed = false;
+      this.padRbWas = false;
       this.padRestartWas = false;
     }
 
@@ -829,9 +1001,11 @@ export class Demo2Director {
     const view = this.host.getFpsWeaponView();
     const ltDown = pad ? (pad.buttons[6]?.value ?? 0) > 0.35 : false;
     const rtDown = pad ? (pad.buttons[7]?.value ?? 0) > 0.35 : false;
-    const padReloadDown = pad
-      ? (pad.buttons[2]?.pressed ?? false) || (pad.buttons[5]?.pressed ?? false)
-      : false;
+    // ONLY X (button 2) reloads — RB (button 5) is reserved exclusively for smoking
+    const padReloadDown =
+      !this.suppressPadReload && !this.inVehicle && !this.hijacking && pad
+        ? (pad.buttons[2]?.pressed ?? false)
+        : false;
 
     // Strictly one weapon on screen at a time
     if (this.weapons.isEquipped && view.isDrawn()) {
@@ -851,6 +1025,9 @@ export class Demo2Director {
       this.slot < SHARED_SLOTS.length ? ammoBefore.reloading : extraBefore.reloading;
     const wantsAds =
       canFight &&
+      !this.inVehicle &&
+      !this.hijacking &&
+      this.slot !== 7 &&
       ((this.rmbHeld && pointerLocked) || ltDown) &&
       !isReloading &&
       !this.isSmoking &&
@@ -874,7 +1051,7 @@ export class Demo2Director {
     this.weapons.setAdsBlend(this.adsBlend);
 
     // Shared weapon firing & reload (slots 0..2)
-    if (canFight && !this.isSmoking && this.slot < SHARED_SLOTS.length) {
+    if (canFight && !this.isSmoking && !this.inVehicle && !this.hijacking && this.slot < SHARED_SLOTS.length) {
       const fireHeld = (this.lmbHeld && pointerLocked) || rtDown;
       if (fireHeld) {
         if (view.triggerFire()) {
@@ -887,8 +1064,9 @@ export class Demo2Director {
     }
     this.padReloadWas = padReloadDown;
 
-    // Extra weapon layer (slots 3..5: pistol, sword, flashlight)
-    const allowExtraInput = canFight && !this.isSmoking && (pointerLocked || pad !== null);
+    // Extra weapon layer (slots 3..7: vx9, pistol, sword, flashlight, unarmed)
+    const allowExtraInput =
+      canFight && !this.isSmoking && !this.inVehicle && !this.hijacking && (pointerLocked || pad !== null);
     this.weapons.setEnabled(allowExtraInput);
     this.weapons.update(dt, this.elapsed, this.host.getWalkSpeedKmh());
 
@@ -917,8 +1095,9 @@ export class Demo2Director {
       }
     }
 
-    // Count remaining zombies & kills across DEMO agents
+    // Count remaining zombies, enemy shooters & random green cigarette pack drops on kill
     const zombies = this.host.getZombies();
+    const pickups = this.host.getCigarettePickups?.();
     let alive = 0;
     for (let i = 0; i < zombies.agents.length; i++) {
       const ag = zombies.agents[i];
@@ -927,9 +1106,27 @@ export class Demo2Director {
         alive++;
       } else if (!ag.alive && !this.countedDead.has(ag.id)) {
         this.countedDead.add(ag.id);
+        pickups?.maybeDropAt(ag.x, ag.z);
         if (this.phase === 'combat') this.registerKill();
       }
     }
+
+    const shooters = this.host.getEnemyShooters?.();
+    let aliveShooters = 0;
+    if (shooters) {
+      for (let i = 0; i < shooters.agents.length; i++) {
+        const sh = shooters.agents[i];
+        if (sh.alive && !sh.dying) {
+          aliveShooters++;
+        } else if (!sh.alive && !this.countedDeadShooters.has(sh.id)) {
+          this.countedDeadShooters.add(sh.id);
+          pickups?.maybeDropAt(sh.x, sh.z);
+          if (this.phase === 'combat') this.registerKill();
+        }
+      }
+    }
+    this.aliveShootersThisWave = aliveShooters;
+
     if (this.phase === 'combat') {
       this.aliveThisWave = alive;
       const unspawned = Math.max(0, this.waveTotal - this.waveSpawned);
@@ -965,16 +1162,20 @@ export class Demo2Director {
         }
       }
 
-      // Wave ends ONLY when EVERY zombie in the wave has spawned AND alive === 0
-      if (this.waveSpawned >= this.waveTotal && this.aliveThisWave === 0 && this.wave > 0) {
+      // Wave ends ONLY when EVERY zombie & enemy shooter has spawned AND all are dead
+      if (
+        this.waveSpawned >= this.waveTotal &&
+        this.aliveThisWave === 0 &&
+        this.aliveShootersThisWave === 0 &&
+        this.wave > 0
+      ) {
         this.phase = 'breather';
         this.breatherT = BREATHER_SEC;
-        // Resupply +1 cigarette on wave clear
+        // Resupply a green cigarette pack if empty, or +2 sticks on wave clear
         if (this.cigarettes === 0) {
-          this.cigarettes = 1;
-          this.cigarettePuffsLeft = MAX_PUFFS_PER_CIG;
+          this.cigarettes = CIGARETTES_PER_PACK;
         } else {
-          this.cigarettes += 1;
+          this.cigarettes = Math.min(35, this.cigarettes + 2);
         }
         this.showBanner('ВОЛНА ЗАЧИЩЕНА');
         this.quips.tryPlay('wave_clear');
@@ -1013,17 +1214,21 @@ export class Demo2Director {
     let weaponLabel: string;
     let ammoLabel: string;
     if (extra.extra) {
-      weaponLabel = SLOT_LABELS[extra.extra];
+      weaponLabel = SLOT_LABELS[extra.extra] ?? extra.extra;
       ammoLabel =
-        extra.extra === 'pistol'
+        extra.extra === 'futuristic'
           ? extra.reloading
             ? 'ПЕРЕЗАРЯДКА'
-            : `${extra.pistolAmmo} / ∞`
-          : extra.extra === 'flashlight'
-            ? extra.flashlightOn
-              ? 'ВКЛ'
-              : 'ВЫКЛ'
-            : '—';
+            : `${extra.vx9Ammo} / ∞`
+          : extra.extra === 'pistol'
+            ? extra.reloading
+              ? 'ПЕРЕЗАРЯДКА'
+              : `${extra.pistolAmmo} / ∞`
+            : extra.extra === 'flashlight'
+              ? extra.flashlightOn
+                ? 'ВКЛ'
+                : 'ВЫКЛ'
+              : '—';
     } else {
       const wid = view.getWeaponId();
       weaponLabel = SLOT_LABELS[wid] ?? wid;
@@ -1033,9 +1238,12 @@ export class Demo2Director {
     const quip = this.quips.active;
     const toSpawn =
       this.phase === 'combat' ? Math.max(0, this.waveTotal - this.waveSpawned) : 0;
-    const alive = this.phase === 'combat' ? this.aliveThisWave : 0;
+    const alive =
+      this.phase === 'combat' ? this.aliveThisWave + this.aliveShootersThisWave : 0;
+    const packLeft = this.cigarettes > 0 ? ((this.cigarettes - 1) % CIGARETTES_PER_PACK) + 1 : 0;
     return {
       phase: this.phase,
+      mapId: this.host.getMapId?.() ?? 'archive_hall',
       wave: this.wave,
       waveTotal: this.waveTotal,
       alive,
@@ -1045,10 +1253,17 @@ export class Demo2Director {
       maxHealth: MAX_HEALTH,
       dopamine: Math.round(this.dopamine),
       cigarettes: this.cigarettes,
-      cigarettePuffsLeft: this.cigarettes > 0 ? this.cigarettePuffsLeft : 0,
-      cigaretteMaxPuffs: MAX_PUFFS_PER_CIG,
+      cigarettePackLeft: packLeft,
+      cigarettePackSize: CIGARETTES_PER_PACK,
       isSmoking: this.isSmoking,
       adsBlend: this.adsBlend,
+      jumpCharge01: this.jumpCharge01,
+      inVehicle: this.inVehicle,
+      hijacking: this.hijacking,
+      vehicleHp: Math.round(this.vehicleHp),
+      vehicleMaxHp: this.vehicleMaxHp,
+      vehicleSpeedKmh: Math.round(this.vehicleSpeedKmh),
+      vehiclePrompt: this.vehiclePrompt,
       weaponLabel,
       ammoLabel,
       banner: this.bannerText && performance.now() < this.bannerUntil ? this.bannerText : null,

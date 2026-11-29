@@ -1,26 +1,30 @@
 // Shared zero-GC parkour & height-tiered traversal animation state mirrored
-// directly from PlayerKit (src/fps/playerKit.ts) and wallRunPhysics.ts into
-// every armed weapon viewmodel (fpsWeaponView.ts and demoWeapons.ts).
+// into every armed/utility/unarmed viewmodel (fpsWeaponView.ts and demoWeapons.ts).
 //
-// CLIMB HAND LAW (Fix #1):
-// - Above-shoulder climbs (> 1.45 m) read PlayerKit's OWN live LeftHandPivot
-//   world position, world quaternion, and leftElbowPivot rotation and transform
-//   them into the active weaponPivot's local space — exact same target points,
-//   exact same orientations (palm DOWN/AWAY on ledge, back of hand to player,
-//   forearm entering from bottom-left), ZERO invented/mirrored Euler poses!
-// - Waist-height vaults (0.50–1.10 m) use the exact same PlayerKit hand basis
-//   (+Z = fingers forward, +Y = knuckles up, -Y = palm down) for a quick, light
-//   hood-brush palm plant while keeping the weapon in hand and ready.
-// - Chest-height step-ups (1.10–1.45 m) keep BOTH hands on the weapon (fast
-//   athletic hop & leg-up scramble — no two-hand pull).
-// - Right (weapon) hand ALWAYS stays locked on the weapon's grip through every
-//   climb, vault, step-up, wall-run, and wall-slide — the gun NEVER floats handless.
+// MOVEMENT LAW (strictly enforced):
+// 1. CONTACT — NO HANDS: Reaching a wall/ledge above slide height enters a ~200ms
+//    wall-contact window (landing compression + knee bend, ZERO hands up).
+// 2. WALL JUMP: Jumping inside the window launches off with velocity+height gain
+//    and cancels climb completely.
+// 3. LATE CLIMB: Arms ONLY come out AFTER the ~200ms window expires without jump.
+//    - One-handed weapons (pistol, sword) & flashlight: weapon hand stays on grip;
+//      free left hand does the climbing.
+//    - Two-handed weapons (AK-74M, PP-41, KS-23, VX-9): controlled two-handed weapon
+//      hoist per loadout set — never floating handless.
+//    - Empty hand (unarmed): both hands free, fastest cleanest climb of the set.
+// 4. SLIDE-OVERS UNTOUCHED: Hip-level objects (<= 1.10m) get slide/vault with
+//    ZERO climbing animation and ZERO hands-up, ever.
 
 import * as THREE from 'three';
 import type { RealisticHandsRig } from '../fps/hands';
 import type { ParkourState } from '../fps/playerKit';
+import {
+  LOADOUT_PARKOUR_SETS,
+  type ParkourLoadoutId,
+} from './loadoutParkourAnims';
 
 export interface ParkourAnimState {
+  loadoutId: ParkourLoadoutId;
   parkourState: ParkourState;
   isGrounded: boolean;
   isSprinting: boolean;
@@ -31,8 +35,10 @@ export interface ParkourAnimState {
   wallSide: -1 | 0 | 1;
   wallRunProgress01: number;
   wallSlideSpeed01: number;
-  /** 0..1 progress across PlayerKit's 1.08 s 4-beat ledge climb & mantle */
+  /** 0..1 progress across post-window continuous late climb & mantle */
   ledgeClimbProgress01: number;
+  lateClimbDurationSec: number;
+  lateClimbSpeedScale: number;
   /** Continuous phase (radians) during armClimb rung steps */
   armClimbPhase: number;
   /** Continuous running/wall-run stride phase (radians) */
@@ -41,7 +47,20 @@ export interface ParkourAnimState {
   wallContactPulse: number;
   /** 0..1 spike decaying after ground landing impact */
   landPulse: number;
-  /** Smoothed 0..1 blends matching PlayerKit's animation blends */
+
+  /** ~200ms Wall Contact Timing Window (NO hands up while active) */
+  wallContactWindowActive: boolean;
+  wallContactElapsedSec: number;
+  wallContactWindowSec: number;
+  wallContactCompression01: number;
+  wallContactBlend: number;
+
+  /** On-time Wall Jump animation state (cancels climb) */
+  wallJumpActive: boolean;
+  wallJumpBlend: number;
+  wallJumpProgress01: number;
+
+  /** Smoothed 0..1 blends */
   ledgeBlend: number;
   armClimbBlend: number;
   wallRunBlend: number;
@@ -50,13 +69,18 @@ export interface ParkourAnimState {
   slideBlend: number;
   airBlend: number;
 
-  /** Live world-space left-hand transform copied directly from PlayerKit's LeftHandPivot */
+  /** Live world-space LeftHandPivot & RightHandPivot transforms from controller */
   hasPkLeftHandPose: boolean;
   pkLeftHandWorldPos: THREE.Vector3;
   pkLeftHandWorldQuat: THREE.Quaternion;
   pkLeftElbowRot: THREE.Euler;
 
-  /** Height-tiered fast traversal state (waist vault & chest step-up) */
+  hasPkRightHandPose: boolean;
+  pkRightHandWorldPos: THREE.Vector3;
+  pkRightHandWorldQuat: THREE.Quaternion;
+  pkRightElbowRot: THREE.Euler;
+
+  /** Hip-level fast slide-over traversal state (no hands up, ever) */
   vaultBlend: number;
   vaultProgress01: number;
   vaultIsSlideOver: boolean;
@@ -67,10 +91,14 @@ export interface ParkourAnimState {
   vaultDirZ: number;
   stepUpBlend: number;
   stepUpProgress01: number;
+  jumpCharge01: number;
+  climbVariant: number;
+  hasPkStepUpHandPose: boolean;
 }
 
 export function createDefaultParkourAnimState(): ParkourAnimState {
   return {
+    loadoutId: 'service_carbine',
     parkourState: 'ground',
     isGrounded: true,
     isSprinting: false,
@@ -82,10 +110,23 @@ export function createDefaultParkourAnimState(): ParkourAnimState {
     wallRunProgress01: 0,
     wallSlideSpeed01: 0,
     ledgeClimbProgress01: 0,
+    lateClimbDurationSec: 0.72,
+    lateClimbSpeedScale: 1.0,
     armClimbPhase: 0,
     stridePhase: 0,
     wallContactPulse: 0,
     landPulse: 0,
+
+    wallContactWindowActive: false,
+    wallContactElapsedSec: 0,
+    wallContactWindowSec: 0.2,
+    wallContactCompression01: 0,
+    wallContactBlend: 0,
+
+    wallJumpActive: false,
+    wallJumpBlend: 0,
+    wallJumpProgress01: 0,
+
     ledgeBlend: 0,
     armClimbBlend: 0,
     wallRunBlend: 0,
@@ -99,6 +140,11 @@ export function createDefaultParkourAnimState(): ParkourAnimState {
     pkLeftHandWorldQuat: new THREE.Quaternion(),
     pkLeftElbowRot: new THREE.Euler(),
 
+    hasPkRightHandPose: false,
+    pkRightHandWorldPos: new THREE.Vector3(),
+    pkRightHandWorldQuat: new THREE.Quaternion(),
+    pkRightElbowRot: new THREE.Euler(),
+
     vaultBlend: 0,
     vaultProgress01: 0,
     vaultIsSlideOver: false,
@@ -109,6 +155,9 @@ export function createDefaultParkourAnimState(): ParkourAnimState {
     vaultDirZ: -1,
     stepUpBlend: 0,
     stepUpProgress01: 0,
+    jumpCharge01: 0,
+    climbVariant: 0,
+    hasPkStepUpHandPose: false,
   };
 }
 
@@ -117,22 +166,16 @@ const _invPivotMat = new THREE.Matrix4();
 const _invPivotQuat = new THREE.Quaternion();
 const _localPos = new THREE.Vector3();
 const _localQuat = new THREE.Quaternion();
+const _localRightPos = new THREE.Vector3();
+const _localRightQuat = new THREE.Quaternion();
 const _restPos = new THREE.Vector3();
 const _restQuat = new THREE.Quaternion();
 const _rightRestPos = new THREE.Vector3();
 const _rightRestQuat = new THREE.Quaternion();
-const _worldPos = new THREE.Vector3();
-const _worldFwd = new THREE.Vector3();
-const _worldUp = new THREE.Vector3();
-const _basisX = new THREE.Vector3();
-const _basisY = new THREE.Vector3();
-const _basisZ = new THREE.Vector3();
-const _basisMat = new THREE.Matrix4();
-const _worldQuat = new THREE.Quaternion();
 
 /**
  * Guarantees the right (weapon) hand NEVER leaves the weapon's grip during
- * climb, vault, step-up, wall-run, or wall-slide.
+ * climb, vault, wall-jump, wall-run, or wall-slide.
  */
 export function lockRightHandOnGrip(hands: RealisticHandsRig): void {
   hands.getRightHandRestPose(_rightRestPos, _rightRestQuat);
@@ -142,43 +185,15 @@ export function lockRightHandOnGrip(hands: RealisticHandsRig): void {
 }
 
 /**
- * Exact PlayerKit basis conversion (src/fps/playerKit.ts:3473-3491):
- *   +Z_local = fingers forward
- *   +Y_local = knuckles / back of hand (palm = -Y_local)
- *   +X_local = worldUpHint x worldFwd
- */
-function convertWorldHandToPivotLocal(
-  worldPos: THREE.Vector3,
-  worldFwd: THREE.Vector3,
-  worldUpHint: THREE.Vector3,
-  invPivotMat: THREE.Matrix4,
-  invPivotQuat: THREE.Quaternion,
-  outLocalPos: THREE.Vector3,
-  outLocalQuat: THREE.Quaternion,
-): void {
-  outLocalPos.copy(worldPos).applyMatrix4(invPivotMat);
-  _basisZ.copy(worldFwd).normalize();
-  _basisX.crossVectors(worldUpHint, _basisZ);
-  if (_basisX.lengthSq() < 1e-6) _basisX.set(1, 0, 0);
-  _basisX.normalize();
-  _basisY.crossVectors(_basisZ, _basisX).normalize();
-  _basisMat.makeBasis(_basisX, _basisY, _basisZ);
-  _worldQuat.setFromRotationMatrix(_basisMat);
-  outLocalQuat.multiplyQuaternions(invPivotQuat, _worldQuat);
-}
-
-/**
- * Drives the FREE LEFT HAND on:
- *  1. Above-shoulder climbs (`ledgeHang`, `ledgeClimb`, `armClimb`, `wallRunUp`)
- *     by mirroring PlayerKit's OWN exact live `LeftHandPivot` world position &
- *     quaternion + `leftElbowPivot.rotation` into `weaponPivot` local space!
- *  2. Waist-height vaults / hood slides (`vaultBlend > 0.02`) with a quick, light
- *     flat-palm hood brush using the exact same PlayerKit hand basis.
+ * Drives the climbing / platform-support hand(s) ONLY when post-window Late Climb
+ * or platform traversal (step-up / vault) is active!
+ *  - NEVER activates during the ~200 ms wall-contact window (NO HANDS during contact).
+ *  - ALL weapon & utility loadouts (pistol, rifles, shotguns, sword, flashlight):
+ *    weapon hand stays firmly locked on grip; free LEFT hand reaches fast onto the
+ *    ledge / wall / platform to pull and support!
+ *  - Unarmed (empty hand): both left and right hands reach & climb cleanly.
  *
- * Caller MUST set `weaponPivot.position` / `weaponPivot.rotation` and call
- * `weaponPivot.updateMatrixWorld(true)` BEFORE invoking this function.
- *
- * Returns true if the free left hand is actively overridden this frame.
+ * Caller MUST update camera & weaponPivot world matrices BEFORE calling.
  */
 export function applyFreeHandParkourClimb(
   hands: RealisticHandsRig,
@@ -190,15 +205,25 @@ export function applyFreeHandParkourClimb(
 ): boolean {
   if (isBusyWithReloadOrSwing) return false;
 
-  const isLedge =
-    pk.parkourState === 'ledgeHang' ||
-    pk.parkourState === 'ledgeClimb' ||
-    pk.ledgeBlend > 0.03;
-  const isArmClimb = pk.parkourState === 'armClimb' || pk.armClimbBlend > 0.03;
-  const isRunUp = pk.parkourState === 'wallRunUp' || pk.wallRunUpBlend > 0.05;
-  const isVault = pk.vaultBlend > 0.02;
+  // Rule 1: Strictly ZERO hands up during the ~200ms wall-contact window!
+  if (pk.wallContactWindowActive || pk.wallJumpActive) {
+    return false;
+  }
 
-  if (!isLedge && !isArmClimb && !isRunUp && !isVault) {
+  const loadoutSet = LOADOUT_PARKOUR_SETS[pk.loadoutId];
+  const isLedge = pk.parkourState === 'ledgeClimb' || pk.ledgeBlend > 0.03;
+  const isArmClimb = pk.parkourState === 'armClimb' || pk.armClimbBlend > 0.03;
+  const isPlatformSupport =
+    (pk.stepUpBlend > 0.03 || pk.vaultBlend > 0.03) &&
+    pk.hasPkStepUpHandPose &&
+    !isLedge &&
+    !isArmClimb;
+
+  // Arms come out ONLY for post-window late climb OR fast platform support (never wallContactWindow/wallRun!)
+  if (!isLedge && !isArmClimb && !isPlatformSupport) {
+    return false;
+  }
+  if (!pk.hasPkLeftHandPose) {
     return false;
   }
 
@@ -206,135 +231,95 @@ export function applyFreeHandParkourClimb(
   _invPivotMat.copy(weaponPivot.matrixWorld).invert();
   weaponPivot.getWorldQuaternion(_invPivotQuat).invert();
 
-  // -------------------------------------------------------------------------
-  // 1. ABOVE-SHOULDER FULL CLIMB / ARM-CLIMB / WALL RUN-UP
-  //    Mirror PlayerKit's EXACT world-locked LeftHandPivot & leftElbowPivot!
-  // -------------------------------------------------------------------------
-  if ((isLedge || isArmClimb || isRunUp) && pk.hasPkLeftHandPose) {
-    const rawBlend = isLedge
+  const rawBlend = isPlatformSupport
+    ? Math.max(pk.stepUpBlend, pk.vaultBlend)
+    : isLedge
       ? pk.ledgeBlend
-      : isArmClimb
-        ? pk.armClimbBlend
-        : pk.wallRunUpBlend;
-    const b = THREE.MathUtils.clamp(rawBlend, 0, 1);
+      : pk.armClimbBlend;
+  const b = THREE.MathUtils.clamp(rawBlend, 0, 1);
 
-    // Convert PlayerKit's live LeftHandPivot world transform into THIS weaponPivot's local space
-    _localPos.copy(pk.pkLeftHandWorldPos).applyMatrix4(_invPivotMat);
-    _localQuat.multiplyQuaternions(_invPivotQuat, pk.pkLeftHandWorldQuat);
+  _localPos.copy(pk.pkLeftHandWorldPos).applyMatrix4(_invPivotMat);
+  _localQuat.multiplyQuaternions(_invPivotQuat, pk.pkLeftHandWorldQuat);
 
-    // During final push-off beat of ledge climb (0.86..1.00), smoothly return left hand to weapon grip
-    let effectiveBlend = b;
-    if (isLedge && pk.parkourState === 'ledgeClimb' && pk.ledgeClimbProgress01 > 0.86) {
-      const retT = THREE.MathUtils.smoothstep(pk.ledgeClimbProgress01, 0.86, 1.0);
-      effectiveBlend = b * (1 - retT);
+  let effectiveBlend = b;
+  const platProg = pk.stepUpBlend >= pk.vaultBlend ? pk.stepUpProgress01 : pk.vaultProgress01;
+  if (isPlatformSupport) {
+    const su = THREE.MathUtils.clamp(platProg, 0, 1);
+    const snapIn = THREE.MathUtils.smoothstep(su, 0, 0.14);
+    const snapOut = 1 - THREE.MathUtils.smoothstep(su, 0.72, 1.0);
+    effectiveBlend = b * snapIn * snapOut;
+  } else if (isLedge && pk.parkourState === 'ledgeClimb') {
+    const u = THREE.MathUtils.clamp(pk.ledgeClimbProgress01, 0, 1);
+    const snapIn = THREE.MathUtils.smoothstep(u, 0, 0.11);
+    const retOut = u > 0.86 ? 1 - THREE.MathUtils.smoothstep(u, 0.86, 1.0) : 1;
+    effectiveBlend = b * snapIn * retOut;
+  }
+
+  hands.leftHandGroup.position.lerpVectors(_restPos, _localPos, effectiveBlend);
+  hands.leftHandGroup.quaternion.slerpQuaternions(_restQuat, _localQuat, effectiveBlend);
+
+  if (effectiveBlend > 0.02) {
+    const varElbowBias = pk.climbVariant === 1 ? -0.14 : pk.climbVariant === 2 ? 0.12 : 0;
+    hands.setLeftElbowPose(
+      (pk.pkLeftElbowRot.x + varElbowBias * 0.6) * effectiveBlend,
+      pk.pkLeftElbowRot.y * effectiveBlend,
+      (pk.pkLeftElbowRot.z + varElbowBias) * effectiveBlend,
+    );
+  } else {
+    hands.resetLeftElbowPose(dt);
+  }
+
+  if (isPlatformSupport) {
+    const su = THREE.MathUtils.clamp(platProg, 0, 1);
+    const open = su < 0.18
+      ? THREE.MathUtils.lerp(0.95, 0.72, THREE.MathUtils.smoothstep(su, 0, 0.18))
+      : THREE.MathUtils.lerp(0.72, 0.88, THREE.MathUtils.smoothstep(su, 0.72, 1.0));
+    const press = Math.sin(su * Math.PI) * 0.48;
+    hands.setPickupHandPose(open * effectiveBlend, press * effectiveBlend);
+  } else if (isLedge) {
+    const u = THREE.MathUtils.clamp(pk.ledgeClimbProgress01, 0, 1);
+    let reachOpen = 0.25;
+    let gripGrab = 0.94;
+    if (u < 0.16) {
+      const t = THREE.MathUtils.smoothstep(u, 0, 0.16);
+      reachOpen = THREE.MathUtils.lerp(0.95, 0.25, t);
+      gripGrab = THREE.MathUtils.lerp(0.22, 0.94, t);
+    } else if (u < 0.46) {
+      const openT = THREE.MathUtils.smoothstep(u, 0.30, 0.46);
+      reachOpen = THREE.MathUtils.lerp(0.25, 0.90, openT);
+      gripGrab = THREE.MathUtils.lerp(0.94, 0.06, openT);
+    } else {
+      reachOpen = 0.92;
+      gripGrab = 0.05;
     }
+    hands.setPickupHandPose(reachOpen * effectiveBlend, gripGrab * effectiveBlend);
+  } else {
+    const cyc = ((pk.armClimbPhase / (Math.PI * 2)) % 1 + 1) % 1;
+    const grabbing = cyc >= 0.36 ? 1 : 0;
+    hands.setPickupHandPose((1 - grabbing * 0.74) * effectiveBlend, grabbing * 0.94 * effectiveBlend);
+  }
 
-    hands.leftHandGroup.position.lerpVectors(_restPos, _localPos, effectiveBlend);
-    hands.leftHandGroup.quaternion.slerpQuaternions(_restQuat, _localQuat, effectiveBlend);
-
-    // Mirror PlayerKit's exact leftElbowPivot bend so forearm enters naturally from bottom-left
+  // Empty hand (`bothHandsFree`): drive RIGHT hand too for wall climbs (not needed for 1H platform support)
+  if (loadoutSet.handMode === 'bothHandsFree' && !isPlatformSupport && pk.hasPkRightHandPose) {
+    hands.getRightHandRestPose(_rightRestPos, _rightRestQuat);
+    _localRightPos.copy(pk.pkRightHandWorldPos).applyMatrix4(_invPivotMat);
+    _localRightQuat.multiplyQuaternions(_invPivotQuat, pk.pkRightHandWorldQuat);
+    hands.rightHandGroup.position.lerpVectors(_rightRestPos, _localRightPos, effectiveBlend);
+    hands.rightHandGroup.quaternion.slerpQuaternions(_rightRestQuat, _localRightQuat, effectiveBlend);
     if (effectiveBlend > 0.02) {
-      hands.setLeftElbowPose(
-        pk.pkLeftElbowRot.x * effectiveBlend,
-        pk.pkLeftElbowRot.y * effectiveBlend,
-        pk.pkLeftElbowRot.z * effectiveBlend,
+      hands.setRightElbowPose(
+        pk.pkRightElbowRot.x * effectiveBlend,
+        pk.pkRightElbowRot.y * effectiveBlend,
+        pk.pkRightElbowRot.z * effectiveBlend,
       );
     } else {
-      hands.resetLeftElbowPose(dt);
+      hands.resetRightElbowPose(dt);
     }
-
-    // Match PlayerKit's exact finger curl/flat-palm beats (curled over lip -> flat palm mantle)
-    if (isLedge) {
-      const isHang = pk.parkourState === 'ledgeHang';
-      const u = isHang ? 0 : THREE.MathUtils.clamp(pk.ledgeClimbProgress01, 0, 1);
-      let reachOpen = 0.28;
-      let gripGrab = 0.92;
-      if (!isHang) {
-        if (u < 0.24) {
-          const t = THREE.MathUtils.smoothstep(u, 0, 0.24);
-          reachOpen = THREE.MathUtils.lerp(0.95, 0.28, t);
-          gripGrab = THREE.MathUtils.lerp(0.20, 0.92, t);
-        } else if (u < 0.52) {
-          const openT = THREE.MathUtils.smoothstep(u, 0.36, 0.52);
-          reachOpen = THREE.MathUtils.lerp(0.28, 0.90, openT);
-          gripGrab = THREE.MathUtils.lerp(0.92, 0.05, openT);
-        } else {
-          // Flat palm planted on top of ledge for lockout mantle press
-          reachOpen = 0.92;
-          gripGrab = 0.04;
-        }
-      }
-      hands.setPickupHandPose(reachOpen * effectiveBlend, gripGrab * effectiveBlend);
-    } else if (isArmClimb) {
-      const cyc = ((pk.armClimbPhase / (Math.PI * 2)) % 1 + 1) % 1;
-      const grabbing = cyc >= 0.42 ? 1 : 0;
-      hands.setPickupHandPose((1 - grabbing * 0.72) * effectiveBlend, grabbing * 0.92 * effectiveBlend);
-    } else {
-      // Wall run-up: open fingers brushing vertical face
-      hands.setPickupHandPose(0.88 * effectiveBlend, 0.10 * effectiveBlend);
-    }
-
-    // ALWAYS lock right hand firmly on weapon grip!
+  } else {
+    // Every weapon & utility loadout keeps weapon hand locked firmly on grip!
     lockRightHandOnGrip(hands);
-    return true;
   }
 
-  // -------------------------------------------------------------------------
-  // 2. WAIST-HEIGHT VAULT / CAR-HOOD SLIDE-OVER (0.50–1.10 m)
-  //    Quick, light flat-palm brush across the top of the block (palm DOWN,
-  //    fingers splayed forward, forearm entering from bottom-left), returning
-  //    snappily to weapon support grip as player slides off the far side.
-  // -------------------------------------------------------------------------
-  if (isVault) {
-    const u = THREE.MathUtils.clamp(pk.vaultProgress01, 0, 1);
-    // Quick reach-plant-release bell: hits hood top fast at u = 0.16, brushes across to u = 0.66, snaps back by 0.95
-    const plantBell =
-      u < 0.18
-        ? THREE.MathUtils.smoothstep(u, 0, 0.18)
-        : u < 0.66
-          ? 1.0
-          : 1.0 - THREE.MathUtils.smoothstep(u, 0.66, 0.96);
-    const b = THREE.MathUtils.clamp(pk.vaultBlend * plantBell, 0, 1);
-
-    if (b > 0.01) {
-      // Left-side lateral vector perpendicular to vault travel direction
-      const rightX = -pk.vaultDirZ;
-      const rightZ = pk.vaultDirX;
-      const acrossDist = THREE.MathUtils.lerp(0.08, 0.56, THREE.MathUtils.clamp(u / 0.72, 0, 1));
-      const latOffset = -0.24; // cleanly left of center, never in screen center
-
-      _worldPos.set(
-        pk.vaultContactX + pk.vaultDirX * acrossDist + rightX * latOffset,
-        pk.vaultTopY + 0.045,
-        pk.vaultContactZ + pk.vaultDirZ * acrossDist + rightZ * latOffset,
-      );
-      // Fingers point forward along travel direction & slightly inward; palm faces straight DOWN (-Y_local)
-      _worldFwd.set(
-        pk.vaultDirX * 0.94 + rightX * 0.18,
-        -0.14 - u * 0.12,
-        pk.vaultDirZ * 0.94 + rightZ * 0.18,
-      );
-      _worldUp.set(rightX * -0.10, 1.0, rightZ * -0.10);
-
-      convertWorldHandToPivotLocal(
-        _worldPos,
-        _worldFwd,
-        _worldUp,
-        _invPivotMat,
-        _invPivotQuat,
-        _localPos,
-        _localQuat,
-      );
-
-      hands.leftHandGroup.position.lerpVectors(_restPos, _localPos, b);
-      hands.leftHandGroup.quaternion.slerpQuaternions(_restQuat, _localQuat, b);
-      hands.setPickupHandPose(0.92 * b, 0.04 * b); // flat open palm brushing the top surface
-      // Forearm bends smoothly from bottom-left edge of frame
-      hands.setLeftElbowPose((0.18 + u * 0.24) * b, 0.22 * b, 0.06 * b);
-      lockRightHandOnGrip(hands);
-      return true;
-    }
-  }
-
-  return false;
+  return true;
 }
+

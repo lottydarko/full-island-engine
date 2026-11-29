@@ -24,6 +24,13 @@ import {
   lockRightHandOnGrip,
   type ParkourAnimState,
 } from './parkourAnimState';
+import {
+  createEvaluatedLoadoutParkourPose,
+  evaluateLoadoutParkourPose,
+  LOADOUT_PARKOUR_SETS,
+} from './loadoutParkourAnims';
+
+import { arenaAudio } from './arenaAudio';
 
 export type SharedWeaponSoundEvent =
   | 'fire'
@@ -32,11 +39,23 @@ export type SharedWeaponSoundEvent =
   | 'reload_start'
   | 'reload_end';
 
+export interface ReloadCameraJolt {
+  pitch: number;
+  yaw: number;
+  roll: number;
+  trauma: number;
+}
+
 export interface FpsWeaponViewCallbacks {
   getRayTargets: (origin: THREE.Vector3, radiusM: number) => FpsRayTarget[];
   collisionWorld: CollisionWorld;
   fxPool: SharedWeaponFxPool;
-  onHitNpc: (agentId: string, damage: number, shooterPos: THREE.Vector3) => void;
+  onHitNpc: (
+    agentId: string,
+    damage: number,
+    shooterPos: THREE.Vector3,
+    hitPoint?: THREE.Vector3,
+  ) => void;
   onPlayShotSound: (weaponId?: SharedWeaponId) => void;
   /** Real kit audio events routed straight to src/fps/fpsAudio.ts via soundEvents.ts */
   onSoundEvent?: (event: SharedWeaponSoundEvent, weaponId: SharedWeaponId) => void;
@@ -64,8 +83,11 @@ export interface FpsWeaponViewHandles {
   getAmmoState: () => { ammoInMag: number; magazineSize: number; reloading: boolean };
   setAdsBlend: (ads01: number) => void;
   setSmokingLower: (lower01: number) => void;
+  setHijackPull: (pull01: number) => void;
   setDamageMultiplier: (mult: number) => void;
   setParkourState: (state: Readonly<ParkourAnimState>) => void;
+  consumeReloadJolt: (out: ReloadCameraJolt) => boolean;
+  getReloadCameraTilt: (out: { pitch: number; roll: number }) => void;
   triggerFire: () => boolean;
   triggerReload: () => void;
   update: (
@@ -249,6 +271,7 @@ export function createFpsWeaponView(
   let drawFrac = 0;
   let adsBlend = 0;
   let smokingLower = 0;
+  let hijackPull = 0;
   let damageMultiplier = 1.0;
   let parkourState: Readonly<ParkourAnimState> = createDefaultParkourAnimState();
   let recoilKick = 0;
@@ -260,6 +283,10 @@ export function createFpsWeaponView(
   let pumpTimer = 0;
   let pumpSoundPlayed = false;
   let reloadPumpPlayed = false;
+  let reloadStageMask = 0;
+  let reloadShellCountPlayed = 0;
+  const pendingJolt: ReloadCameraJolt = { pitch: 0, yaw: 0, roll: 0, trauma: 0 };
+  let hasPendingJolt = false;
   let lastShotAtMs = -Infinity;
   let lastDryFireAtMs = -Infinity;
   let reloadTimer = 0;
@@ -268,8 +295,20 @@ export function createFpsWeaponView(
   let trainYawRate = 0;
   let trainSeated = false;
 
+  const pushReloadJolt = (pitch: number, yaw: number, roll: number, trauma: number) => {
+    pendingJolt.pitch += pitch;
+    pendingJolt.yaw += yaw;
+    pendingJolt.roll += roll;
+    pendingJolt.trauma = Math.min(1, pendingJolt.trauma + trauma);
+    hasPendingJolt = true;
+  };
+
   const _rayDir = new THREE.Vector3();
   const _muzzleWorld = new THREE.Vector3();
+  const _parkourPose = createEvaluatedLoadoutParkourPose();
+  const _leftHandRotEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const _leftHandShiftQuat = new THREE.Quaternion();
+  const _leftHandTargetQuat = new THREE.Quaternion();
 
   const resetWeaponMechanicalParts = (slot: WeaponSlotView) => {
     if (slot.kitRig) {
@@ -401,6 +440,8 @@ export function createFpsWeaponView(
     if (ammoByWeapon[currentWeaponId] >= spec.magazineSize) return;
     reloadTimer = spec.reloadSec;
     reloadPumpPlayed = false;
+    reloadStageMask = 0;
+    reloadShellCountPlayed = 0;
     pumpTimer = 0;
     pumpSoundPlayed = false;
     callbacks.onSoundEvent?.('reload_start', currentWeaponId);
@@ -490,16 +531,28 @@ export function createFpsWeaponView(
       for (let i = 0; i < hit.hits.length; i++) {
         const ph = hit.hits[i];
         if (ph.kind === 'npc' && ph.agentId) {
-          callbacks.onHitNpc(ph.agentId, Math.round(ph.damage * damageMultiplier), camera.position);
+          callbacks.onHitNpc(
+            ph.agentId,
+            Math.round(ph.damage * damageMultiplier),
+            camera.position,
+            ph.point,
+          );
         }
       }
     } else if (hit.hit && hit.kind === 'npc' && hit.agentId) {
-      callbacks.onHitNpc(hit.agentId, Math.round(hit.damage * damageMultiplier), camera.position);
+      callbacks.onHitNpc(
+        hit.agentId,
+        Math.round(hit.damage * damageMultiplier),
+        camera.position,
+        hit.point,
+      );
     }
 
     if (ammoByWeapon[currentWeaponId] <= 0) {
       reloadTimer = spec.reloadSec;
       reloadPumpPlayed = false;
+      reloadStageMask = 0;
+      reloadShellCountPlayed = 0;
       pumpTimer = 0;
       pumpSoundPlayed = false;
       callbacks.onSoundEvent?.('reload_start', currentWeaponId);
@@ -611,54 +664,67 @@ export function createFpsWeaponView(
             .add(_tmpOffset.set(0, 0, pumpStroke * 0.095));
           kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat);
         } else if (isReloading) {
-          // KS-23 Vostok: tilt sideways exposing loading gate -> 4 individual shell feeds -> final pump rack!
+          // KS-23 Vostok VIOLENT GRIT RELOAD: hard receiver cant -> 3 brutal tube stabs -> explosive rack slam
           const bell = Math.sin(reloadU * Math.PI);
-          if (reloadU < 0.78) {
-            const feedPhase = reloadU / 0.78;
-            const shellCount = 4;
+          if (reloadU < 0.74) {
+            const feedPhase = reloadU / 0.74;
+            const shellCount = 3;
+            const shellIdx = Math.min(shellCount - 1, Math.floor(feedPhase * shellCount));
             const shellCycle = (feedPhase * shellCount) % 1;
-            const feedPush = Math.sin(shellCycle * Math.PI);
-            const cant = Math.min(1, feedPhase * 5) * Math.min(1, (1 - feedPhase) * 6);
+            // Asymmetric snap-in curve (fast stab, hard lock rebound)
+            const feedPush = shellCycle < 0.42
+              ? Math.pow(shellCycle / 0.42, 0.55)
+              : Math.pow(1 - (shellCycle - 0.42) / 0.58, 1.8);
+            const cant = Math.min(1, feedPhase * 6.5) * Math.min(1, (1 - feedPhase) * 7.5);
+            const impactKick = shellCycle > 0.38 && shellCycle < 0.68
+              ? Math.sin(((shellCycle - 0.38) / 0.30) * Math.PI)
+              : 0;
+            if (shellIdx + 1 > reloadShellCountPlayed && shellCycle > 0.36) {
+              reloadShellCountPlayed = shellIdx + 1;
+              arenaAudio.play('shell_stab');
+              pushReloadJolt(-0.011, 0.008, -1.1, 0.08);
+            }
 
-            reloadPosX = -0.025 * cant;
-            reloadPosY = -0.03 * cant + feedPush * 0.012;
-            reloadRotX = 0.24 * cant + feedPush * 0.045;
-            reloadRotZ = -0.52 * cant;
+            reloadPosX = -0.036 * cant + impactKick * 0.008;
+            reloadPosY = -0.042 * cant + impactKick * 0.024;
+            reloadRotX = 0.30 * cant + impactKick * 0.095;
+            reloadRotZ = -0.66 * cant - impactKick * 0.085;
 
             if (kitRig.shellInsertMesh) {
-              kitRig.shellInsertMesh.visible = shellCycle > 0.08 && shellCycle < 0.92;
-              kitRig.shellInsertMesh.position.set(
-                0,
-                -0.095 + feedPush * 0.072,
-                -0.075,
-              );
+              kitRig.shellInsertMesh.visible = shellCycle > 0.04 && shellCycle < 0.88;
+              kitRig.shellInsertMesh.position.set(0, -0.105 + feedPush * 0.082, -0.075);
             }
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0.018 * cant, -0.068 * cant + feedPush * 0.062, 0.135 * cant));
+              .add(_tmpOffset.set(0.022 * cant, -0.082 * cant + feedPush * 0.076, 0.142 * cant));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
               .slerp(_reloadShellQuat, cant);
-            kitHands.setLeftHandReloadPose(0.55 * (1 - feedPush * 0.4), 0);
+            kitHands.setLeftHandReloadPose(0.68 * (1 - feedPush * 0.45), 0);
             kitRig.setPumpOffset?.(0);
           } else {
-            // Final crisp chamber pump rack
+            // Brutal final pump rack + hard chamber slam
             if (!reloadPumpPlayed) {
               reloadPumpPlayed = true;
               callbacks.onSoundEvent?.('pump', 'pump_shotgun');
+              arenaAudio.play('bolt_slam');
+              pushReloadJolt(0.028, -0.014, 1.9, 0.22);
             }
             if (kitRig.shellInsertMesh) kitRig.shellInsertMesh.visible = false;
-            const rackP = (reloadU - 0.78) / 0.22;
-            pumpStroke = Math.sin(rackP * Math.PI);
-            pumpTilt = pumpStroke * 0.9;
-            reloadPosY = -0.015 * bell;
-            reloadRotZ = -0.14 * pumpStroke;
+            const rackP = (reloadU - 0.74) / 0.26;
+            pumpStroke = rackP < 0.45 ? Math.pow(rackP / 0.45, 0.6) : 1 - Math.pow((rackP - 0.45) / 0.55, 2.2);
+            pumpTilt = pumpStroke * 1.18;
+            const slamShudder = rackP > 0.72 ? Math.sin((rackP - 0.72) * 95) * (1 - rackP) * 0.06 : 0;
+            reloadPosY = -0.026 * bell - pumpStroke * 0.018;
+            reloadPosZ = pumpStroke * 0.028;
+            reloadRotX = -0.095 * pumpStroke + slamShudder;
+            reloadRotZ = -0.24 * pumpStroke + slamShudder * 1.4;
             kitRig.setPumpOffset?.(pumpStroke);
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0, 0, pumpStroke * 0.095));
+              .add(_tmpOffset.set(0, 0, pumpStroke * 0.108));
             kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat);
-            kitHands.setLeftHandReloadPose(0, 0);
+            kitHands.setLeftHandReloadPose(0.18, pumpStroke);
           }
         } else {
           kitRig.setPumpOffset?.(0);
@@ -666,55 +732,79 @@ export function createFpsWeaponView(
           kitHands.setLeftHandReloadPose(0, 0);
         }
       } else if (currentWeaponId === 'full_auto_carbine') {
-        // PP-41 Drum SMG: heavy circular 71-round drum straight-drop -> straight vertical seat -> overhand bolt rack
+        // PP-41 Drum SMG VIOLENT GRIT RELOAD: hard twist rip -> upward palm-heel drum slam -> aggressive bolt snap
         if (isReloading) {
           const bell = Math.sin(reloadU * Math.PI);
-          reloadPosY = -bell * 0.045;
-          reloadRotX = bell * 0.22;
-          reloadRotZ = -bell * 0.30;
+          reloadPosY = -bell * 0.058;
+          reloadRotX = bell * 0.29;
+          reloadRotZ = -bell * 0.52;
 
-          if (reloadU < 0.32) {
-            const t = reloadU / 0.32;
-            const ease = t * t;
-            kitRig.magazineGroup.position.set(0, -0.22 * ease, 0.015 * ease);
-            kitRig.magazineGroup.rotation.set(0.08 * ease, 0, 0);
+          if (reloadU < 0.30) {
+            const t = reloadU / 0.30;
+            if ((reloadStageMask & 1) === 0 && t > 0.18) {
+              reloadStageMask |= 1;
+              arenaAudio.play('mag_rip');
+              pushReloadJolt(-0.016, 0.015, -1.6, 0.12);
+            }
+            const snap = Math.pow(t, 0.72);
+            const ripWhip = Math.sin(t * Math.PI);
+            kitRig.magazineGroup.position.set(0, -0.25 * snap, 0.024 * snap);
+            kitRig.magazineGroup.rotation.set(0.14 * snap, 0, ripWhip * 0.12);
+            reloadRotZ -= ripWhip * 0.20;
+            reloadPosY -= ripWhip * 0.018;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0.01, -0.14 * ease, 0.055));
+              .add(_tmpOffset.set(0.015, -0.175 * snap, 0.062));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
-              .slerp(_reloadMagQuat, Math.min(1, t * 2.2));
-            kitHands.setLeftHandReloadPose(Math.min(1, t * 1.4), 0);
+              .slerp(_reloadMagQuat, Math.min(1, t * 2.8));
+            kitHands.setLeftHandReloadPose(Math.min(1, t * 1.6), 0);
             slidePos = 0;
           } else if (reloadU < 0.68) {
-            const t = (reloadU - 0.32) / 0.36;
-            const ease = 1 - Math.pow(1 - t, 3);
-            const seatBump = t > 0.85 ? Math.sin(((t - 0.85) / 0.15) * Math.PI) : 0;
-            kitRig.magazineGroup.position.set(0, -0.22 * (1 - ease), 0.015 * (1 - ease));
-            kitRig.magazineGroup.rotation.set(0.08 * (1 - ease), 0, 0);
-            reloadPosY += seatBump * 0.018;
-            reloadRotX += seatBump * 0.05;
+            const t = (reloadU - 0.30) / 0.38;
+            const ease = 1 - Math.pow(1 - t, 3.6);
+            if ((reloadStageMask & 2) === 0 && t > 0.78) {
+              reloadStageMask |= 2;
+              arenaAudio.play('mag_slam');
+              pushReloadJolt(0.028, -0.012, 1.8, 0.22);
+            }
+            const seatSlam = t > 0.76 ? Math.sin(((t - 0.76) / 0.24) * Math.PI) : 0;
+            const rattle = t > 0.80 ? Math.sin((t - 0.80) * 110) * (1 - t) * 0.08 : 0;
+            kitRig.magazineGroup.position.set(0, -0.25 * (1 - ease), 0.024 * (1 - ease));
+            kitRig.magazineGroup.rotation.set(0.14 * (1 - ease), 0, 0);
+            reloadPosY += seatSlam * 0.036;
+            reloadRotX += seatSlam * 0.11 + rattle;
+            reloadRotZ += seatSlam * 0.14 + rattle * 1.2;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0.01, -0.14 * (1 - ease), 0.055));
+              .add(_tmpOffset.set(0.015, -0.175 * (1 - ease) + seatSlam * 0.022, 0.062));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
-              .slerp(_reloadMagQuat, 1 - Math.max(0, (t - 0.8) * 4));
-            kitHands.setLeftHandReloadPose(0.85 * (1 - ease * 0.4), 0);
+              .slerp(_reloadMagQuat, 1 - Math.max(0, (t - 0.78) * 4.5));
+            kitHands.setLeftHandReloadPose(0.95 * (1 - ease * 0.45), 0);
             slidePos = 0;
           } else {
             kitRig.magazineGroup.position.set(0, 0, 0);
             kitRig.magazineGroup.rotation.set(0, 0, 0);
-            const rack = Math.sin(((reloadU - 0.68) / 0.32) * Math.PI);
-            slidePos = rack * 0.068;
-            reloadRotZ -= rack * 0.14;
+            const rt = (reloadU - 0.68) / 0.32;
+            if ((reloadStageMask & 4) === 0 && rt > 0.16) {
+              reloadStageMask |= 4;
+              arenaAudio.play('bolt_slam');
+              pushReloadJolt(0.022, 0.018, -2.1, 0.20);
+            }
+            const rack = rt < 0.46 ? Math.pow(rt / 0.46, 0.6) : 1 - Math.pow((rt - 0.46) / 0.54, 2.4);
+            const boltRebound = rt > 0.70 ? Math.sin((rt - 0.70) * 90) * (1 - rt) * 0.07 : 0;
+            slidePos = rack * 0.076;
+            reloadRotZ -= rack * 0.26 + boltRebound;
+            reloadRotX -= rack * 0.08;
+            reloadPosZ += rack * 0.024;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0.015, 0.055 * rack, 0.085 * rack));
+              .add(_tmpOffset.set(0.018, 0.065 * rack, 0.095 * rack));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
               .slerp(_reloadOverhandQuat, rack);
-            kitHands.setLeftHandReloadPose(0.25, rack);
+            kitHands.setLeftHandReloadPose(0.28, rack);
           }
         } else {
           kitRig.magazineGroup.position.set(0, 0, 0);
@@ -722,55 +812,80 @@ export function createFpsWeaponView(
           kitHands.setLeftHandReloadPose(0, 0);
         }
       } else {
-        // AK-74M Service Carbine: rock-and-lock curved Bakelite banana mag out -> rock fresh mag in -> overhand AK bolt rack
+        // AK-74M Service Carbine VIOLENT GRIT RELOAD: fierce mag-rip whip -> hard rock-and-lock slam -> brutal overhand bolt slap
         if (isReloading) {
           const bell = Math.sin(reloadU * Math.PI);
-          reloadPosY = -bell * 0.038;
-          reloadRotX = bell * 0.20;
-          reloadRotZ = -bell * 0.38;
+          reloadPosY = -bell * 0.050;
+          reloadRotX = bell * 0.27;
+          reloadRotZ = -bell * 0.58;
 
-          if (reloadU < 0.28) {
-            const t = reloadU / 0.28;
-            const ease = t * t;
-            kitRig.magazineGroup.position.set(0, -0.16 * ease, -0.055 * ease);
-            kitRig.magazineGroup.rotation.set(-0.42 * ease, 0, 0);
+          if (reloadU < 0.27) {
+            const t = reloadU / 0.27;
+            if ((reloadStageMask & 1) === 0 && t > 0.16) {
+              reloadStageMask |= 1;
+              arenaAudio.play('mag_rip');
+              pushReloadJolt(-0.018, 0.014, -1.7, 0.13);
+            }
+            const snap = Math.pow(t, 0.68);
+            const whip = Math.sin(t * Math.PI);
+            kitRig.magazineGroup.position.set(0, -0.19 * snap, -0.065 * snap);
+            kitRig.magazineGroup.rotation.set(-0.56 * snap, 0, whip * 0.14);
+            reloadRotZ -= whip * 0.22;
+            reloadPosX -= whip * 0.015;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(-0.015, -0.105 * ease, 0.035));
+              .add(_tmpOffset.set(-0.022, -0.135 * snap, 0.042));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
-              .slerp(_reloadMagQuat, Math.min(1, t * 2.4));
-            kitHands.setLeftHandReloadPose(Math.min(1, t * 1.3), 0);
+              .slerp(_reloadMagQuat, Math.min(1, t * 2.9));
+            kitHands.setLeftHandReloadPose(Math.min(1, t * 1.6), 0);
             slidePos = 0;
           } else if (reloadU < 0.64) {
-            const t = (reloadU - 0.28) / 0.36;
-            const ease = 1 - Math.pow(1 - t, 3);
-            const lockRock = t > 0.78 ? Math.sin(((t - 0.78) / 0.22) * Math.PI) : 0;
-            kitRig.magazineGroup.position.set(0, -0.16 * (1 - ease), -0.055 * (1 - ease));
-            kitRig.magazineGroup.rotation.set(-0.36 * (1 - ease), 0, 0);
-            reloadPosY += lockRock * 0.014;
-            reloadRotX += lockRock * 0.04;
+            const t = (reloadU - 0.27) / 0.37;
+            const ease = 1 - Math.pow(1 - t, 3.8);
+            if ((reloadStageMask & 2) === 0 && t > 0.74) {
+              reloadStageMask |= 2;
+              arenaAudio.play('mag_slam');
+              pushReloadJolt(0.026, -0.012, 1.9, 0.20);
+            }
+            const lockSlam = t > 0.72 ? Math.sin(((t - 0.72) / 0.28) * Math.PI) : 0;
+            const shake = t > 0.76 ? Math.sin((t - 0.76) * 115) * (1 - t) * 0.07 : 0;
+            kitRig.magazineGroup.position.set(0, -0.19 * (1 - ease), -0.065 * (1 - ease));
+            kitRig.magazineGroup.rotation.set(-0.48 * (1 - ease), 0, 0);
+            reloadPosY += lockSlam * 0.030;
+            reloadRotX += lockSlam * 0.095 + shake;
+            reloadRotZ += lockSlam * 0.16 + shake * 1.1;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(-0.015, -0.105 * (1 - ease), 0.035));
+              .add(_tmpOffset.set(-0.022, -0.135 * (1 - ease) + lockSlam * 0.02, 0.042));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
-              .slerp(_reloadMagQuat, 1 - Math.max(0, (t - 0.8) * 4));
-            kitHands.setLeftHandReloadPose(0.8 * (1 - ease * 0.35), 0);
+              .slerp(_reloadMagQuat, 1 - Math.max(0, (t - 0.78) * 4.5));
+            kitHands.setLeftHandReloadPose(0.92 * (1 - ease * 0.35), 0);
             slidePos = 0;
           } else {
             kitRig.magazineGroup.position.set(0, 0, 0);
             kitRig.magazineGroup.rotation.set(0, 0, 0);
-            const rack = Math.sin(((reloadU - 0.64) / 0.36) * Math.PI);
-            slidePos = rack * 0.068;
-            reloadRotY = 0.08 * rack;
+            const rt = (reloadU - 0.64) / 0.36;
+            if ((reloadStageMask & 4) === 0 && rt > 0.15) {
+              reloadStageMask |= 4;
+              arenaAudio.play('bolt_slam');
+              pushReloadJolt(0.024, 0.020, -2.3, 0.22);
+            }
+            const rack = rt < 0.44 ? Math.pow(rt / 0.44, 0.58) : 1 - Math.pow((rt - 0.44) / 0.56, 2.5);
+            const snapKick = rt > 0.66 ? Math.sin((rt - 0.66) * 98) * (1 - rt) * 0.07 : 0;
+            slidePos = rack * 0.076;
+            reloadRotY = 0.15 * rack;
+            reloadRotX -= 0.08 * rack + snapKick;
+            reloadRotZ -= 0.18 * rack + snapKick * 1.2;
+            reloadPosZ += 0.026 * rack;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0.025 * rack, 0.052 * rack, 0.095 * rack));
+              .add(_tmpOffset.set(0.032 * rack, 0.062 * rack, 0.105 * rack));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
               .slerp(_reloadOverhandQuat, rack);
-            kitHands.setLeftHandReloadPose(0.25, rack);
+            kitHands.setLeftHandReloadPose(0.28, rack);
           }
         } else {
           kitRig.magazineGroup.position.set(0, 0, 0);
@@ -791,14 +906,40 @@ export function createFpsWeaponView(
       kitRig.updateLeds(ammoByWeapon[currentWeaponId], spec.magazineSize, isReloading, elapsed);
 
       const pk = parkourState;
+      const loadoutSet = LOADOUT_PARKOUR_SETS[currentWeaponId];
       const isShotgun = currentWeaponId === 'pump_shotgun';
-      const isDrumSmg = currentWeaponId === 'full_auto_carbine';
       const wallParkourBlend = Math.max(pk.wallRunBlend, pk.wallSlideBlend);
-      const climbBlend = Math.max(pk.ledgeBlend, pk.armClimbBlend, pk.wallRunUpBlend * 0.85);
+      const climbBlend = pk.wallContactWindowActive
+        ? 0
+        : Math.max(pk.ledgeBlend, pk.armClimbBlend);
       const combatBusy = isReloading || pumpTimer > 0;
 
+      // Evaluate this specific weapon's unique parkour pose set (zero shared copies!)
+      evaluateLoadoutParkourPose(
+        loadoutSet,
+        {
+          wallContactCompression01: pk.wallContactCompression01,
+          wallContactBlend: pk.wallContactBlend,
+          wallJumpBlend: pk.wallJumpBlend,
+          wallJumpProgress01: pk.wallJumpProgress01,
+          wallSide: pk.wallSide,
+          lateClimbBlend: pk.ledgeBlend,
+          lateClimbProgress01: pk.ledgeClimbProgress01,
+          armClimbBlend: pk.armClimbBlend,
+          armClimbPhase: pk.armClimbPhase,
+          slideBlend: pk.slideBlend,
+          vaultBlend: pk.vaultBlend,
+          vaultProgress01: pk.vaultProgress01,
+          stepUpBlend: pk.stepUpBlend,
+          stepUpProgress01: pk.stepUpProgress01,
+          jumpCharge01: pk.jumpCharge01,
+          climbVariant: pk.climbVariant,
+          adsSmooth,
+        },
+        _parkourPose,
+      );
+
       // Exact PlayerKit hip & ADS coordinates + per-weapon parkour & tiered traversal kinematics
-      // Set weaponPivot transform FIRST so world->local conversion for PlayerKit's LeftHandPivot is exact!
       const hipX = 0.112;
       const hipY = -0.102;
       const hipZ = isShotgun ? -0.34 : -0.31;
@@ -815,8 +956,8 @@ export function createFpsWeaponView(
         THREE.MathUtils.lerp(1.0, 0.65, adsSmooth);
       const breathY = Math.sin(elapsed * 1.8) * 0.0024 * (1 - adsSmooth * 0.72);
 
-      // Per-weapon jump/airborne weight lag (KS-23 heaviest 1.35, PP-41 1.12, AK-74M 1.04)
-      const weightLag = isShotgun ? 1.35 : isDrumSmg ? 1.12 : 1.04;
+      // Per-weapon jump/airborne weight lag
+      const weightLag = loadoutSet.weightLag;
       const velNorm = THREE.MathUtils.clamp(pk.verticalVel / 10.5, -1, 1);
       const airMask = pk.airBlend * (1 - adsSmooth * 0.75);
       const jumpPosY =
@@ -825,9 +966,14 @@ export function createFpsWeaponView(
       const jumpRotX =
         velNorm * (isShotgun ? 0.15 : 0.12) * airMask -
         pk.landPulse * 0.12 * (1 - adsSmooth * 0.65);
-      const jumpRotZ = (isShotgun ? -0.10 : isDrumSmg ? -0.07 : 0.08) * airMask;
+      const jumpRotZ =
+        (currentWeaponId === 'pump_shotgun'
+          ? -0.10
+          : currentWeaponId === 'full_auto_carbine'
+            ? -0.07
+            : 0.08) * airMask;
 
-      // Exact PlayerKit wall-run & wall-slide offsets (zero counter-roll per TILT LAW)
+      // Exact PlayerKit wall-run & wall-slide lateral posture
       const wallPivotX =
         (pk.wallSlideBlend * (pk.wallSide === 1 ? -0.042 : pk.wallSide === -1 ? 0.022 : 0) +
           pk.wallRunBlend * (pk.wallSide === 1 ? -0.024 : pk.wallSide === -1 ? 0.016 : 0)) *
@@ -839,41 +985,11 @@ export function createFpsWeaponView(
         (1 - adsSmooth);
       const wallPivotZ = -0.016 * pk.wallSlideBlend * (1 - adsSmooth);
 
-      const slideCant = pk.slideBlend * (1 - adsSmooth * 0.8);
-      const slidePosY = -0.020 * slideCant;
-      const slideRotZ = (isShotgun ? -0.26 : -0.21) * slideCant;
-
-      // Tier 2 (Waist Vault / Hood Slide): light, quick right cant — barrel stays forward & ready!
-      const vaultArc = Math.sin(THREE.MathUtils.clamp(pk.vaultProgress01, 0, 1) * Math.PI);
-      const vaultMask = pk.vaultBlend * (1 - adsSmooth * 0.55);
-      const vaultPosX = 0.042 * vaultArc * vaultMask;
-      const vaultPosY = (-0.018 * vaultArc) * vaultMask;
-      const vaultRotX = (-0.055 * vaultArc) * vaultMask;
-      const vaultRotZ = (-0.16 * vaultArc) * vaultMask;
-
-      // Tier 3 (Chest Step-Up Scramble): crisp athletic hop/knee-up heave — both hands stay on weapon!
-      const stepArc = Math.sin(THREE.MathUtils.clamp(pk.stepUpProgress01, 0, 1) * Math.PI);
-      const stepMask = pk.stepUpBlend * (1 - adsSmooth * 0.65);
-      const stepPosY = (0.014 * stepArc - 0.022 * pk.stepUpProgress01 * (1 - pk.stepUpProgress01) * 4) * stepMask;
-      const stepRotX = (0.075 * stepArc) * stepMask;
-      const stepRotZ = (-0.09 * stepArc) * stepMask;
-
-      // Tier 4 (Above-Shoulder Climb): subtle right-hand retention tuck so rifle & right arm stay cleanly gripped in frame
-      const climbPullWave =
-        pk.parkourState === 'ledgeClimb'
-          ? Math.sin(THREE.MathUtils.clamp(pk.ledgeClimbProgress01, 0, 1) * Math.PI)
-          : pk.parkourState === 'armClimb'
-            ? Math.sin(pk.armClimbPhase) * 0.35
-            : 0;
-      const climbPosX = (isShotgun ? 0.088 : isDrumSmg ? 0.082 : 0.078) * climbBlend;
-      const climbPosY =
-        ((isShotgun ? -0.056 : isDrumSmg ? -0.048 : -0.044) - climbPullWave * 0.022) * climbBlend;
-      const climbPosZ = (isShotgun ? 0.022 : 0.018) * climbBlend;
-      const climbRotX =
-        ((isShotgun ? 0.24 : isDrumSmg ? 0.21 : 0.19) + climbPullWave * 0.06) * climbBlend;
-      const climbRotY = (isShotgun ? 0.14 : 0.12) * climbBlend;
-      const climbRotZ =
-        ((isShotgun ? -0.24 : isDrumSmg ? -0.21 : -0.19) - climbPullWave * 0.05) * climbBlend;
+      // First-person hijack pull-out cant (weapon tucked cleanly aside while left hand yanks driver)
+      const hp = hijackPull;
+      const hijackCantX = hp * 0.055;
+      const hijackCantY = hp * -0.04;
+      const hijackCantRotZ = hp * -0.38;
 
       weaponPivot.position.set(
         THREE.MathUtils.lerp(hipX, adsX, adsSmooth) +
@@ -881,8 +997,8 @@ export function createFpsWeaponView(
           reloadPosX -
           pumpTilt * 0.010 +
           wallPivotX +
-          vaultPosX +
-          climbPosX,
+          hijackCantX +
+          _parkourPose.pivotPosX,
         THREE.MathUtils.lerp(hipY, adsY, adsSmooth) +
           bobY +
           breathY -
@@ -892,17 +1008,15 @@ export function createFpsWeaponView(
           pumpTilt * 0.008 +
           jumpPosY +
           wallPivotY +
-          slidePosY +
-          vaultPosY +
-          stepPosY +
-          climbPosY,
+          hijackCantY +
+          _parkourPose.pivotPosY,
         THREE.MathUtils.lerp(hipZ, adsZ, adsSmooth) +
           recoilBack +
           reloadPosZ +
           pumpStroke * 0.012 +
           jumpPosZ +
           wallPivotZ +
-          climbPosZ,
+          _parkourPose.pivotPosZ,
       );
       weaponPivot.rotation.order = 'YXZ';
       weaponPivot.rotation.set(
@@ -912,22 +1026,17 @@ export function createFpsWeaponView(
           reloadRotX +
           pumpTilt * 0.055 +
           jumpRotX +
-          vaultRotX +
-          stepRotX +
-          climbRotX,
-        reloadRotY - pumpTilt * 0.03 + climbRotY,
+          _parkourPose.pivotRotX,
+        reloadRotY - pumpTilt * 0.03 + _parkourPose.pivotRotY,
         -recoilKick * 0.028 * (1 - adsSmooth * 0.6) -
           (1 - drawFrac) * 0.20 +
           reloadRotZ +
           pumpTilt * 0.12 +
           jumpRotZ +
-          slideRotZ +
-          vaultRotZ +
-          stepRotZ +
-          climbRotZ,
+          hijackCantRotZ +
+          _parkourPose.pivotRotZ,
       );
 
-      // Update world matrices BEFORE solving world-locked free left hand on climb/vault!
       _camera.updateMatrixWorld(true);
       weaponPivot.updateMatrixWorld(true);
 
@@ -937,14 +1046,45 @@ export function createFpsWeaponView(
         elapsed,
         Math.min(1, recoilKick),
         adsBlend,
-        combatBusy || climbBlend > 0.03 || pk.vaultBlend > 0.02,
+        combatBusy ||
+          climbBlend > 0.03 ||
+          pk.stepUpBlend > 0.04 ||
+          pk.vaultBlend > 0.02 ||
+          pk.wallContactBlend > 0.05 ||
+          hijackPull > 0.02,
         triggerPull,
-        Math.min(1, walkNorm + pk.slideBlend + wallParkourBlend + climbBlend + pk.vaultBlend),
+        Math.min(
+          1,
+          walkNorm +
+            pk.slideBlend +
+            wallParkourBlend +
+            climbBlend +
+            pk.stepUpBlend +
+            pk.vaultBlend +
+            pk.wallContactBlend +
+            pk.wallJumpBlend,
+        ),
       );
 
-      // Free left hand parkour layer: exact PlayerKit climb / waist-vault hood brush / wall-run
+      if (hijackPull > 0.02) {
+        // First-person grab & yank: left arm shoots forward to cab door, grips, & yanks back!
+        const reachT = hijackPull < 0.45 ? THREE.MathUtils.smoothstep(hijackPull, 0, 0.45) : 1;
+        const yankT = hijackPull > 0.45 ? THREE.MathUtils.smoothstep(hijackPull, 0.45, 1.0) : 0;
+        const fwdZ = THREE.MathUtils.lerp(0, -0.34, reachT) + yankT * 0.24;
+        const grabX = -0.14 * reachT - yankT * 0.12;
+        const grabY = 0.04 * reachT - yankT * 0.08;
+        kitHands.leftHandGroup.position.copy(_kitLeftRestPos).add(_tmpOffset.set(grabX, grabY, fwdZ));
+        kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadMagQuat, reachT * 0.85);
+        kitHands.setPickupHandPose(reachT * (1 - yankT * 0.7), yankT > 0.05 ? 0.95 : 0.25);
+        kitHands.setLeftElbowPose(-0.48 * reachT, -0.25 * reachT, -0.38 * reachT);
+        lockRightHandOnGrip(kitHands);
+        return;
+      }
+
+      // Two-handed weapons keep BOTH hands firmly gripping/bracing the weapon during wall climb,
+      // while allowing quick one-handed chest step-up support on left hand.
       if (!combatBusy) {
-        const climbOrVaultHandled = applyFreeHandParkourClimb(
+        const freeHandHandled = applyFreeHandParkourClimb(
           kitHands,
           weaponPivot,
           pk,
@@ -952,27 +1092,36 @@ export function createFpsWeaponView(
           elapsed,
           false,
         );
-        if (!climbOrVaultHandled && wallParkourBlend > 0.01 && pk.wallSide !== 0) {
-          kitHands.setWallParkourPose({
-            blend: wallParkourBlend,
-            mode: pk.wallSlideBlend > pk.wallRunBlend ? 'wallSlide' : 'wallRun',
-            wallSide: pk.wallSide,
-            runProgress01: pk.wallRunProgress01,
-            slideSpeed01: pk.wallSlideSpeed01,
-            stridePhase: pk.stridePhase,
-            contactPulse: pk.wallContactPulse,
-            elapsed,
-            dt,
-          });
-          // Keep right hand locked firmly on weapon grip even when setWallParkourPose runs!
-          lockRightHandOnGrip(kitHands);
-        } else if (!climbOrVaultHandled) {
-          const alpha = 1 - Math.exp(-14 * dt);
-          kitHands.leftHandGroup.position.lerp(_kitLeftRestPos, alpha);
-          kitHands.leftHandGroup.quaternion.slerp(_kitLeftRestQuat, alpha);
+        if (!freeHandHandled) {
+          const alpha = 1 - Math.exp(-16 * dt);
+          _tmpOffset.set(
+            _kitLeftRestPos.x + _parkourPose.leftHandShiftX,
+            _kitLeftRestPos.y + _parkourPose.leftHandShiftY,
+            _kitLeftRestPos.z + _parkourPose.leftHandShiftZ,
+          );
+          _leftHandRotEuler.set(
+            _parkourPose.leftHandRotX,
+            _parkourPose.leftHandRotY,
+            _parkourPose.leftHandRotZ,
+          );
+          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
+          _leftHandTargetQuat.multiplyQuaternions(_kitLeftRestQuat, _leftHandShiftQuat);
+
+          kitHands.leftHandGroup.position.lerp(_tmpOffset, alpha);
+          kitHands.leftHandGroup.quaternion.slerp(_leftHandTargetQuat, alpha);
+          kitHands.setLeftElbowPose(
+            _parkourPose.leftElbowRotX,
+            _parkourPose.leftElbowRotY,
+            _parkourPose.leftElbowRotZ,
+          );
+          kitHands.setRightElbowPose(
+            _parkourPose.rightElbowRotX,
+            _parkourPose.rightElbowRotY,
+            _parkourPose.rightElbowRotZ,
+          );
           kitHands.setPickupHandPose(0, 0);
-          kitHands.resetLeftElbowPose(dt);
-          lockRightHandOnGrip(kitHands);
+          kitHands.rightHandGroup.position.copy(_kitRightRestPos);
+          kitHands.rightHandGroup.quaternion.copy(_kitRightRestQuat);
         }
       } else {
         lockRightHandOnGrip(kitHands);
@@ -1052,11 +1201,50 @@ export function createFpsWeaponView(
     setSmokingLower: (lower01: number) => {
       smokingLower = THREE.MathUtils.clamp(lower01, 0, 1);
     },
+    setHijackPull: (pull01: number) => {
+      hijackPull = THREE.MathUtils.clamp(pull01, 0, 1);
+    },
     setDamageMultiplier: (mult: number) => {
       damageMultiplier = Math.max(0.5, mult);
     },
     setParkourState: (state: Readonly<ParkourAnimState>) => {
       parkourState = state;
+    },
+    consumeReloadJolt: (out: ReloadCameraJolt) => {
+      if (!hasPendingJolt) return false;
+      out.pitch = pendingJolt.pitch;
+      out.yaw = pendingJolt.yaw;
+      out.roll = pendingJolt.roll;
+      out.trauma = pendingJolt.trauma;
+      pendingJolt.pitch = 0;
+      pendingJolt.yaw = 0;
+      pendingJolt.roll = 0;
+      pendingJolt.trauma = 0;
+      hasPendingJolt = false;
+      return true;
+    },
+    getReloadCameraTilt: (out: { pitch: number; roll: number }) => {
+      if (reloadTimer <= 0) {
+        out.pitch = 0;
+        out.roll = 0;
+        return;
+      }
+      const spec = getSharedWeaponSpec(currentWeaponId);
+      const u = THREE.MathUtils.clamp(1 - reloadTimer / Math.max(0.01, spec.reloadSec), 0, 1);
+      const env = Math.sin(u * Math.PI);
+      if (currentWeaponId === 'pump_shotgun') {
+        const rackPhase = u > 0.74 ? Math.sin(((u - 0.74) / 0.26) * Math.PI) : 0;
+        out.roll = -0.048 * env + 0.040 * rackPhase;
+        out.pitch = -0.026 * env + 0.022 * rackPhase;
+      } else if (currentWeaponId === 'full_auto_carbine') {
+        const boltPhase = u > 0.68 ? Math.sin(((u - 0.68) / 0.32) * Math.PI) : 0;
+        out.roll = -0.042 * env + 0.032 * boltPhase;
+        out.pitch = -0.022 * env + 0.018 * boltPhase;
+      } else {
+        const boltPhase = u > 0.64 ? Math.sin(((u - 0.64) / 0.36) * Math.PI) : 0;
+        out.roll = -0.040 * env + 0.034 * boltPhase;
+        out.pitch = -0.020 * env + 0.016 * boltPhase;
+      }
     },
     triggerFire,
     triggerReload,
