@@ -5,12 +5,13 @@
 import * as THREE from 'three';
 
 export const CIGARETTES_PER_PACK = 7;
-const MAX_ACTIVE_BOXES = 12;
+const MAX_ACTIVE_BOXES = 36;
 
 interface PickupSlot {
   group: THREE.Group;
   active: boolean;
   x: number;
+  y: number;
   z: number;
   spawnElapsed: number;
   bobPhase: number;
@@ -18,9 +19,9 @@ interface PickupSlot {
 
 export interface CigarettePickupManager {
   root: THREE.Group;
-  maybeDropAt: (x: number, z: number, force?: boolean) => boolean;
+  maybeDropAt: (x: number, z: number, force?: boolean, y?: number) => boolean;
   update: (dt: number, elapsed: number) => void;
-  collectNear: (px: number, pz: number, radiusM?: number) => number;
+  collectNear: (px: number, pz: number, radiusM?: number, py?: number) => number;
   getActiveCount: () => number;
   clearAll: () => void;
   dispose: () => void;
@@ -115,6 +116,7 @@ export function createCigarettePickupSystem(): CigarettePickupManager {
       group,
       active: false,
       x: 0,
+      y: 0,
       z: 0,
       spawnElapsed: 0,
       bobPhase: i * 1.1,
@@ -123,7 +125,7 @@ export function createCigarettePickupSystem(): CigarettePickupManager {
 
   let killsWithoutDrop = 0;
 
-  const maybeDropAt = (x: number, z: number, force = false): boolean => {
+  const maybeDropAt = (x: number, z: number, force = false, y = 0): boolean => {
     killsWithoutDrop++;
     // ~42% base drop rate, guaranteed every 3rd kill so player never starves
     const shouldDrop = force || killsWithoutDrop >= 3 || Math.random() < 0.42;
@@ -145,9 +147,10 @@ export function createCigarettePickupSystem(): CigarettePickupManager {
     killsWithoutDrop = 0;
     slot.active = true;
     slot.x = x;
+    slot.y = y;
     slot.z = z;
     slot.spawnElapsed = 0;
-    slot.group.position.set(x, 0, z);
+    slot.group.position.set(x, y, z);
     slot.group.visible = true;
     return true;
   };
@@ -179,12 +182,13 @@ export function createCigarettePickupSystem(): CigarettePickupManager {
     }
   };
 
-  const collectNear = (px: number, pz: number, radiusM = 2.25): number => {
+  const collectNear = (px: number, pz: number, radiusM = 2.25, py?: number): number => {
     const r2 = radiusM * radiusM;
     let collected = 0;
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i];
       if (!s.active) continue;
+      if (py !== undefined && Math.abs(s.y - (py - 1.5)) > 2.4) continue;
       const dx = s.x - px;
       const dz = s.z - pz;
       if (dx * dx + dz * dz <= r2) {

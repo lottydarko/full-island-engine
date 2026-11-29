@@ -36,6 +36,7 @@ import {
   detectLedgeGrabCandidate,
   getActiveTraversalState,
   integrateAndResolveCourseCollision,
+  isHeadroomClear,
   TRAVERSAL_THRESHOLDS,
   type ClimbCandidate,
   type LedgeCandidate,
@@ -89,6 +90,8 @@ export interface WallRunParkourExtensionState {
   armClimbPhase: number;
   climbVariant: number;
   jumpCharge01: number;
+  isCrawling: boolean;
+  stance: 'stand' | 'crouch' | 'crawl';
   hasStepUpHandPose: boolean;
   hasClimbHandPoses: boolean;
   leftHandWorldPos: THREE.Vector3;
@@ -151,7 +154,14 @@ export class WallRunPlayerController {
   private playerEyeHeight: number;
   private isGrounded = true;
   private isCrouching = false;
+  private isCrawling = false;
   private isSliding = false;
+  private crouchHoldTime = 0;
+  private crouchEnteredHoldCrawl = false;
+  private crawlPendingPopUp = false;
+  private meleeCommitTimer = 0;
+  private meleeCommitVelX = 0;
+  private meleeCommitVelZ = 0;
   private slideTimer = 0;
   private slideCooldown = 0;
   private slideSpeed = 0;
@@ -325,6 +335,8 @@ export class WallRunPlayerController {
     armClimbPhase: 0,
     climbVariant: 0,
     jumpCharge01: 0,
+    isCrawling: false,
+    stance: 'stand',
     hasStepUpHandPose: false,
     hasClimbHandPoses: false,
     leftHandWorldPos: new THREE.Vector3(),
@@ -489,7 +501,11 @@ export class WallRunPlayerController {
     this.legsYaw = yawRad;
     this.isGrounded = true;
     this.isCrouching = false;
+    this.isCrawling = false;
     this.isSliding = false;
+    this.crouchHoldTime = 0;
+    this.crouchEnteredHoldCrawl = false;
+    this.meleeCommitTimer = 0;
     this.wallContactWindowActive = false;
     this.wallContactTimer = 0;
     this.wallContactCompression01 = 0;
@@ -567,6 +583,18 @@ export class WallRunPlayerController {
 
   public getConfig(): PlayerKitConfig {
     return this.config;
+  }
+
+  public getStance(): 'stand' | 'crouch' | 'crawl' {
+    return this.isCrawling ? 'crawl' : this.isCrouching ? 'crouch' : 'stand';
+  }
+
+  public triggerMeleeCommitStep(dirX: number, dirZ: number, stepSpeedMps = 5.4, durationSec = 0.14): void {
+    const len = Math.hypot(dirX, dirZ);
+    if (len < 1e-4) return;
+    this.meleeCommitVelX = (dirX / len) * stepSpeedMps;
+    this.meleeCommitVelZ = (dirZ / len) * stepSpeedMps;
+    this.meleeCommitTimer = durationSec;
   }
 
   public getState(): PlayerKitState {
@@ -1072,6 +1100,7 @@ export class WallRunPlayerController {
     const crouchHeld = crouchKeyHeld || this.gpCrouch;
     const jumpJustPressed = jumpHeld && !this.jumpWasDown;
     const crouchJustPressed = crouchHeld && !this.crouchWasDown;
+    const crouchJustReleased = !crouchHeld && this.crouchWasDown;
     this.jumpWasDown = jumpHeld;
     this.crouchWasDown = crouchHeld;
 
@@ -1092,10 +1121,22 @@ export class WallRunPlayerController {
     }
 
     const horizSpeed = Math.hypot(this.moveVel.x, this.moveVel.z);
+    const wantsMoveSprint = shiftHeld && (moveFwd > 0.1 || Math.abs(moveRight) > 0.1);
+    if (wantsMoveSprint && (this.isCrawling || this.isCrouching) && !this.isSliding) {
+      // Sprint pulls player back upright if overhead allows
+      if (isHeadroomClear(this.feetPos.x, this.feetPos.y, this.feetPos.z, wr.playerRadiusM, 1.76, this.boxes)) {
+        this.isCrawling = false;
+        this.isCrouching = false;
+      } else if (isHeadroomClear(this.feetPos.x, this.feetPos.y, this.feetPos.z, wr.playerRadiusM, 1.14, this.boxes)) {
+        this.isCrawling = false;
+        this.isCrouching = true;
+      }
+    }
+
     const isSprinting =
-      shiftHeld &&
-      (moveFwd > 0.1 || Math.abs(moveRight) > 0.1) &&
+      wantsMoveSprint &&
       !this.isCrouching &&
+      !this.isCrawling &&
       !this.isSliding;
 
     if (this.isGrounded) {
@@ -1579,41 +1620,112 @@ export class WallRunPlayerController {
       }
     } else if (this.isSliding) {
       this.slideTimer += dt;
-      _vecC.copy(_vecA).multiplyScalar(0.85).addScaledVector(_vecB, moveRight * 0.55);
+      _vecC.copy(_vecA).multiplyScalar(0.78).addScaledVector(_vecB, moveRight * 0.68);
       if (_vecC.lengthSq() > 0.001) {
         _vecC.normalize();
-        this.slideDir.lerp(_vecC, 1 - Math.exp(-sl.steerRate * dt)).normalize();
+        this.slideDir.lerp(_vecC, 1 - Math.exp(-sl.steerRate * 1.3 * dt)).normalize();
       }
       this.slideSpeed =
         this.slideTimer < sl.surgeDuration
-          ? THREE.MathUtils.damp(this.slideSpeed, sl.surgeHoldSpeed, 5.5, dt)
-          : THREE.MathUtils.damp(this.slideSpeed, 1.45, sl.drag, dt);
+          ? THREE.MathUtils.damp(this.slideSpeed, sl.surgeHoldSpeed, 4.8, dt)
+          : THREE.MathUtils.damp(this.slideSpeed, 1.85, sl.drag * 0.92, dt);
       this.moveVel.x = this.slideDir.x * this.slideSpeed;
       this.moveVel.z = this.slideDir.z * this.slideSpeed;
       const releasedEarly = !crouchHeld && this.slideTimer >= sl.minCommitTime;
       if (this.slideTimer >= sl.duration || this.slideSpeed <= sl.minEndSpeed || releasedEarly) {
         this.isSliding = false;
         this.slideCooldown = sl.cooldown;
-        this.isCrouching = crouchHeld;
+        this.isCrouching = true;
+        this.isCrawling = false;
       }
     } else {
-      if (this.isGrounded) this.isCrouching = crouchHeld;
-      const maxSpeed = this.isCrouching
-        ? mv.crouchSpeed
-        : isSprinting
-          ? mv.sprintSpeed
-          : mv.walkSpeed;
+      // STANCE LAW:
+      //  - Tap B once -> crouch toggle (tap again to stand, respecting overhead ceiling)
+      //  - Hold B while NOT sprinting -> go prone and crawl; release or sprint pops back up
+      if (this.isGrounded) {
+        if (crouchJustPressed) {
+          this.crouchHoldTime = 0;
+          this.crouchEnteredHoldCrawl = false;
+          this.crawlPendingPopUp = false;
+        }
+        if (crouchHeld && !shiftHeld) {
+          this.crouchHoldTime += dt;
+          if (this.crouchHoldTime >= 0.28 && !this.isCrawling) {
+            this.isCrawling = true;
+            this.isCrouching = true;
+            this.crouchEnteredHoldCrawl = true;
+            this.crawlPendingPopUp = false;
+          }
+        }
+        if (crouchJustReleased) {
+          if (this.crouchEnteredHoldCrawl || this.isCrawling) {
+            if (isHeadroomClear(this.feetPos.x, this.feetPos.y, this.feetPos.z, wr.playerRadiusM, 1.76, this.boxes)) {
+              this.isCrawling = false;
+              this.isCrouching = false;
+              this.crawlPendingPopUp = false;
+            } else if (isHeadroomClear(this.feetPos.x, this.feetPos.y, this.feetPos.z, wr.playerRadiusM, 1.14, this.boxes)) {
+              this.isCrawling = false;
+              this.isCrouching = true;
+              this.crawlPendingPopUp = false;
+            } else {
+              this.crawlPendingPopUp = true;
+            }
+          } else {
+            if (this.isCrouching) {
+              if (isHeadroomClear(this.feetPos.x, this.feetPos.y, this.feetPos.z, wr.playerRadiusM, 1.76, this.boxes)) {
+                this.isCrouching = false;
+              }
+            } else {
+              this.isCrouching = true;
+            }
+          }
+          this.crouchHoldTime = 0;
+          this.crouchEnteredHoldCrawl = false;
+        } else if (this.crawlPendingPopUp && !crouchHeld) {
+          if (isHeadroomClear(this.feetPos.x, this.feetPos.y, this.feetPos.z, wr.playerRadiusM, 1.76, this.boxes)) {
+            this.isCrawling = false;
+            this.isCrouching = false;
+            this.crawlPendingPopUp = false;
+          }
+        }
+      }
+
+      // Honest speed ladder: sprint > run > crouch-walk > crawl
+      const crawlSpeed = mv.crouchSpeed * 0.52;
+      const maxSpeed = this.isCrawling
+        ? crawlSpeed
+        : this.isCrouching
+          ? mv.crouchSpeed
+          : isSprinting
+            ? mv.sprintSpeed
+            : mv.walkSpeed;
       const hasInput = Math.abs(moveFwd) > 0.01 || Math.abs(moveRight) > 0.01;
       if (this.isGrounded) {
         _vecC.set(0, 0, 0);
         if (hasInput) {
           _vecC.addScaledVector(_vecA, moveFwd).addScaledVector(_vecB, moveRight);
           if (_vecC.lengthSq() > 1) _vecC.normalize();
-          _vecC.multiplyScalar(maxSpeed);
+          const curHoriz = Math.hypot(this.moveVel.x, this.moveVel.z);
+          const wishDot =
+            curHoriz > 0.6 ? (this.moveVel.x * _vecC.x + this.moveVel.z * _vecC.z) / curHoriz : 1;
+          const carrySpeed =
+            curHoriz > maxSpeed * 0.96 && wishDot > -0.2
+              ? THREE.MathUtils.lerp(maxSpeed, curHoriz * Math.exp(-0.85 * dt), 0.72)
+              : maxSpeed;
+          _vecC.multiplyScalar(carrySpeed);
+          const turnCarveBoost = wishDot < 0.7 ? 1.24 : 1.0;
+          const accel = mv.groundAccel * turnCarveBoost;
+          this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, _vecC.x, accel, dt);
+          this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, _vecC.z, accel, dt);
+        } else {
+          this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, 0, mv.groundDecel * 0.9, dt);
+          this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, 0, mv.groundDecel * 0.9, dt);
         }
-        const accel = hasInput ? mv.groundAccel : mv.groundDecel;
-        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, _vecC.x, accel, dt);
-        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, _vecC.z, accel, dt);
+        if (this.meleeCommitTimer > 0) {
+          this.meleeCommitTimer = Math.max(0, this.meleeCommitTimer - dt);
+          this.moveVel.x = this.meleeCommitVelX;
+          this.moveVel.z = this.meleeCommitVelZ;
+        }
       } else if (hasInput) {
         _vecC.set(0, 0, 0).addScaledVector(_vecA, moveFwd).addScaledVector(_vecB, moveRight);
         if (_vecC.lengthSq() > 1) _vecC.normalize();
@@ -1621,15 +1733,15 @@ export class WallRunPlayerController {
         const alignDot =
           curSpeed > 0.5 ? (this.moveVel.x * _vecC.x + this.moveVel.z * _vecC.z) / curSpeed : 0;
         const targetAirSpeed =
-          curSpeed > maxSpeed && alignDot > -0.25
-            ? Math.max(maxSpeed, curSpeed * Math.exp(-mv.airDrag * dt))
+          curSpeed > maxSpeed && alignDot > -0.35
+            ? Math.max(maxSpeed, curSpeed * Math.exp(-mv.airDrag * 0.85 * dt))
             : maxSpeed;
         _vecC.multiplyScalar(targetAirSpeed);
-        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, _vecC.x, mv.airAccel, dt);
-        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, _vecC.z, mv.airAccel, dt);
+        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, _vecC.x, mv.airAccel * 1.18, dt);
+        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, _vecC.z, mv.airAccel * 1.18, dt);
       } else {
-        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, 0, mv.airDrag, dt);
-        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, 0, mv.airDrag, dt);
+        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, 0, mv.airDrag * 0.9, dt);
+        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, 0, mv.airDrag * 0.9, dt);
       }
     }
 
@@ -1640,7 +1752,6 @@ export class WallRunPlayerController {
     const prevZ = this.feetPos.z;
     const prevGrounded = this.isGrounded;
 
-    // Capture incoming approach speed & direction BEFORE collision zeroes wall-normal velocity
     const preMoveVelX = this.moveVel.x;
     const preMoveVelZ = this.moveVel.z;
     const preHorizSpeed = Math.hypot(preMoveVelX, preMoveVelZ);
@@ -1669,7 +1780,7 @@ export class WallRunPlayerController {
 
       const prevFallVel = this.verticalVel;
       this.moveVel.y = this.verticalVel;
-      const capsuleH = this.isCrouching ? 1.15 : 1.78;
+      const capsuleH = this.isCrawling ? 0.56 : this.isCrouching ? 1.15 : 1.78;
       // Rule 4: Cap auto-traversal strictly at waistMaxM (1.10 m) so hip-level objects
       // ALWAYS get the slide/vault (no hands up, no climb) and EVERYTHING > 1.10 m uses Window Law!
       const col = integrateAndResolveCourseCollision(
@@ -1872,9 +1983,13 @@ export class WallRunPlayerController {
     const travNow = getActiveTraversalState();
     let targetEyeHeight = this.isSliding
       ? mv.slideEyeHeight
-      : this.isCrouching
-        ? mv.crouchEyeHeight
-        : mv.standEyeHeight;
+      : this.isCrawling
+        ? 0.44
+        : this.isCrouching
+          ? mv.crouchEyeHeight
+          : mv.standEyeHeight;
+    this.extState.isCrawling = this.isCrawling;
+    this.extState.stance = this.isCrawling ? 'crawl' : this.isCrouching ? 'crouch' : 'stand';
     if (travNow.tier === 'vault') {
       targetEyeHeight = THREE.MathUtils.lerp(
         mv.standEyeHeight,

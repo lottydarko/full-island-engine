@@ -27,6 +27,7 @@ import {
 } from './proceduralZombieSkin';
 import {
   ZOMBIE_STATES,
+  type MeleeHitKind,
   type ZombieAgent,
   type ZombiePlayerContext,
   type ZombieSpawnOptions,
@@ -56,6 +57,11 @@ interface ProceduralZombieAgent extends ZombieAgent {
   hunchBase: number;
   armReachOffset: number;
   staggerTimer: number;
+  staggerDuration: number;
+  knockbackVx: number;
+  knockbackVz: number;
+  reactionKind: MeleeHitKind | null;
+  pelvisDip: number;
   flinchPitch: number;
   flinchYaw: number;
   flinchArmSide: -1 | 1;
@@ -130,16 +136,23 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
   const limpBias = sprinter ? 0.05 : 0.16 * ag.limpSide;
   const strideAmp = sprinter ? 0.62 : 0.39;
 
-  // Thigh swing around +X (negative = leg forward toward +Z, positive = leg back toward -Z)
-  const lHipX = -s * strideAmp - limpBias * 0.48;
-  const rHipX = s * strideAmp + limpBias * 0.48;
+  // Hit stagger kickback & blow-specific buckling (keeps boots flush on floor!)
+  const staggerDur = ag.staggerDuration > 0.01 ? ag.staggerDuration : 0.24;
+  const stagger01 =
+    ag.staggerTimer > 0 ? Math.pow(Math.min(1, ag.staggerTimer / staggerDur), 0.72) : 0;
+  const rk = ag.reactionKind;
+  const kneeBuckle = ag.pelvisDip * stagger01;
 
-  // Knee bends backward (+X) on swing phase (when foot lifts & drives forward)
+  // Thigh swing around +X (negative = leg forward toward +Z, positive = leg back toward -Z)
+  const lHipX = -s * strideAmp - limpBias * 0.48 - kneeBuckle * 0.48;
+  const rHipX = s * strideAmp + limpBias * 0.48 - kneeBuckle * 0.48;
+
+  // Knee bends backward (+X) on swing phase & buckles on heavy head/overhead hits
   const lSwing = Math.max(0, c);
   const rSwing = Math.max(0, -c);
   const kneeBendAmp = sprinter ? 0.88 : 0.56;
-  const lKneeX = 0.09 + lSwing * kneeBendAmp + (ag.limpSide < 0 ? 0.14 : 0);
-  const rKneeX = 0.09 + rSwing * kneeBendAmp + (ag.limpSide > 0 ? 0.14 : 0);
+  const lKneeX = 0.09 + lSwing * kneeBendAmp + (ag.limpSide < 0 ? 0.14 : 0) + kneeBuckle;
+  const rKneeX = 0.09 + rSwing * kneeBendAmp + (ag.limpSide > 0 ? 0.14 : 0) + kneeBuckle;
 
   L.leftHipPivot.rotation.set(lHipX, 0, -0.025);
   L.leftKneePivot.rotation.set(lKneeX, 0, 0);
@@ -153,9 +166,6 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
   // Pelvis roll & yaw twist during shambling lurch
   const pelvisZ = s * (sprinter ? 0.055 : 0.095) + limpBias * 0.28;
   const pelvisYTwist = c * (sprinter ? 0.12 : 0.10);
-
-  // Hit stagger kickback (brief upper-body/pelvis flinch without lifting feet!)
-  const stagger01 = ag.staggerTimer > 0 ? Math.min(1, ag.staggerTimer / 0.22) : 0;
 
   // EXACT foot-contact pelvis height calculation:
   // Vertical distance from hip joint down to flat boot sole for each leg:
@@ -192,6 +202,15 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
     attackLean = 0.14 * ru;
     attackTwist = 0.12 * ru;
   }
+
+  const headSideRoll =
+    rk === 'head_left'
+      ? -0.54 * stagger01
+      : rk === 'head_right'
+        ? 0.54 * stagger01
+        : rk === 'slash'
+          ? 0.28 * Math.sign(ag.flinchYaw || 1) * stagger01
+          : 0;
   const spineX =
     baseHunch +
     attackLean +
@@ -200,7 +219,8 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
   const spineZ =
     -pelvisZ * 1.24 +
     ag.limpSide * 0.085 +
-    Math.sin(elapsed * 1.9 + ag.id * 1.1) * 0.085;
+    Math.sin(elapsed * 1.9 + ag.id * 1.1) * 0.085 +
+    headSideRoll * 0.36;
   const spineY =
     -pelvisYTwist * 0.85 +
     attackTwist +
@@ -208,27 +228,42 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
     ag.flinchYaw * stagger01;
   L.spinePivot.rotation.set(spineX, spineY, spineZ);
 
-  // Dead-weight head loll + hit snap (tilting & rolling out of phase with the stride)
+  // Dead-weight head loll + blow-specific head snap
   const lollSlow = Math.sin(elapsed * 1.15 + ag.id * 1.9);
   const lollDrift = Math.sin(elapsed * 0.62 + ag.id * 3.1);
   const headX =
     -spineX * 0.34 +
     0.09 +
     Math.sin(elapsed * 1.85 + ag.id * 1.3) * 0.11 +
-    ag.flinchPitch * 1.15 * stagger01;
+    ag.flinchPitch * 1.25 * stagger01;
   const headZ =
     lollSlow * 0.25 +
     lollDrift * 0.17 +
     ag.limpSide * 0.14 +
-    s * 0.06;
+    s * 0.06 +
+    headSideRoll;
   const headY =
     Math.sin(elapsed * 0.98 + ag.id * 0.7) * 0.21 +
     Math.cos(elapsed * 1.65 + ag.id * 1.4) * 0.08 -
-    ag.flinchYaw * 0.85 * stagger01;
+    ag.flinchYaw * (rk === 'head_left' || rk === 'head_right' ? 1.25 : 0.85) * stagger01;
   L.headPivot.rotation.set(headX, headY, headZ);
 
-  // Arms swaying unevenly, optional dragging limb, & asymmetric hit jerk
-  if (attacking) {
+  // Arms: blow-specific skull/sternum/throat clutching when reeling from melee, otherwise shambling reach
+  if (stagger01 > 0.18 && (rk === 'head_left' || rk === 'head_right' || rk === 'overhead')) {
+    // Reel back clutching skull/temples
+    const clutch = stagger01;
+    L.leftShoulderPivot.rotation.set(-1.95 * clutch, 0.36 * clutch, -0.34 * clutch);
+    L.leftElbowPivot.rotation.set(-1.35 * clutch, 0, 0.25);
+    L.rightShoulderPivot.rotation.set(-1.85 * clutch, -0.36 * clutch, 0.34 * clutch);
+    L.rightElbowPivot.rotation.set(-1.30 * clutch, 0, -0.25);
+  } else if (stagger01 > 0.18 && (rk === 'chest_stab' || rk === 'underhand')) {
+    // Fold forward clutching chest/gut
+    const fold = stagger01;
+    L.leftShoulderPivot.rotation.set(-0.98 * fold, 0.56 * fold, 0.18 * fold);
+    L.leftElbowPivot.rotation.set(-1.22 * fold, 0, 0.28);
+    L.rightShoulderPivot.rotation.set(-1.04 * fold, -0.56 * fold, -0.18 * fold);
+    L.rightElbowPivot.rotation.set(-1.18 * fold, 0, -0.28);
+  } else if (attacking) {
     if (ag.attackState === 'windup') {
       const wu = Math.min(1, ag.attackTimer / 0.34);
       const raise = THREE.MathUtils.lerp(-1.25, -2.55, wu);
@@ -366,7 +401,7 @@ function animateDyingZombie(ag: ProceduralZombieAgent, dt: number) {
   L.rightElbowPivot.rotation.set(0, 0, (-0.14 - Math.abs(ag.fallRoll) * 0.14) * fall01);
 
   // Growing persistent dark maroon blood pool flush on floor under torso
-  if (u > 0.45) {
+  if (u > 0.45 && ag.bloodPoolTarget > 0.02) {
     L.bloodPool.visible = true;
     L.bloodPool.position.set(0, 0.006, ag.fallDir * 0.42 * ag.bodyScale);
     ag.bloodPoolRadius = THREE.MathUtils.lerp(
@@ -392,7 +427,10 @@ export function buildProceduralZombieSystem(
   options?: ZombieSystemOptions,
 ): ZombieSystemHandles {
   const rand = makePrng(seed);
-  const floorY = options?.flatFloorY ?? 0;
+  const flatFloorY = options?.flatFloorY ?? 0;
+  const getFloorY = options?.getFloorY;
+  const sampleFloorY = (x: number, curY: number, z: number) =>
+    getFloorY ? getFloorY(x, curY, z) : flatFloorY;
   const castShadow = options?.castShadow ?? true;
   const roomBounds = options?.roomBounds;
 
@@ -482,10 +520,18 @@ export function buildProceduralZombieSystem(
     opts?: ZombieSpawnOptions,
   ): ZombieAgent | null => {
     const clamped0 = clampInsideRoom(rawX, rawZ);
-    const resolved = collisionWorld.resolveCircle(clamped0.x, clamped0.z, AGENT_RADIUS + 0.08);
+    const spawnY = opts?.y ?? sampleFloorY(clamped0.x, flatFloorY, clamped0.z);
+    const resolved = collisionWorld.resolveCircleAtY(
+      clamped0.x,
+      spawnY,
+      clamped0.z,
+      AGENT_RADIUS + 0.08,
+      1.72,
+    );
     const clamped1 = clampInsideRoom(resolved.x, resolved.z);
     const x = clamped1.x;
     const z = clamped1.z;
+    const y = opts?.y ?? sampleFloorY(x, spawnY, z);
 
     const id = nextId++;
     const hp = opts?.hp ?? 80;
@@ -494,7 +540,7 @@ export function buildProceduralZombieSystem(
 
     const agentRoot = new THREE.Group();
     agentRoot.name = `ProceduralZombie_${id}`;
-    agentRoot.position.set(x, floorY, z);
+    agentRoot.position.set(x, y, z);
     agentRoot.rotation.set(0, yaw, 0);
 
     const variantIndex = (id - 1) % assets.variantCount;
@@ -528,7 +574,7 @@ export function buildProceduralZombieSystem(
       zone: 'outbreak',
       districtId: 'DEMO',
       x,
-      y: floorY,
+      y,
       z,
       homeX: x,
       homeZ: z,
@@ -568,6 +614,11 @@ export function buildProceduralZombieSystem(
       hunchBase: 0.24 + rand() * 0.15,
       armReachOffset: rand() * Math.PI * 2,
       staggerTimer: 0,
+      staggerDuration: 0.24,
+      knockbackVx: 0,
+      knockbackVz: 0,
+      reactionKind: null,
+      pelvisDip: 0,
       flinchPitch: 0,
       flinchYaw: 0,
       flinchArmSide: rand() < 0.5 ? -1 : 1,
@@ -604,8 +655,8 @@ export function buildProceduralZombieSystem(
   function updateAgentRayBox(ag: ProceduralZombieAgent) {
     const halfW = 0.36 * ag.bodyScale;
     const h = 1.78 * ag.bodyScale;
-    ag.rayBox.min.set(ag.x - halfW, floorY, ag.z - halfW);
-    ag.rayBox.max.set(ag.x + halfW, floorY + h, ag.z + halfW);
+    ag.rayBox.min.set(ag.x - halfW, ag.y, ag.z - halfW);
+    ag.rayBox.max.set(ag.x + halfW, ag.y + h, ag.z + halfW);
   }
 
   const update = (dt: number, elapsed: number, playerCtx?: ZombiePlayerContext) => {
@@ -623,11 +674,12 @@ export function buildProceduralZombieSystem(
         d.mesh.visible = false;
         continue;
       }
+      const dropFloor = sampleFloorY(d.mesh.position.x, d.mesh.position.y, d.mesh.position.z);
       d.vy -= 9.8 * dt;
       d.mesh.position.x += d.vx * dt;
-      d.mesh.position.y = Math.max(floorY + 0.015, d.mesh.position.y + d.vy * dt);
+      d.mesh.position.y = Math.max(dropFloor + 0.015, d.mesh.position.y + d.vy * dt);
       d.mesh.position.z += d.vz * dt;
-      if (d.mesh.position.y <= floorY + 0.02) {
+      if (d.mesh.position.y <= dropFloor + 0.02) {
         d.vx *= 0.4;
         d.vz *= 0.4;
       }
@@ -638,25 +690,45 @@ export function buildProceduralZombieSystem(
       const ag = agents[i];
 
       if (!ag.alive || ag.dying) {
-        ag.y = floorY;
+        ag.y = sampleFloorY(ag.x, ag.y, ag.z);
         animateDyingZombie(ag, dt);
         continue;
       }
 
       if (ag.staggerTimer > 0) {
         ag.staggerTimer = Math.max(0, ag.staggerTimer - dt);
+        if (ag.staggerTimer === 0) {
+          ag.reactionKind = null;
+          ag.pelvisDip = 0;
+        }
+      }
+
+      // Proportional knockback velocity integration with room/wall collision clamping
+      if (Math.abs(ag.knockbackVx) > 0.04 || Math.abs(ag.knockbackVz) > 0.04) {
+        const kCand = clampInsideRoom(ag.x + ag.knockbackVx * dt, ag.z + ag.knockbackVz * dt);
+        const kCol = collisionWorld.resolveCircleAtY(kCand.x, ag.y, kCand.z, AGENT_RADIUS, 1.72);
+        const kFinal = clampInsideRoom(kCol.x, kCol.z);
+        ag.x = kFinal.x;
+        ag.z = kFinal.z;
+        const kDamp = Math.exp(-8.8 * dt);
+        ag.knockbackVx *= kDamp;
+        ag.knockbackVz *= kDamp;
+      } else {
+        ag.knockbackVx = 0;
+        ag.knockbackVz = 0;
       }
 
       const dxP = px - ag.x;
       const dzP = pz - ag.z;
       const distP = Math.hypot(dxP, dzP);
-      // PlayerKit reports EYE height (y ≈ 1.66..1.68 m on floor y = 0); convert to player FEET height
-      const playerFeetY = Math.max(floorY, py - 1.66);
-      const vertDistP = Math.abs(playerFeetY - floorY);
+      // Player position is reported at feet height
+      const playerFeetY = py;
+      const vertDistP = Math.abs(playerFeetY - ag.y);
 
       // --- ATTRACTION TO PLAYER LOCATION + LAST-KNOWN SEARCH ---
       const hasDirectLOS =
-        distP < 5.5 || collisionWorld.hasLineOfSight(ag.x, ag.z, px, pz);
+        (distP < 5.5 && vertDistP < 2.2) ||
+        collisionWorld.hasLineOfSight3D(ag.x, ag.y + 1.45, ag.z, px, py + 1.45, pz);
 
       let goalX: number;
       let goalZ: number;
@@ -697,7 +769,7 @@ export function buildProceduralZombieSystem(
               ag.x + Math.sin(flankAngle) * stepDist,
               ag.z + Math.cos(flankAngle) * stepDist,
             );
-            const res = collisionWorld.resolveCircle(cand.x, cand.z, AGENT_RADIUS + 0.15);
+            const res = collisionWorld.resolveCircleAtY(cand.x, ag.y, cand.z, AGENT_RADIUS + 0.15, 1.72);
             ag.searchTargetX = res.x;
             ag.searchTargetZ = res.z;
           }
@@ -707,8 +779,6 @@ export function buildProceduralZombieSystem(
       }
 
       // --- MELEE ATTACK STATE MACHINE ---
-      // Matches stock zombieSystem.ts:1150 damage (14 HP) & ~1 strike/sec cadence
-      // (windup 0.34 s -> active 0.28 s landing hit at 0.10 s -> recover 0.42 s = 1.04 s)
       const STRIKE_TRIGGER_DIST = 1.72;
       const STRIKE_LAND_DIST = 2.05;
       const STRIKE_STOP_DIST = 1.28;
@@ -747,7 +817,6 @@ export function buildProceduralZombieSystem(
       const gdz = goalZ - ag.z;
       const gDist = Math.hypot(gdx, gdz);
 
-      // Always face player cleanly when at strike distance
       const desiredYaw =
         distP <= STRIKE_TRIGGER_DIST + 0.35 && hasDirectLOS
           ? Math.atan2(dxP, dzP)
@@ -764,11 +833,10 @@ export function buildProceduralZombieSystem(
           ? 1.0
           : ag.attackState === 'active'
             ? 0.28
-            : 0.0; // plant feet cleanly during windup & recovery
+            : 0.0;
       const staggerSlow = ag.staggerTimer > 0 ? 0.28 : 1.0;
       const moveSpeed = baseSpeed * attackSlow * staggerSlow;
 
-      // Stop cleanly at strike range — NEVER walk into or through the player!
       const shouldAdvance =
         moveSpeed > 0.01 &&
         (!hasDirectLOS || distP > STRIKE_STOP_DIST) &&
@@ -779,17 +847,16 @@ export function buildProceduralZombieSystem(
 
         const stepX = ag.x + dirX * moveSpeed * dt;
         const stepZ = ag.z + dirZ * moveSpeed * dt;
-        const col = collisionWorld.resolveCircle(stepX, stepZ, AGENT_RADIUS);
+        const col = collisionWorld.resolveCircleAtY(stepX, ag.y, stepZ, AGENT_RADIUS, 1.72);
 
         if (col.hit) {
-          // Slide tangentially around monoliths / ledges toward whichever flank favors the player
           const tx1 = -col.nz;
           const tz1 = col.nx;
           const dot1 = tx1 * dirX + tz1 * dirZ;
           const sign = Math.abs(dot1) > 0.12 ? (dot1 >= 0 ? 1 : -1) : ag.avoidSign;
           const slideX = col.x + tx1 * sign * moveSpeed * 0.78 * dt;
           const slideZ = col.z + tz1 * sign * moveSpeed * 0.78 * dt;
-          const col2 = collisionWorld.resolveCircle(slideX, slideZ, AGENT_RADIUS);
+          const col2 = collisionWorld.resolveCircleAtY(slideX, ag.y, slideZ, AGENT_RADIUS, 1.72);
           ag.x = col2.x;
           ag.z = col2.z;
         } else {
@@ -798,7 +865,6 @@ export function buildProceduralZombieSystem(
         }
       }
 
-      // Detect if wedged against a corner & flip avoidance sign
       const movedSq = (ag.x - ag.lastPosX) ** 2 + (ag.z - ag.lastPosZ) ** 2;
       if (movedSq < 0.0004 && ag.attackState === 'none' && distP > STRIKE_STOP_DIST + 0.15) {
         ag.stuckTimer += dt;
@@ -816,7 +882,7 @@ export function buildProceduralZombieSystem(
       const clamped = clampInsideRoom(ag.x, ag.z);
       ag.x = clamped.x;
       ag.z = clamped.z;
-      ag.y = floorY;
+      ag.y = sampleFloorY(ag.x, ag.y, ag.z);
       ag.state =
         ag.attackState === 'windup' || ag.attackState === 'active'
           ? ZOMBIE_STATES.ATTACK
@@ -825,7 +891,7 @@ export function buildProceduralZombieSystem(
             : ZOMBIE_STATES.WALK;
     }
 
-    // 3. Lightweight horde separation (keeps bigger wave counts fanned out, never exits room bounds)
+    // 3. Lightweight horde separation (same vertical layer only)
     const minSep = AGENT_RADIUS * 1.95;
     const minSepSq = minSep * minSep;
     for (let i = 0; i < agents.length; i++) {
@@ -834,6 +900,7 @@ export function buildProceduralZombieSystem(
       for (let j = i + 1; j < agents.length; j++) {
         const b = agents[j];
         if (!b.alive || b.dying) continue;
+        if (Math.abs(a.y - b.y) > 1.8) continue;
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const d2 = dx * dx + dz * dz;
@@ -849,36 +916,35 @@ export function buildProceduralZombieSystem(
       }
     }
 
-    // 4. Hard player-body collision pushout (zombies stop at strike range and NEVER walk through player)
+    // 4. Hard player-body collision pushout (same elevation layer only)
     const MIN_PLAYER_DIST = 1.14;
-    const playerFeetYGlobal = Math.max(floorY, py - 1.66);
-    if (Math.abs(playerFeetYGlobal - floorY) < 1.35) {
-      for (let i = 0; i < agents.length; i++) {
-        const ag = agents[i];
-        if (!ag.alive || ag.dying) continue;
-        const dx = ag.x - px;
-        const dz = ag.z - pz;
-        const dist = Math.hypot(dx, dz);
-        if (dist < MIN_PLAYER_DIST) {
-          const nx = dist > 1e-4 ? dx / dist : Math.sin(ag.yaw + Math.PI);
-          const nz = dist > 1e-4 ? dz / dist : Math.cos(ag.yaw + Math.PI);
-          const pushed = clampInsideRoom(px + nx * MIN_PLAYER_DIST, pz + nz * MIN_PLAYER_DIST);
-          const res = collisionWorld.resolveCircle(pushed.x, pushed.z, AGENT_RADIUS);
-          ag.x = res.x;
-          ag.z = res.z;
-        }
-      }
-    }
-
-    // Re-clamp & animate living agents after separation so feet remain strictly grounded on floorY
+    const playerFeetYGlobal = py;
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
       if (!ag.alive || ag.dying) continue;
-      const col = collisionWorld.resolveCircle(ag.x, ag.z, AGENT_RADIUS);
+      if (Math.abs(playerFeetYGlobal - ag.y) >= 1.35) continue;
+      const dx = ag.x - px;
+      const dz = ag.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < MIN_PLAYER_DIST) {
+        const nx = dist > 1e-4 ? dx / dist : Math.sin(ag.yaw + Math.PI);
+        const nz = dist > 1e-4 ? dz / dist : Math.cos(ag.yaw + Math.PI);
+        const pushed = clampInsideRoom(px + nx * MIN_PLAYER_DIST, pz + nz * MIN_PLAYER_DIST);
+        const res = collisionWorld.resolveCircleAtY(pushed.x, ag.y, pushed.z, AGENT_RADIUS, 1.72);
+        ag.x = res.x;
+        ag.z = res.z;
+      }
+    }
+
+    // Re-clamp & animate living agents after separation so feet remain strictly grounded on floor
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (!ag.alive || ag.dying) continue;
+      const col = collisionWorld.resolveCircleAtY(ag.x, ag.y, ag.z, AGENT_RADIUS, 1.72);
       const clamped = clampInsideRoom(col.x, col.z);
       ag.x = clamped.x;
       ag.z = clamped.z;
-      ag.y = floorY;
+      ag.y = sampleFloorY(ag.x, ag.y, ag.z);
       animateLivingZombie(ag, dt, elapsed);
       updateAgentRayBox(ag);
     }
@@ -909,6 +975,9 @@ export function buildProceduralZombieSystem(
 
     ag.hp -= damage;
     ag.staggerTimer = 0.24;
+    ag.staggerDuration = 0.24;
+    ag.reactionKind = null;
+    ag.pelvisDip = 0;
 
     // Trigger torso/head snap & arm jerk away from incoming shot
     let hitFromFront = true;
@@ -939,7 +1008,7 @@ export function buildProceduralZombieSystem(
       const localX = dx * cosY - dz * sinY;
       woundX = THREE.MathUtils.clamp(localX, -0.09, 0.09);
       woundY = THREE.MathUtils.clamp(
-        (hitPoint.y - floorY) / Math.max(0.5, ag.bodyScale) - 0.92,
+        (hitPoint.y - ag.y) / Math.max(0.5, ag.bodyScale) - 0.92,
         0.12,
         0.44,
       );
@@ -951,7 +1020,7 @@ export function buildProceduralZombieSystem(
 
     // Dark maroon blood particle burst at impact point
     const burstX = hitPoint ? hitPoint.x : ag.x;
-    const burstY = hitPoint ? hitPoint.y : floorY + 1.15 * ag.bodyScale;
+    const burstY = hitPoint ? hitPoint.y : ag.y + 1.15 * ag.bodyScale;
     const burstZ = hitPoint ? hitPoint.z : ag.z;
     spawnBloodBurst(burstX, burstY, burstZ, ag.hp <= 0 ? 12 : 7, shooterPos);
 
@@ -969,6 +1038,123 @@ export function buildProceduralZombieSystem(
       return true;
     }
 
+    return true;
+  };
+
+  const applyMeleeHit = (
+    agentKey: string,
+    damage: number,
+    kind: MeleeHitKind,
+    knockbackVelX: number,
+    knockbackVelZ: number,
+    shooterPos?: THREE.Vector3,
+  ): boolean => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying) return false;
+
+    if (kind === 'stealth_choke') {
+      ag.hp = 0;
+      ag.alive = false;
+      ag.dying = true;
+      ag.deathTimer = 0;
+      ag.deathProgress = 0;
+      ag.state = ZOMBIE_STATES.DEATH;
+      ag.attackState = 'none';
+      ag.fallDir = -1;
+      ag.bloodPoolTarget = 0;
+      ag.knockbackVx = 0;
+      ag.knockbackVz = 0;
+      return true;
+    }
+
+    ag.hp -= damage;
+    ag.reactionKind = kind;
+    ag.knockbackVx = knockbackVelX;
+    ag.knockbackVz = knockbackVelZ;
+    ag.attackState = 'none';
+    ag.attackTimer = 0;
+
+    if (shooterPos) {
+      ag.lastKnownX = shooterPos.x;
+      ag.lastKnownZ = shooterPos.z;
+      ag.hasLOS = true;
+    }
+
+    if (kind === 'head_left' || kind === 'head_right') {
+      ag.staggerDuration = 0.48;
+      ag.staggerTimer = 0.48;
+      ag.pelvisDip = 0.42;
+      ag.flinchPitch = -0.34;
+      ag.flinchYaw = kind === 'head_left' ? -0.82 : 0.82;
+      ag.flinchArmSide = kind === 'head_left' ? -1 : 1;
+    } else if (kind === 'chest_stab') {
+      ag.staggerDuration = 0.40;
+      ag.staggerTimer = 0.40;
+      ag.pelvisDip = 0.24;
+      ag.flinchPitch = 0.62; // folds forward clutching chest
+      ag.flinchYaw = 0.14;
+      ag.flinchArmSide = 1;
+    } else if (kind === 'overhead') {
+      ag.staggerDuration = 0.46;
+      ag.staggerTimer = 0.46;
+      ag.pelvisDip = 0.56;
+      ag.flinchPitch = 0.54;
+      ag.flinchYaw = 0.12;
+      ag.flinchArmSide = -1;
+    } else if (kind === 'underhand') {
+      ag.staggerDuration = 0.38;
+      ag.staggerTimer = 0.38;
+      ag.pelvisDip = 0.16;
+      ag.flinchPitch = -0.66; // violent chin-up/chest-up snap
+      ag.flinchYaw = -0.18;
+      ag.flinchArmSide = 1;
+    } else if (kind === 'slash') {
+      ag.staggerDuration = 0.36;
+      ag.staggerTimer = 0.36;
+      ag.pelvisDip = 0.20;
+      ag.flinchPitch = -0.18;
+      ag.flinchYaw = 0.72;
+      ag.flinchArmSide = -1;
+    } else {
+      ag.staggerDuration = 0.34;
+      ag.staggerTimer = 0.34;
+      ag.pelvisDip = 0.22;
+      ag.flinchPitch = -0.42;
+      ag.flinchYaw = 0.22;
+      ag.flinchArmSide = 1;
+    }
+
+    const hitHeight =
+      kind === 'head_left' || kind === 'head_right' || kind === 'overhead'
+        ? ag.y + 1.54 * ag.bodyScale
+        : ag.y + 1.12 * ag.bodyScale;
+    const isBlade =
+      kind === 'chest_stab' || kind === 'overhead' || kind === 'underhand' || kind === 'slash';
+    spawnBloodBurst(ag.x, hitHeight, ag.z, isBlade ? (ag.hp <= 0 ? 14 : 9) : 5, shooterPos);
+
+    if (isBlade) {
+      const wd = ag.limbs.woundDecal;
+      wd.position.set(
+        kind === 'slash' ? 0.04 : 0,
+        kind === 'overhead' ? 0.38 : 0.26,
+        ag.isSprinter ? 0.104 : 0.118,
+      );
+      wd.rotation.set(0, 0, kind === 'slash' ? 0.8 : 0);
+      wd.scale.setScalar(1.0);
+      wd.visible = true;
+    }
+
+    if (ag.hp <= 0) {
+      ag.hp = 0;
+      ag.alive = false;
+      ag.dying = true;
+      ag.deathTimer = 0;
+      ag.deathProgress = 0;
+      ag.state = ZOMBIE_STATES.DEATH;
+      ag.attackState = 'none';
+      ag.fallDir = kind === 'chest_stab' || kind === 'overhead' ? 1 : -1;
+      return true;
+    }
     return true;
   };
 
@@ -1009,6 +1195,7 @@ export function buildProceduralZombieSystem(
     update,
     getRayTargets,
     applyDamage,
+    applyMeleeHit,
     getSummary,
     dispose,
   };

@@ -17,6 +17,15 @@ export const ZOMBIE_STATES = {
 export type ZombieState = (typeof ZOMBIE_STATES)[keyof typeof ZOMBIE_STATES];
 export type ZombieClipKey = 'idle' | 'walk' | 'run' | 'attack' | 'biting' | 'death' | 'crawl';
 export type ZombieZoneKind = 'forest' | 'ghetto' | 'city' | 'outbreak';
+export type MeleeHitKind =
+  | 'head_left'
+  | 'head_right'
+  | 'chest_stab'
+  | 'overhead'
+  | 'underhand'
+  | 'slash'
+  | 'shove'
+  | 'stealth_choke';
 
 export interface ZombieEvalContext {
   alive: boolean;
@@ -127,6 +136,7 @@ export interface ZombieCivilianTarget {
 
 export interface ZombieSpawnOptions {
   hp?: number;
+  y?: number;
   isSprinter?: boolean;
   detectRadius?: number;
   /** Spawn already hunting the player (demo waves). */
@@ -140,6 +150,8 @@ export interface ZombieSystemOptions {
   skipWorldSpawns?: boolean;
   /** Lock ground sampling to a flat room floor elevation instead of island terrain (?demo=2). */
   flatFloorY?: number;
+  /** Multi-level floor Y sampler for Cityscape (street + ramps + underground). */
+  getFloorY?: (x: number, curY: number, z: number) => number;
   /** Enable real shadow casting on zombie meshes (?demo=2). */
   castShadow?: boolean;
   /** Apply a lightweight shader wind flutter to zombie clothing (?demo=2). */
@@ -176,6 +188,14 @@ export interface ZombieSystemHandles {
     damage: number,
     shooterPos?: THREE.Vector3,
     hitPoint?: THREE.Vector3,
+  ) => boolean;
+  applyMeleeHit?: (
+    agentKey: string,
+    damage: number,
+    kind: MeleeHitKind,
+    knockbackVelX: number,
+    knockbackVelZ: number,
+    shooterPos?: THREE.Vector3,
   ) => boolean;
   getSummary: () => {
     ready: boolean;
@@ -1436,6 +1456,31 @@ export function buildZombieSystem(
     return true;
   }
 
+  function applyMeleeHit(
+    agentKey: string,
+    damage: number,
+    kind: MeleeHitKind,
+    knockbackVelX: number,
+    knockbackVelZ: number,
+    shooterPos?: THREE.Vector3,
+  ): boolean {
+    if (!agentKey.startsWith('zombie_')) return false;
+    const id = Number(agentKey.slice(7));
+    const ag = agents[id];
+    if (!ag || !ag.alive || ag.dormant) return false;
+    const ok = applyDamage(agentKey, damage, shooterPos);
+    if (ok && kind !== 'stealth_choke') {
+      const res = collisionWorld.resolveCircle(
+        ag.x + knockbackVelX * 0.14,
+        ag.z + knockbackVelZ * 0.14,
+        0.45,
+      );
+      ag.x = res.x;
+      ag.z = res.z;
+    }
+    return ok;
+  }
+
   return {
     root,
     agents,
@@ -1445,6 +1490,7 @@ export function buildZombieSystem(
     update,
     getRayTargets,
     applyDamage,
+    applyMeleeHit,
     getSummary: () => {
       const byZone: Record<ZombieZoneKind, number> = {
         forest: 0,

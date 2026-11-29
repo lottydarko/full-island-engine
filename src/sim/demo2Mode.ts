@@ -21,10 +21,16 @@ import type { SharedWeaponId } from './sharedWeapon';
 
 import { CIGARETTES_PER_PACK, type CigarettePickupManager } from './cigarettePickups';
 import type { EnemyShooterSystemHandles } from './enemyShooters';
-import type { ReloadCameraJolt } from './fpsWeaponView';
+import type { AcousticSpace } from './arenaAudio';
+import type { CityscapeEconomySnapshot } from './cityscapeEconomy';
+import type {
+  MeleeHandsAnimState,
+  ReloadCameraJolt,
+  VehicleHandsAnimState,
+} from './fpsWeaponView';
 
 export type DemoPhase = 'idle' | 'combat' | 'breather' | 'gameover';
-export type DemoMapId = 'archive_hall' | 'street_lot';
+export type DemoMapId = 'archive_hall' | 'cityscape';
 
 export interface DemoHudState {
   phase: DemoPhase;
@@ -37,6 +43,8 @@ export interface DemoHudState {
   health: number;
   maxHealth: number;
   dopamine: number;
+  overdriveSec: number;
+  comedownSec: number;
   cigarettes: number;
   cigarettePackLeft: number;
   cigarettePackSize: number;
@@ -49,6 +57,18 @@ export interface DemoHudState {
   vehicleMaxHp: number;
   vehicleSpeedKmh: number;
   vehiclePrompt: string | null;
+  contextPrompt: string | null;
+  cash: number;
+  trunkCash: number;
+  stashUnits: number;
+  deliveryLabel: string | null;
+  skimProgress01: number;
+  sniperTension01: number;
+  snatchStruggleActive: boolean;
+  snatchStruggleProgress01: number;
+  snatchStruggleTimeLeftSec: number;
+  stance: 'stand' | 'crouch' | 'crawl';
+  acousticSpace: AcousticSpace;
   weaponLabel: string;
   ammoLabel: string;
   banner: string | null;
@@ -216,10 +236,16 @@ export interface Demo2DirectorHost extends DemoWeaponsHost {
   getWalkSpeedKmh: () => number;
   isPointerLocked: () => boolean;
   collisionWorld: CollisionWorld;
-  edgeSpawnPoints: ReadonlyArray<{ x: number; z: number }>;
+  edgeSpawnPoints: ReadonlyArray<{ x: number; y?: number; z: number }>;
+  getUndergroundSpawnPoints?: () => ReadonlyArray<{ x: number; y: number; z: number }>;
+  getCityscapeSpawns?: () => {
+    shooters: ReadonlyArray<{ x: number; y: number; z: number; faction: 'rival' | 'voronov' | 'korsakov' | 'sokolov' }>;
+    snipers: ReadonlyArray<{ x: number; y: number; z: number; yaw: number }>;
+  } | null;
   getEnemyShooters?: () => EnemyShooterSystemHandles | null;
   getCigarettePickups?: () => CigarettePickupManager | null;
   getMapId?: () => DemoMapId;
+  onUseStash?: () => void;
   onKitSoundEvent?: (payload: PlayerSoundEventPayload) => void;
   onDamageTaken?: (amount: number, remainingHealth: number) => void;
 }
@@ -338,7 +364,7 @@ export class Demo2Director {
     damageMultiplier: 1.0,
   };
 
-  // Vehicle & Parkour HUD sync
+  // Vehicle, Parkour & Cityscape HUD sync
   private inVehicle = false;
   private hijacking = false;
   private vehicleHp = 0;
@@ -347,6 +373,16 @@ export class Demo2Director {
   private vehiclePrompt: string | null = null;
   private jumpCharge01 = 0;
   private suppressPadReload = false;
+  private sniperTension01 = 0;
+  private acousticSpace: AcousticSpace = 'street';
+  private snatchStruggleActive = false;
+  private snatchStruggleProgress01 = 0;
+  private snatchStruggleTimeLeftSec = 0;
+  private econSnap: CityscapeEconomySnapshot | null = null;
+  private stance: 'stand' | 'crouch' | 'crawl' = 'stand';
+  private overdriveActive = false;
+  private comedownActive = false;
+  private snipersSpawned = false;
 
   // ADS state
   private adsBlend = 0;
@@ -460,6 +496,10 @@ export class Demo2Director {
       this.tryStartSmoke();
       return;
     }
+    if (e.code === 'KeyG' && !e.repeat) {
+      this.host.onUseStash?.();
+      return;
+    }
 
     const n = [
       'Digit1',
@@ -497,14 +537,32 @@ export class Demo2Director {
     this.cigarettes = Math.min(35, this.cigarettes + packCount * CIGARETTES_PER_PACK);
   }
 
+  applyDopamineDelta(delta: number, maxCap = 100): void {
+    this.dopamine = THREE.MathUtils.clamp(this.dopamine + delta, 0, maxCap);
+    this.recomputeDopamineModifiers();
+  }
+
+  setDopamineModifiersMeta(overdrive: boolean, comedown: boolean): void {
+    this.overdriveActive = overdrive;
+    this.comedownActive = comedown;
+    this.recomputeDopamineModifiers();
+  }
+
   private recomputeDopamineModifiers() {
-    const d = THREE.MathUtils.clamp(this.dopamine / 100, 0, 1);
+    const rawD = THREE.MathUtils.clamp(this.dopamine / 100, 0, 1.55);
+    const d = Math.min(1, rawD);
+    const over = Math.max(0, rawD - 1.0);
     const boost = Math.max(0, (d - 0.5) * 2);
-    // High dopamine keeps jump height & 4s wall-run at full capacity; low dopamine degrades BOTH.
-    this._dopamineMods.jumpScale = THREE.MathUtils.lerp(0.52, 1.0, Math.pow(d, 0.78));
-    this._dopamineMods.wallRunScale = THREE.MathUtils.lerp(0.24, 1.0, Math.pow(d, 0.8));
-    this._dopamineMods.speedScale = THREE.MathUtils.lerp(0.84, 1.22, d);
-    this._dopamineMods.damageMultiplier = THREE.MathUtils.lerp(1.0, 1.4, boost);
+    const comedownPenalty = this.comedownActive ? 0.88 : 1.0;
+
+    this._dopamineMods.jumpScale =
+      THREE.MathUtils.lerp(0.52, 1.0, Math.pow(d, 0.78)) * (1 + over * 0.24) * comedownPenalty;
+    this._dopamineMods.wallRunScale =
+      THREE.MathUtils.lerp(0.24, 1.0, Math.pow(d, 0.8)) * (1 + over * 0.3) * comedownPenalty;
+    this._dopamineMods.speedScale =
+      THREE.MathUtils.lerp(0.84, 1.22, d) * (1 + over * 0.26) * (this.comedownActive ? 0.9 : 1.0);
+    this._dopamineMods.damageMultiplier =
+      THREE.MathUtils.lerp(1.0, 1.4, boost) * (this.overdriveActive ? 1.28 : 1.0);
   }
 
   getDopamineModifiers(): DopamineModifiers {
@@ -536,6 +594,20 @@ export class Demo2Director {
     this.weapons.setHijackPull(pull01);
   }
 
+  setVehicleAnimState(st: VehicleHandsAnimState): void {
+    this.host.getFpsWeaponView().setVehicleAnimState(st);
+    this.weapons.setVehicleAnimState(st);
+  }
+
+  setMeleeAnimState(st: MeleeHandsAnimState): void {
+    this.host.getFpsWeaponView().setMeleeAnimState(st);
+    this.weapons.setMeleeAnimState(st);
+  }
+
+  setStance(stance: 'stand' | 'crouch' | 'crawl'): void {
+    this.stance = stance;
+  }
+
   setSuppressPadReload(suppress: boolean): void {
     this.suppressPadReload = suppress;
     this.weapons.setSuppressReload(suppress);
@@ -543,6 +615,22 @@ export class Demo2Director {
 
   setJumpCharge01(charge01: number): void {
     this.jumpCharge01 = THREE.MathUtils.clamp(charge01, 0, 1);
+  }
+
+  setCityscapeOverlayState(opts: {
+    sniperTension01: number;
+    acousticSpace: AcousticSpace;
+    snatchStruggleActive: boolean;
+    snatchStruggleProgress01: number;
+    snatchStruggleTimeLeftSec: number;
+    econSnap: CityscapeEconomySnapshot | null;
+  }): void {
+    this.sniperTension01 = opts.sniperTension01;
+    this.acousticSpace = opts.acousticSpace;
+    this.snatchStruggleActive = opts.snatchStruggleActive;
+    this.snatchStruggleProgress01 = opts.snatchStruggleProgress01;
+    this.snatchStruggleTimeLeftSec = opts.snatchStruggleTimeLeftSec;
+    this.econSnap = opts.econSnap;
   }
 
   setVehicleHudState(opts: {
@@ -576,7 +664,7 @@ export class Demo2Director {
 
   setCollisionAndSpawns(
     collisionWorld: CollisionWorld,
-    edgeSpawnPoints: ReadonlyArray<{ x: number; z: number }>,
+    edgeSpawnPoints: ReadonlyArray<{ x: number; y?: number; z: number }>,
   ): void {
     this.host.collisionWorld = collisionWorld;
     this.host.edgeSpawnPoints = edgeSpawnPoints;
@@ -587,6 +675,7 @@ export class Demo2Director {
     this.countedDead.clear();
     this.countedDeadShooters.clear();
     this.aliveShootersThisWave = 0;
+    this.snipersSpawned = false;
     this.wave = 0;
     this.waveTotal = 0;
     this.waveSpawned = 0;
@@ -735,30 +824,42 @@ export class Demo2Director {
     if (this.waveSpawned >= this.waveTotal) return false;
     const zombies = this.host.getZombies();
     const playerPos = this.host.getPlayerPosition();
-    const pts = this.host.edgeSpawnPoints;
+    const isCity = this.host.getMapId?.() === 'cityscape';
+    const ugPts = isCity ? this.host.getUndergroundSpawnPoints?.() : null;
+    const useUg = Boolean(ugPts && ugPts.length > 0 && (playerPos.y < -1.5 || this.waveSpawned % 4 === 3));
+    const pts = useUg && ugPts ? ugPts : this.host.edgeSpawnPoints;
+    if (pts.length === 0) return false;
 
-    // Sort edge spawn slots farthest from player first so waves pour in from
-    // the room's perimeter rather than popping directly on top of the player.
-    this.spawnOrder.sort((ia, ib) => {
-      const a = pts[ia];
-      const b = pts[ib];
-      const da = (a.x - playerPos.x) ** 2 + (a.z - playerPos.z) ** 2;
-      const db = (b.x - playerPos.x) ** 2 + (b.z - playerPos.z) ** 2;
-      return db - da;
-    });
+    let slotIdx = (this.waveSpawned + this.wave * 3) % pts.length;
+    if (!useUg && this.spawnOrder.length === pts.length) {
+      this.spawnOrder.sort((ia, ib) => {
+        const a = pts[ia];
+        const b = pts[ib];
+        const da = (a.x - playerPos.x) ** 2 + (a.z - playerPos.z) ** 2;
+        const db = (b.x - playerPos.x) ** 2 + (b.z - playerPos.z) ** 2;
+        return db - da;
+      });
+      const usablePoolSize = Math.max(1, Math.floor(pts.length * 0.72));
+      slotIdx = this.spawnOrder[(this.waveSpawned + this.wave * 3) % usablePoolSize];
+    }
 
-    const usablePoolSize = Math.max(1, Math.floor(pts.length * 0.72));
-    const idx = this.waveSpawned;
-    const slotIdx = this.spawnOrder[(idx + this.wave * 3) % usablePoolSize];
     const basePt = pts[slotIdx];
+    const spawnY = basePt.y ?? 0;
+    const idx = this.waveSpawned;
     const jx = (((idx * 37 + this.wave * 13) % 7) - 3) * 0.24;
     const jz = (((idx * 23 + this.wave * 19) % 7) - 3) * 0.24;
 
-    const valid = validateRoomSpawn(basePt.x + jx, basePt.z + jz, this.host.collisionWorld);
+    const valid = isCity
+      ? {
+          ...this.host.collisionWorld.resolveCircleAtY(basePt.x + jx, spawnY, basePt.z + jz, 0.5),
+          y: spawnY,
+        }
+      : validateRoomSpawn(basePt.x + jx, basePt.z + jz, this.host.collisionWorld);
     const facingYaw = Math.atan2(playerPos.x - valid.x, playerPos.z - valid.z);
     const isSprinter = ((idx * 7 + this.wave) % 20) / 20 < this.waveSprinterFrac;
 
     const ag = zombies.spawnAgentAt(valid.x, valid.z, {
+      y: valid.y,
       hp: this.waveHp,
       isSprinter,
       detectRadius: 90,
@@ -783,19 +884,30 @@ export class Demo2Director {
     this.spawnCooldown = 0.75;
     this.timeSinceLastSpawn = 0;
 
+    const isCity = this.host.getMapId?.() === 'cityscape';
     const zombies = this.host.getZombies();
     const playerPos = this.host.getPlayerPosition();
     const fwd = this.host.getPlayerForwardXZ(this._fwdScratch);
 
-    // PROOF SPAWN (#1): directly 6 m in front of the player, facing the player,
-    // inside the room on floor Y = 0, in the open and well lit.
-    const proofPos = validateRoomSpawn(
-      playerPos.x + fwd.x * 6.0,
-      playerPos.z + fwd.z * 6.0,
-      this.host.collisionWorld,
-    );
+    const proofBaseY = isCity ? Math.round(playerPos.y * 10) / 10 : 0;
+    const proofPos = isCity
+      ? {
+          ...this.host.collisionWorld.resolveCircleAtY(
+            playerPos.x + fwd.x * 7.0,
+            proofBaseY,
+            playerPos.z + fwd.z * 7.0,
+            0.5,
+          ),
+          y: proofBaseY < -2 ? -5.2 : 0,
+        }
+      : validateRoomSpawn(
+          playerPos.x + fwd.x * 6.0,
+          playerPos.z + fwd.z * 6.0,
+          this.host.collisionWorld,
+        );
     const proofYaw = Math.atan2(playerPos.x - proofPos.x, playerPos.z - proofPos.z);
     const proofAgent = zombies.spawnAgentAt(proofPos.x, proofPos.z, {
+      y: proofPos.y,
       hp: this.waveHp,
       isSprinter: false,
       detectRadius: 90,
@@ -806,26 +918,56 @@ export class Demo2Director {
       this.waveSpawned++;
     }
 
-    // Immediate opening perimeter push so the horde pressure starts right away
     const openingBatch = Math.min(this.waveTotal - this.waveSpawned, 6);
     for (let i = 0; i < openingBatch; i++) {
       this.spawnNextEdgeZombie();
     }
 
-    // Spawn armed enemy shooters along perimeter slots
     const shooters = this.host.getEnemyShooters?.();
     if (shooters) {
-      const shooterCount = Math.min(4, 1 + Math.floor(n / 2));
-      const pts = this.host.edgeSpawnPoints;
-      for (let s = 0; s < shooterCount && pts.length > 0; s++) {
-        const pt = pts[(s * 5 + n * 2 + 3) % pts.length];
-        const valid = validateRoomSpawn(pt.x, pt.z, this.host.collisionWorld);
-        const yaw = Math.atan2(playerPos.x - valid.x, playerPos.z - valid.z);
-        shooters.spawnShooterAt(valid.x, valid.z, {
-          hp: Math.round(75 * (1 + 0.1 * (n - 1))),
-          weaponId: (s + n) % 2 === 0 ? 'service_carbine' : 'full_auto_carbine',
-          facingYaw: yaw,
-        });
+      const citySpawns = isCity ? this.host.getCityscapeSpawns?.() : null;
+      if (citySpawns) {
+        // Spawn Cityscape ground shooters & underground shooter nest
+        for (const sp of citySpawns.shooters) {
+          const valid = this.host.collisionWorld.resolveCircleAtY(sp.x, sp.y, sp.z, 0.45);
+          shooters.spawnShooterAt(valid.x, valid.z, {
+            y: sp.y,
+            hp: Math.round(80 * (1 + 0.1 * (n - 1))),
+            weaponId: sp.faction === 'rival' ? 'full_auto_carbine' : 'service_carbine',
+            facingYaw: Math.atan2(playerPos.x - valid.x, playerPos.z - valid.z),
+            role: sp.faction === 'rival' ? 'ground' : 'guard',
+            faction: sp.faction,
+          });
+        }
+        // Spawn persistent Rooftop Snipers once if none remain
+        if (!this.snipersSpawned || shooters.getAliveCount('sniper') === 0) {
+          this.snipersSpawned = true;
+          for (const sn of citySpawns.snipers) {
+            shooters.spawnShooterAt(sn.x, sn.z, {
+              y: sn.y,
+              hp: 95,
+              weaponId: 'service_carbine',
+              facingYaw: sn.yaw,
+              role: 'sniper',
+              faction: 'rival',
+            });
+          }
+        }
+      } else {
+        const shooterCount = Math.min(4, 1 + Math.floor(n / 2));
+        const pts = this.host.edgeSpawnPoints;
+        for (let s = 0; s < shooterCount && pts.length > 0; s++) {
+          const pt = pts[(s * 5 + n * 2 + 3) % pts.length];
+          const valid = validateRoomSpawn(pt.x, pt.z, this.host.collisionWorld);
+          const yaw = Math.atan2(playerPos.x - valid.x, playerPos.z - valid.z);
+          shooters.spawnShooterAt(valid.x, valid.z, {
+            hp: Math.round(75 * (1 + 0.1 * (n - 1))),
+            weaponId: (s + n) % 2 === 0 ? 'service_carbine' : 'full_auto_carbine',
+            facingYaw: yaw,
+            role: 'ground',
+            faction: 'rival',
+          });
+        }
       }
       this.aliveShootersThisWave = shooters.getAliveCount();
     } else {
@@ -963,9 +1105,9 @@ export class Demo2Director {
         }
         this.padCycleWas = cycleDown;
 
-        // Y (button 3) swaps weapon forward on foot (used for exit when inside vehicle)
+        // Y (button 3) swaps weapon forward on foot (unless near a vehicle prompt)
         const yDown = pad.buttons[3]?.pressed ?? false;
-        if (yDown && !this.padYWas && canFight) {
+        if (yDown && !this.padYWas && canFight && !this.vehiclePrompt) {
           this.cycleSlot(1);
         }
         this.padYWas = yDown;
@@ -1106,7 +1248,7 @@ export class Demo2Director {
         alive++;
       } else if (!ag.alive && !this.countedDead.has(ag.id)) {
         this.countedDead.add(ag.id);
-        pickups?.maybeDropAt(ag.x, ag.z);
+        pickups?.maybeDropAt(ag.x, ag.z, false, ag.y);
         if (this.phase === 'combat') this.registerKill();
       }
     }
@@ -1120,7 +1262,7 @@ export class Demo2Director {
           aliveShooters++;
         } else if (!sh.alive && !this.countedDeadShooters.has(sh.id)) {
           this.countedDeadShooters.add(sh.id);
-          pickups?.maybeDropAt(sh.x, sh.z);
+          pickups?.maybeDropAt(sh.x, sh.z, false, sh.y);
           if (this.phase === 'combat') this.registerKill();
         }
       }
@@ -1241,6 +1383,7 @@ export class Demo2Director {
     const alive =
       this.phase === 'combat' ? this.aliveThisWave + this.aliveShootersThisWave : 0;
     const packLeft = this.cigarettes > 0 ? ((this.cigarettes - 1) % CIGARETTES_PER_PACK) + 1 : 0;
+    const econ = this.econSnap;
     return {
       phase: this.phase,
       mapId: this.host.getMapId?.() ?? 'archive_hall',
@@ -1252,6 +1395,8 @@ export class Demo2Director {
       health,
       maxHealth: MAX_HEALTH,
       dopamine: Math.round(this.dopamine),
+      overdriveSec: econ?.overdriveSec ?? 0,
+      comedownSec: econ?.comedownSec ?? 0,
       cigarettes: this.cigarettes,
       cigarettePackLeft: packLeft,
       cigarettePackSize: CIGARETTES_PER_PACK,
@@ -1264,9 +1409,24 @@ export class Demo2Director {
       vehicleMaxHp: this.vehicleMaxHp,
       vehicleSpeedKmh: Math.round(this.vehicleSpeedKmh),
       vehiclePrompt: this.vehiclePrompt,
+      contextPrompt: econ?.activePrompt?.label ?? null,
+      cash: econ?.cash ?? 0,
+      trunkCash: econ?.trunkCash ?? 0,
+      stashUnits: econ?.stashUnits ?? 0,
+      deliveryLabel: econ?.targetZoneLabel ?? null,
+      skimProgress01: econ?.skimProgress01 ?? 0,
+      sniperTension01: this.sniperTension01,
+      snatchStruggleActive: this.snatchStruggleActive,
+      snatchStruggleProgress01: this.snatchStruggleProgress01,
+      snatchStruggleTimeLeftSec: this.snatchStruggleTimeLeftSec,
+      stance: this.stance,
+      acousticSpace: this.acousticSpace,
       weaponLabel,
       ammoLabel,
-      banner: this.bannerText && performance.now() < this.bannerUntil ? this.bannerText : null,
+      banner:
+        (this.bannerText && performance.now() < this.bannerUntil ? this.bannerText : null) ??
+        econ?.statusBanner ??
+        null,
       quipRu: quip?.ru ?? null,
       quipEn: quip?.en ?? null,
     };

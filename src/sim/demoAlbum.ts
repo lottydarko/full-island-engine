@@ -16,6 +16,7 @@ export interface DemoAlbumTrack {
 const BASE_PATH = '/audio/demo-album/';
 const CROSSFADE_SEC = 4;
 const BASE_VOLUME = 0.42;
+const FIRE_DUCK_VOLUME = 0.25;
 const DUCK_VOLUME = 0.13;
 const TICK_MS = 200;
 
@@ -27,6 +28,7 @@ export class DemoAlbum {
   private running = false;
   private muted = false;
   private ducked = false;
+  private fireDucked = false;
   private fade: { from: number; to: number; startedAt: number } | null = null;
   private tickId: number | null = null;
   private errorStreak = 0;
@@ -35,7 +37,9 @@ export class DemoAlbum {
 
   private targetVolume(): number {
     if (this.muted) return 0;
-    return this.ducked ? DUCK_VOLUME : BASE_VOLUME;
+    if (this.ducked) return DUCK_VOLUME;
+    if (this.fireDucked) return FIRE_DUCK_VOLUME;
+    return BASE_VOLUME;
   }
 
   private ensureEls(): HTMLAudioElement[] {
@@ -123,6 +127,11 @@ export class DemoAlbum {
   /** Quips duck the album while a line plays. */
   setDucked(ducked: boolean) {
     this.ducked = ducked;
+  }
+
+  /** Sustained gunfire ducks the album by a few dB so guns sit loudest in the mix. */
+  setFireDucked(ducked: boolean) {
+    this.fireDucked = ducked;
   }
 
   private tryPlayCurrent() {

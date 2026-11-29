@@ -12,6 +12,14 @@ export interface ColliderBox {
   radius: number;
 }
 
+export interface ColliderBox3D extends ColliderBox {
+  cy: number;
+  hy: number;
+  minY: number;
+  maxY: number;
+  blocksLos: boolean;
+}
+
 export interface LowCircleLedge {
   cx: number;
   cz: number;
@@ -46,6 +54,7 @@ export interface WallFaceCandidate {
 
 export class CollisionWorld {
   public readonly boxes: ColliderBox[] = [];
+  public readonly boxes3D: ColliderBox3D[] = [];
   public readonly circles: { cx: number; cz: number; r: number }[] = [];
   public readonly lowCircleLedges: LowCircleLedge[] = [];
   public readonly lowBoxLedges: LowBoxLedge[] = [];
@@ -61,6 +70,35 @@ export class CollisionWorld {
       cos: Math.cos(rotY),
       sin: Math.sin(rotY),
       radius: Math.hypot(hx, hz),
+    });
+  }
+
+  addBox3D(
+    cx: number,
+    cy: number,
+    cz: number,
+    w: number,
+    h: number,
+    d: number,
+    rotY = 0,
+    blocksLos = true,
+  ) {
+    const hx = w * 0.5;
+    const hy = h * 0.5;
+    const hz = d * 0.5;
+    this.boxes3D.push({
+      cx,
+      cy,
+      cz,
+      hx,
+      hy,
+      hz,
+      minY: cy - hy,
+      maxY: cy + hy,
+      cos: Math.cos(rotY),
+      sin: Math.sin(rotY),
+      radius: Math.hypot(hx, hz),
+      blocksLos,
     });
   }
 
@@ -362,6 +400,164 @@ export class CollisionWorld {
       }
 
       if (tMax > 0.02 && tMin < 0.98) return false;
+    }
+
+    return true;
+  }
+
+  resolveCircleAtY(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    height = 1.72,
+  ): { x: number; z: number; hit: boolean; nx: number; nz: number } {
+    const base = this.resolveCircle(x, z, radius);
+    if (this.boxes3D.length === 0) return base;
+
+    let px = base.x;
+    let pz = base.z;
+    let hit = base.hit;
+    let outNx = base.nx;
+    let outNz = base.nz;
+
+    const footMinY = y + 0.22;
+    const headMaxY = y + height - 0.1;
+
+    for (let i = 0; i < this.boxes3D.length; i++) {
+      const b = this.boxes3D[i];
+      if (headMaxY <= b.minY || footMinY >= b.maxY) continue;
+
+      const dx = px - b.cx;
+      const dz = pz - b.cz;
+      const maxR = b.radius + radius;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+
+      const clampedX = Math.max(-b.hx, Math.min(b.hx, lx));
+      const clampedZ = Math.max(-b.hz, Math.min(b.hz, lz));
+      const diffX = lx - clampedX;
+      const diffZ = lz - clampedZ;
+      const dist2 = diffX * diffX + diffZ * diffZ;
+
+      if (dist2 < radius * radius) {
+        let localNx = 0;
+        let localNz = 0;
+        let pen = 0;
+
+        if (dist2 > 1e-6) {
+          const dist = Math.sqrt(dist2);
+          localNx = diffX / dist;
+          localNz = diffZ / dist;
+          pen = radius - dist;
+        } else {
+          const penX = b.hx - Math.abs(lx);
+          const penZ = b.hz - Math.abs(lz);
+          if (penX < penZ) {
+            localNx = lx >= 0 ? 1 : -1;
+            pen = penX + radius;
+          } else {
+            localNz = lz >= 0 ? 1 : -1;
+            pen = penZ + radius;
+          }
+        }
+
+        const wNx = localNx * b.cos + localNz * b.sin;
+        const wNz = -localNx * b.sin + localNz * b.cos;
+        px += wNx * pen;
+        pz += wNz * pen;
+        outNx = wNx;
+        outNz = wNz;
+        hit = true;
+      }
+    }
+
+    return { x: px, z: pz, hit, nx: outNx, nz: outNz };
+  }
+
+  hasLineOfSight3D(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+  ): boolean {
+    if (!this.hasLineOfSight(x0, z0, x1, z1)) return false;
+    if (this.boxes3D.length === 0) return true;
+
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const lenXZ2 = dx * dx + dz * dz;
+    const halfSeg = Math.sqrt(lenXZ2 + dy * dy) * 0.5;
+    const midX = (x0 + x1) * 0.5;
+    const midY = (y0 + y1) * 0.5;
+    const midZ = (z0 + z1) * 0.5;
+
+    for (let i = 0; i < this.boxes3D.length; i++) {
+      const b = this.boxes3D[i];
+      if (!b.blocksLos) continue;
+      const bdx = midX - b.cx;
+      const bdy = midY - b.cy;
+      const bdz = midZ - b.cz;
+      const reach = halfSeg + Math.hypot(b.radius, b.hy);
+      if (bdx * bdx + bdy * bdy + bdz * bdz > reach * reach) continue;
+
+      const lx0 = (x0 - b.cx) * b.cos - (z0 - b.cz) * b.sin;
+      const lz0 = (x0 - b.cx) * b.sin + (z0 - b.cz) * b.cos;
+      const lx1 = (x1 - b.cx) * b.cos - (z1 - b.cz) * b.sin;
+      const lz1 = (x1 - b.cx) * b.sin + (z1 - b.cz) * b.cos;
+
+      const ldx = lx1 - lx0;
+      const ldz = lz1 - lz0;
+      const ly0 = y0 - b.cy;
+
+      let tMin = 0;
+      let tMax = 1;
+      const hx = b.hx * 0.985;
+      const hy = b.hy * 0.985;
+      const hz = b.hz * 0.985;
+
+      if (Math.abs(ldx) < 1e-6) {
+        if (lx0 < -hx || lx0 > hx) continue;
+      } else {
+        const inv = 1 / ldx;
+        let t1 = (-hx - lx0) * inv;
+        let t2 = (hx - lx0) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(dy) < 1e-6) {
+        if (ly0 < -hy || ly0 > hy) continue;
+      } else {
+        const inv = 1 / dy;
+        let t1 = (-hy - ly0) * inv;
+        let t2 = (hy - ly0) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(ldz) < 1e-6) {
+        if (lz0 < -hz || lz0 > hz) continue;
+      } else {
+        const inv = 1 / ldz;
+        let t1 = (-hz - lz0) * inv;
+        let t2 = (hz - lz0) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (tMax > 0.015 && tMin < 0.985) return false;
     }
 
     return true;

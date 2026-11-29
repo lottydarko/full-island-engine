@@ -174,7 +174,7 @@ export function findSupportingFloorY(
 }
 
 /** Verify unobstructed standing clearance at (x, footY, z) against all other boxes. */
-function isHeadroomClear(
+export function isHeadroomClear(
   x: number,
   footY: number,
   z: number,

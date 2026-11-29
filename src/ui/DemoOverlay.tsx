@@ -1,10 +1,55 @@
-// Demo HUD — wave / remaining / health, current weapon, wave banners,
-// Russian quip subtitles (RU line + small EN translation), and the
-// game-over screen with the wave reached and a restart button
-// (controller A also restarts — handled by the demo director).
+// Demo HUD — wave / remaining / health, dopamine + overdrive, cigarettes,
+// vehicles, sniper/snatch-van alerts, inline SVG Xbox button prompts,
+// and Russian quip subtitles. Strictly NO numeric family suspicion/trust shown.
 
 import React from 'react';
 import type { DemoHudState } from '../sim/demo2Mode';
+
+function XboxIcon({ label, color }: { label: string; color: string }) {
+  const isTrigger = label === 'LT' || label === 'RT';
+  return (
+    <svg
+      width={isTrigger ? 24 : 18}
+      height={18}
+      viewBox={isTrigger ? '0 0 24 18' : '0 0 18 18'}
+      className="inline-block shrink-0 align-middle"
+      aria-hidden="true"
+    >
+      {isTrigger ? (
+        <rect
+          x="1"
+          y="2"
+          width="22"
+          height="14"
+          rx="3"
+          fill="#0b1016"
+          stroke={color}
+          strokeWidth="1.4"
+        />
+      ) : (
+        <circle
+          cx="9"
+          cy="9"
+          r="7.8"
+          fill="#0b1016"
+          stroke={color}
+          strokeWidth="1.5"
+        />
+      )}
+      <text
+        x={isTrigger ? '12' : '9'}
+        y="12.2"
+        textAnchor="middle"
+        fill={color}
+        fontSize="8.5"
+        fontWeight="700"
+        fontFamily="monospace"
+      >
+        {label}
+      </text>
+    </svg>
+  );
+}
 
 export function DemoOverlay({
   hud,
@@ -18,43 +63,121 @@ export function DemoOverlay({
     hud.health <= 25 ? 'bg-red-500' : hud.health <= 50 ? 'bg-amber-400' : 'bg-emerald-400';
 
   const dopaminePct = Math.max(0, Math.min(100, hud.dopamine));
+  const overdrivePct = Math.max(0, Math.min(100, ((hud.dopamine - 100) / 55) * 100));
   const dopamineColor =
-    hud.dopamine >= 65
-      ? 'bg-amber-300'
-      : hud.dopamine >= 35
-        ? 'bg-amber-500/90'
-        : 'bg-rose-700';
+    hud.dopamine > 100
+      ? 'bg-emerald-300'
+      : hud.dopamine >= 65
+        ? 'bg-amber-300'
+        : hud.dopamine >= 35
+          ? 'bg-amber-500/90'
+          : 'bg-rose-700';
+
+  const isCity = hud.mapId === 'cityscape';
+  const vehHpPct =
+    hud.vehicleMaxHp > 0 ? Math.max(0, Math.min(100, (hud.vehicleHp / hud.vehicleMaxHp) * 100)) : 0;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-30">
-      {/* TOP-CENTER: wave banner */}
+      {/* TOP-CENTER: wave / economy banner + active snatch struggle */}
       {hud.banner && hud.phase !== 'gameover' && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2">
-          <div className="px-6 py-2 bg-slate-950/90 border border-red-500/60 text-red-200 text-lg font-bold tracking-[0.3em] shadow-lg">
+          <div className="px-6 py-2 bg-slate-950/90 border border-red-500/60 text-red-200 text-base font-bold tracking-[0.26em] shadow-lg">
             {hud.banner}
           </div>
         </div>
       )}
 
-      {/* TOP-LEFT: wave + real-time director counts */}
+      {hud.snatchStruggleActive && hud.phase !== 'gameover' && (
+        <div className="absolute top-32 left-1/2 -translate-x-1/2 w-80 bg-slate-950/92 border border-red-500/80 px-4 py-2.5 shadow-2xl">
+          <div className="flex items-center justify-between text-xs font-mono-hud tracking-wider text-red-300 mb-1.5">
+            <span>ЗАХВАТ! ОТБИВАЙСЯ!</span>
+            <span>{hud.snatchStruggleTimeLeftSec.toFixed(1)}с</span>
+          </div>
+          <div className="h-2.5 bg-slate-900 border border-red-500/40">
+            <div
+              className="h-full bg-red-500 transition-[width] duration-75"
+              style={{ width: `${Math.round(hud.snatchStruggleProgress01 * 100)}%` }}
+            />
+          </div>
+          <div className="mt-1.5 flex items-center justify-center gap-2 text-[10px] font-mono-hud text-slate-300">
+            <XboxIcon label="RT" color="#ef4444" />
+            <span>ЛКМ / СТРЕЛЯЙ / КЛИНОК В УПОР</span>
+          </div>
+        </div>
+      )}
+
+      {/* TOP-LEFT: wave + real-time counts + Cityscape cash/delivery */}
       <div className="absolute top-5 left-6 flex flex-col gap-1">
         <div className="text-[11px] font-mono-hud tracking-[0.25em] text-slate-400">
-          АРХИВ · ДЕМО-АРЕНА
+          {isCity ? 'CITYSCAPE · РАЙОН' : 'АРХИВ · ДЕМО-АРЕНА'}
         </div>
         <div className="text-2xl font-bold tracking-widest text-slate-100 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
           ВОЛНА {hud.wave}
         </div>
         {hud.phase === 'breather' ? (
-          <div className="text-xs font-mono-hud tracking-wider text-amber-300">
-            ПЕРЕДЫШКА…
-          </div>
+          <div className="text-xs font-mono-hud tracking-wider text-amber-300">ПЕРЕДЫШКА…</div>
         ) : (
           <div className="flex flex-col gap-0.5 text-xs font-mono-hud tracking-wider">
             <div className="text-red-300">В ЖИВЫХ: {hud.alive}</div>
             <div className="text-slate-300">ОСТАЛОСЬ ВЫЙТИ: {hud.toSpawn}</div>
           </div>
         )}
+
+        {isCity && (
+          <div className="mt-2 flex flex-col gap-0.5 text-xs font-mono-hud tracking-wider">
+            <div className="text-emerald-300">
+              НАЛ: ${hud.cash}
+              {hud.trunkCash > 0 ? ` · БАГАЖНИК: $${hud.trunkCash}` : ''}
+            </div>
+            <div className="text-slate-300">
+              ЗАНАЧКА: ×{hud.stashUnits}
+              {hud.stashUnits > 0 ? ' [G] ФОРСАЖ' : ''}
+            </div>
+            {hud.overdriveSec > 0 && (
+              <div className="text-emerald-300">ФОРСАЖ · {hud.overdriveSec}с</div>
+            )}
+            {hud.comedownSec > 0 && (
+              <div className="text-rose-400">ОТХОДНЯК · {hud.comedownSec}с</div>
+            )}
+            {hud.deliveryLabel && (
+              <div className="text-amber-300">ГРУЗ → {hud.deliveryLabel} · [F] ОТЩИПНУТЬ</div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* CENTER-LOWER: Context interact & skim prompts with inline Xbox icons */}
+      {(hud.contextPrompt || hud.vehiclePrompt || hud.skimProgress01 > 0.02) &&
+        hud.phase !== 'gameover' && (
+          <div className="absolute bottom-32 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+            {hud.skimProgress01 > 0.02 && (
+              <div className="w-56 bg-slate-950/90 border border-amber-400/50 px-3 py-1.5">
+                <div className="text-[10px] font-mono-hud tracking-wider text-amber-200 mb-1">
+                  ОТКЛАДЫВАЕМ ИЗ СУМКИ…
+                </div>
+                <div className="h-1.5 bg-slate-900">
+                  <div
+                    className="h-full bg-amber-300"
+                    style={{ width: `${Math.round(hud.skimProgress01 * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {hud.contextPrompt && (
+              <div className="flex items-center gap-2 px-3.5 py-1.5 bg-slate-950/92 border border-white/20 text-xs font-mono-hud tracking-wider text-slate-100 shadow-lg">
+                <XboxIcon label="X" color="#38bdf8" />
+                <span>{hud.contextPrompt}</span>
+              </div>
+            )}
+            {hud.vehiclePrompt && (
+              <div className="flex items-center gap-2 px-3.5 py-1.5 bg-slate-950/92 border border-amber-400/35 text-xs font-mono-hud tracking-wider text-amber-100 shadow-lg">
+                <XboxIcon label="Y" color="#facc15" />
+                <span>{hud.vehiclePrompt}</span>
+              </div>
+            )}
+          </div>
+        )}
 
       {/* BOTTOM-LEFT: health + dopamine + cigarettes */}
       <div className="absolute bottom-6 left-6 w-56 flex flex-col gap-2.5">
@@ -80,39 +203,102 @@ export function DemoOverlay({
             </span>
             <span className="text-xs font-mono-hud text-amber-100">{hud.dopamine}%</span>
           </div>
-          <div className="h-2 bg-slate-900/90 border border-white/15">
+          <div className="h-2 bg-slate-900/90 border border-white/15 relative">
             <div
               className={`h-full ${dopamineColor} transition-[width] duration-200`}
               style={{ width: `${dopaminePct}%` }}
             />
+            {overdrivePct > 0 && (
+              <div
+                className="absolute inset-y-0 left-0 bg-emerald-200/85"
+                style={{ width: `${overdrivePct}%` }}
+              />
+            )}
           </div>
           <div className="flex items-center justify-between mt-1.5 text-[10px] font-mono-hud tracking-wider">
-            <span className="text-slate-300">
-              СИГАРЕТЫ ×{hud.cigarettes}
-            </span>
+            <span className="text-slate-300">СИГАРЕТЫ ×{hud.cigarettes}</span>
             <span className={hud.isSmoking ? 'text-amber-300' : 'text-slate-400'}>
               {hud.isSmoking
                 ? 'ЗАТЯЖКА…'
                 : hud.cigarettes > 0
-                  ? `${hud.cigarettePuffsLeft}/${hud.cigaretteMaxPuffs} · T / УДЕРЖ. Y`
+                  ? `${hud.cigarettePackLeft}/${hud.cigarettePackSize} · T / RB`
                   : 'ПУСТО'}
             </span>
           </div>
         </div>
+        {!hud.inVehicle && (
+          <div className="flex items-center justify-between text-[10px] font-mono-hud tracking-[0.22em] text-slate-400">
+            <span>СТОЙКА</span>
+            <span
+              className={
+                hud.stance === 'crawl'
+                  ? 'text-amber-300'
+                  : hud.stance === 'crouch'
+                    ? 'text-sky-300'
+                    : 'text-slate-200'
+              }
+            >
+              {hud.stance === 'crawl'
+                ? 'ПОЛЗКОМ'
+                : hud.stance === 'crouch'
+                  ? 'ПРИСЕД'
+                  : 'СТОЯ'}
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* BOTTOM-RIGHT: weapon + ammo */}
-      <div className="absolute bottom-6 right-6 text-right">
-        <div className="text-base font-semibold tracking-wide text-slate-100 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
-          {hud.weaponLabel}
-        </div>
-        <div className="text-xs font-mono-hud tracking-wider text-slate-300">{hud.ammoLabel}</div>
-        <div className="text-[10px] font-mono-hud tracking-wider text-slate-500 mt-1">
-          LT / ПКМ — ПРИЦЕЛ · 1–8 / Y / D-PAD
-        </div>
+      {/* BOTTOM-RIGHT: vehicle speed/HP OR weapon + ammo + Xbox key hints */}
+      <div className="absolute bottom-6 right-6 text-right flex flex-col items-end gap-1">
+        {hud.inVehicle ? (
+          <>
+            <div className="text-2xl font-bold font-mono-hud tracking-wider text-slate-100">
+              {hud.vehicleSpeedKmh} КМ/Ч
+            </div>
+            <div className="w-40 h-2 bg-slate-900/90 border border-white/20">
+              <div
+                className="h-full bg-amber-300 transition-[width] duration-150"
+                style={{ width: `${vehHpPct}%` }}
+              />
+            </div>
+            <div className="flex items-center gap-2 text-[10px] font-mono-hud text-slate-400 mt-1">
+              <XboxIcon label="RT" color="#e2e8f0" />
+              <span>ГАЗ</span>
+              <XboxIcon label="A" color="#22c55e" />
+              <span>РУЧНИК</span>
+              <XboxIcon label="Y" color="#facc15" />
+              <span>ВЫЙТИ</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="text-base font-semibold tracking-wide text-slate-100 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
+              {hud.weaponLabel}
+            </div>
+            <div className="text-xs font-mono-hud tracking-wider text-slate-300">
+              {hud.ammoLabel}
+            </div>
+            <div className="flex items-center gap-1.5 text-[10px] font-mono-hud tracking-wider text-slate-400 mt-1">
+              <XboxIcon label="LT" color="#cbd5e1" />
+              <span>ПРИЦЕЛ</span>
+              <XboxIcon label="RT" color="#cbd5e1" />
+              <span>ОГОНЬ</span>
+              <XboxIcon label="RS" color="#cbd5e1" />
+              <span>УДАР</span>
+              <XboxIcon label="A" color="#22c55e" />
+              <span>ПРЫЖОК</span>
+              <XboxIcon label="B" color="#ef4444" />
+              <span>ПРИСЕД</span>
+              <XboxIcon label="X" color="#38bdf8" />
+              <span>ДЕЙСТВИЕ</span>
+              <XboxIcon label="Y" color="#facc15" />
+              <span>АВТО/СМЕНА</span>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* BOTTOM-CENTER: quip subtitle (Russian + small English) */}
+      {/* BOTTOM-CENTER: quip subtitle */}
       {hud.quipRu && hud.phase !== 'gameover' && (
         <div className="absolute bottom-24 left-1/2 -translate-x-1/2 flex flex-col items-center gap-0.5 max-w-[86vw]">
           <div className="bg-black/88 border border-white/10 px-4 py-1.5 text-center shadow-lg">
@@ -126,7 +312,7 @@ export function DemoOverlay({
 
       {/* GAME OVER */}
       {hud.phase === 'gameover' && (
-        <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-4 pointer-events-auto">
+        <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-4 pointer-events-auto">
           <div className="text-4xl font-bold tracking-[0.35em] text-red-400">ВЫ ПАЛИ</div>
           <div className="text-sm font-mono-hud tracking-widest text-slate-300">
             ВОЛНА: {hud.wave}
@@ -138,8 +324,10 @@ export function DemoOverlay({
           >
             ЕЩЁ РАЗ
           </button>
-          <div className="text-[11px] font-mono-hud tracking-wider text-slate-500">
-            или кнопка A на геймпаде
+          <div className="flex items-center gap-1.5 text-[11px] font-mono-hud tracking-wider text-slate-400">
+            <span>или кнопка</span>
+            <XboxIcon label="A" color="#22c55e" />
+            <span>на геймпаде</span>
           </div>
         </div>
       )}

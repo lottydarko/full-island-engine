@@ -46,6 +46,116 @@ export interface ReloadCameraJolt {
   trauma: number;
 }
 
+export type MeleeAnimMode =
+  | 'none'
+  | 'pistol_whip'
+  | 'carbine_butt'
+  | 'auto_sweep'
+  | 'shotgun_pump_strike'
+  | 'vx9_smash'
+  | 'flashlight_bash'
+  | 'weapon_thrust'
+  | 'knife_chest'
+  | 'knife_overhead'
+  | 'knife_underhand'
+  | 'knife_slash'
+  | 'unarmed_shove'
+  | 'stealth_choke';
+
+export interface MeleeHandsAnimState {
+  mode: MeleeAnimMode;
+  progress01: number;
+}
+
+export interface ShortCombatKnifeRig {
+  root: THREE.Group;
+  dispose: () => void;
+}
+
+/** Compact ~0.24m tactical combat knife (polymer grip + steel crossguard + 13cm clip-point blade — never a long blade/katana). */
+export function buildShortCombatKnife(): ShortCombatKnifeRig {
+  const root = new THREE.Group();
+  root.name = 'ShortCombatKnife';
+  const geos: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+
+  const handleMat = new THREE.MeshStandardMaterial({
+    color: 0x16191e,
+    roughness: 0.78,
+    metalness: 0.12,
+  });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x3b424c,
+    roughness: 0.34,
+    metalness: 0.86,
+  });
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa4b0,
+    roughness: 0.22,
+    metalness: 0.92,
+  });
+  mats.push(handleMat, steelMat, edgeMat);
+
+  // Textured rubberized handle sitting cleanly inside leftPalmSocket (-0.05..+0.05 along +Y)
+  const gripGeo = new THREE.BoxGeometry(0.018, 0.104, 0.025);
+  geos.push(gripGeo);
+  const grip = new THREE.Mesh(gripGeo, handleMat);
+  grip.position.set(0, 0, 0);
+  root.add(grip);
+
+  // Ribbed tang rings
+  const ribGeo = new THREE.BoxGeometry(0.020, 0.008, 0.027);
+  geos.push(ribGeo);
+  for (let i = -2; i <= 2; i++) {
+    const rib = new THREE.Mesh(ribGeo, handleMat);
+    rib.position.set(0, i * 0.017, 0);
+    root.add(rib);
+  }
+
+  // Pommel cap
+  const pommelGeo = new THREE.BoxGeometry(0.019, 0.014, 0.028);
+  geos.push(pommelGeo);
+  const pommel = new THREE.Mesh(pommelGeo, steelMat);
+  pommel.position.set(0, -0.056, 0);
+  root.add(pommel);
+
+  // Compact crossguard
+  const guardGeo = new THREE.BoxGeometry(0.022, 0.010, 0.044);
+  geos.push(guardGeo);
+  const guard = new THREE.Mesh(guardGeo, steelMat);
+  guard.position.set(0, 0.054, 0.002);
+  root.add(guard);
+
+  // Short 13cm blade body + keen edge bevel
+  const bladeGeo = new THREE.BoxGeometry(0.0042, 0.108, 0.022);
+  geos.push(bladeGeo);
+  const blade = new THREE.Mesh(bladeGeo, steelMat);
+  blade.position.set(0, 0.112, 0);
+  root.add(blade);
+
+  const edgeGeo = new THREE.BoxGeometry(0.0022, 0.112, 0.006);
+  geos.push(edgeGeo);
+  const edge = new THREE.Mesh(edgeGeo, edgeMat);
+  edge.position.set(0, 0.112, 0.011);
+  root.add(edge);
+
+  // Tapered clip-point tip (total knife length ~0.24m)
+  const tipGeo = new THREE.ConeGeometry(0.012, 0.036, 4);
+  geos.push(tipGeo);
+  const tip = new THREE.Mesh(tipGeo, edgeMat);
+  tip.scale.set(0.24, 1.0, 0.92);
+  tip.position.set(0, 0.180, -0.002);
+  root.add(tip);
+
+  return {
+    root,
+    dispose: () => {
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+    },
+  };
+}
+
 export interface FpsWeaponViewCallbacks {
   getRayTargets: (origin: THREE.Vector3, radiusM: number) => FpsRayTarget[];
   collisionWorld: CollisionWorld;
@@ -70,6 +180,19 @@ export interface FpsWeaponViewCallbacks {
   districtTagOverride?: string;
 }
 
+export type VehicleHandsAnimMode =
+  | 'none'
+  | 'usurp'
+  | 'break_in'
+  | 'throw'
+  | 'bag_skim'
+  | 'snatch_struggle';
+
+export interface VehicleHandsAnimState {
+  mode: VehicleHandsAnimMode;
+  progress01: number;
+}
+
 export interface FpsWeaponViewHandles {
   hooks: FpsBridgeHooks;
   isDrawn: () => boolean;
@@ -84,6 +207,8 @@ export interface FpsWeaponViewHandles {
   setAdsBlend: (ads01: number) => void;
   setSmokingLower: (lower01: number) => void;
   setHijackPull: (pull01: number) => void;
+  setVehicleAnimState: (state: VehicleHandsAnimState) => void;
+  setMeleeAnimState: (state: MeleeHandsAnimState) => void;
   setDamageMultiplier: (mult: number) => void;
   setParkourState: (state: Readonly<ParkourAnimState>) => void;
   consumeReloadJolt: (out: ReloadCameraJolt) => boolean;
@@ -184,6 +309,7 @@ export function createFpsWeaponView(
   }
 
   let kitHands: RealisticHandsRig | null = null;
+  let shortKnife: ShortCombatKnifeRig | null = null;
   let leftArm: THREE.Group | null = null;
   const _kitLeftRestPos = new THREE.Vector3();
   const _kitLeftRestQuat = new THREE.Quaternion();
@@ -206,6 +332,9 @@ export function createFpsWeaponView(
     kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat);
     kitHands.rightHandGroup.position.copy(_kitRightRestPos);
     kitHands.rightHandGroup.quaternion.copy(_kitRightRestQuat);
+    shortKnife = buildShortCombatKnife();
+    shortKnife.root.visible = false;
+    kitHands.leftPalmSocket.add(shortKnife.root);
     // Mounted at (0, 0, 0) in weaponPivot — exact same frame as all kit weapons!
     weaponPivot.add(kitHands.root);
   } else {
@@ -272,6 +401,10 @@ export function createFpsWeaponView(
   let adsBlend = 0;
   let smokingLower = 0;
   let hijackPull = 0;
+  let vehicleAnimMode: VehicleHandsAnimMode = 'none';
+  let vehicleAnimProgress = 0;
+  let meleeAnimMode: MeleeAnimMode = 'none';
+  let meleeAnimProgress = 0;
   let damageMultiplier = 1.0;
   let parkourState: Readonly<ParkourAnimState> = createDefaultParkourAnimState();
   let recoilKick = 0;
@@ -912,7 +1045,8 @@ export function createFpsWeaponView(
       const climbBlend = pk.wallContactWindowActive
         ? 0
         : Math.max(pk.ledgeBlend, pk.armClimbBlend);
-      const combatBusy = isReloading || pumpTimer > 0;
+      const isMeleeActive = meleeAnimMode !== 'none' && meleeAnimProgress > 0.001;
+      const combatBusy = isReloading || pumpTimer > 0 || isMeleeActive;
 
       // Evaluate this specific weapon's unique parkour pose set (zero shared copies!)
       evaluateLoadoutParkourPose(
@@ -985,11 +1119,100 @@ export function createFpsWeaponView(
         (1 - adsSmooth);
       const wallPivotZ = -0.016 * pk.wallSlideBlend * (1 - adsSmooth);
 
-      // First-person hijack pull-out cant (weapon tucked cleanly aside while left hand yanks driver)
-      const hp = hijackPull;
-      const hijackCantX = hp * 0.055;
-      const hijackCantY = hp * -0.04;
-      const hijackCantRotZ = hp * -0.38;
+      const vMode = vehicleAnimMode !== 'none' ? vehicleAnimMode : hijackPull > 0.02 ? 'usurp' : 'none';
+      const vProg = vehicleAnimMode !== 'none' ? vehicleAnimProgress : hijackPull;
+      const vActive = vMode !== 'none' && vProg > 0.01;
+      const hp = vMode === 'usurp' || vMode === 'throw' ? vProg : 0;
+      const hijackCantX =
+        vMode === 'snatch_struggle'
+          ? Math.sin(elapsed * 22) * 0.028
+          : vMode === 'bag_skim'
+            ? 0.045
+            : vMode === 'break_in'
+              ? 0.042
+              : hp * 0.055;
+      const hijackCantY =
+        vMode === 'snatch_struggle'
+          ? Math.cos(elapsed * 18) * 0.02
+          : vMode === 'bag_skim'
+            ? -0.055
+            : hp * -0.04;
+      const hijackCantRotZ =
+        vMode === 'snatch_struggle'
+          ? Math.sin(elapsed * 19) * 0.22
+          : vMode === 'bag_skim'
+            ? -0.28
+            : hp * -0.38;
+
+      // Per-loadout melee & short-knife pivot pose (zero wind-up lag, weighty ease-in/out impact at u ≈ 0.44)
+      let meleePosX = 0;
+      let meleePosY = 0;
+      let meleePosZ = 0;
+      let meleeRotX = 0;
+      let meleeRotY = 0;
+      let meleeRotZ = 0;
+      if (isMeleeActive) {
+        const u = meleeAnimProgress;
+        // Fast punchy strike curve peaking at u = 0.44 then controlled rebound
+        const snap =
+          u < 0.44
+            ? Math.sin((u / 0.44) * Math.PI * 0.5)
+            : Math.cos(((u - 0.44) / 0.56) * Math.PI * 0.5);
+        const drive = snap * snap * (3 - 2 * snap);
+        const wind = u < 0.18 ? Math.sin((u / 0.18) * Math.PI) : 0;
+
+        if (meleeAnimMode === 'carbine_butt') {
+          // AK-74M crisp cross-body stock/butt hook at head height (TWO-HANDED)
+          meleePosX = wind * 0.055 - drive * 0.14;
+          meleePosY = 0.055 * drive;
+          meleePosZ = -drive * 0.18;
+          meleeRotX = 0.14 * drive;
+          meleeRotY = -wind * 0.24 + drive * 0.88;
+          meleeRotZ = -wind * 0.18 + drive * 0.56;
+        } else if (meleeAnimMode === 'auto_sweep') {
+          // PP-41 heavier drum-weighted barrel/stock sweep across skull (TWO-HANDED)
+          meleePosX = -wind * 0.075 + drive * 0.02 - drive * 0.18;
+          meleePosY = 0.042 * drive;
+          meleePosZ = -drive * 0.16;
+          meleeRotX = -0.10 * drive;
+          meleeRotY = -wind * 0.34 + drive * 1.05;
+          meleeRotZ = 0.72 * drive;
+        } else if (meleeAnimMode === 'shotgun_pump_strike') {
+          // KS-23 Vostok heavy pump-end rising smash into jaw/head (TWO-HANDED)
+          meleePosX = -0.075 * drive;
+          meleePosY = -0.045 * wind + 0.095 * drive;
+          meleePosZ = 0.03 * wind - 0.23 * drive;
+          meleeRotX = -0.22 * wind + 0.36 * drive;
+          meleeRotY = 0.42 * drive;
+          meleeRotZ = 0.44 * drive;
+        } else if (meleeAnimMode === 'weapon_thrust') {
+          // Braced forward chest/throat muzzle thrust (TWO-HANDED)
+          meleePosX = -0.042 * drive;
+          meleePosY = 0.014 * drive;
+          meleePosZ = 0.045 * wind - 0.26 * drive;
+          meleeRotX = -0.04 * drive;
+          meleeRotY = 0.10 * drive;
+          meleeRotZ = 0.34 * drive;
+        } else if (
+          meleeAnimMode === 'knife_chest' ||
+          meleeAnimMode === 'knife_overhead' ||
+          meleeAnimMode === 'knife_underhand' ||
+          meleeAnimMode === 'knife_slash'
+        ) {
+          // Tuck long gun safely under right arm while free left hand drives short combat knife
+          meleePosX = 0.082 * drive;
+          meleePosY = -0.064 * drive;
+          meleePosZ = 0.048 * drive;
+          meleeRotX = -0.18 * drive;
+          meleeRotZ = -0.24 * drive;
+        } else if (meleeAnimMode === 'stealth_choke') {
+          // Drop gun clear of line-of-sight as twin hands reach round neck quietly
+          meleePosX = 0.14 * drive;
+          meleePosY = -0.24 * drive;
+          meleePosZ = 0.06 * drive;
+          meleeRotX = -0.52 * drive;
+        }
+      }
 
       weaponPivot.position.set(
         THREE.MathUtils.lerp(hipX, adsX, adsSmooth) +
@@ -998,6 +1221,7 @@ export function createFpsWeaponView(
           pumpTilt * 0.010 +
           wallPivotX +
           hijackCantX +
+          meleePosX +
           _parkourPose.pivotPosX,
         THREE.MathUtils.lerp(hipY, adsY, adsSmooth) +
           bobY +
@@ -1009,6 +1233,7 @@ export function createFpsWeaponView(
           jumpPosY +
           wallPivotY +
           hijackCantY +
+          meleePosY +
           _parkourPose.pivotPosY,
         THREE.MathUtils.lerp(hipZ, adsZ, adsSmooth) +
           recoilBack +
@@ -1016,6 +1241,7 @@ export function createFpsWeaponView(
           pumpStroke * 0.012 +
           jumpPosZ +
           wallPivotZ +
+          meleePosZ +
           _parkourPose.pivotPosZ,
       );
       weaponPivot.rotation.order = 'YXZ';
@@ -1026,14 +1252,16 @@ export function createFpsWeaponView(
           reloadRotX +
           pumpTilt * 0.055 +
           jumpRotX +
+          meleeRotX +
           _parkourPose.pivotRotX,
-        reloadRotY - pumpTilt * 0.03 + _parkourPose.pivotRotY,
+        reloadRotY - pumpTilt * 0.03 + meleeRotY + _parkourPose.pivotRotY,
         -recoilKick * 0.028 * (1 - adsSmooth * 0.6) -
           (1 - drawFrac) * 0.20 +
           reloadRotZ +
           pumpTilt * 0.12 +
           jumpRotZ +
           hijackCantRotZ +
+          meleeRotZ +
           _parkourPose.pivotRotZ,
       );
 
@@ -1051,7 +1279,7 @@ export function createFpsWeaponView(
           pk.stepUpBlend > 0.04 ||
           pk.vaultBlend > 0.02 ||
           pk.wallContactBlend > 0.05 ||
-          hijackPull > 0.02,
+          vActive,
         triggerPull,
         Math.min(
           1,
@@ -1066,18 +1294,137 @@ export function createFpsWeaponView(
         ),
       );
 
-      if (hijackPull > 0.02) {
-        // First-person grab & yank: left arm shoots forward to cab door, grips, & yanks back!
-        const reachT = hijackPull < 0.45 ? THREE.MathUtils.smoothstep(hijackPull, 0, 0.45) : 1;
-        const yankT = hijackPull > 0.45 ? THREE.MathUtils.smoothstep(hijackPull, 0.45, 1.0) : 0;
-        const fwdZ = THREE.MathUtils.lerp(0, -0.34, reachT) + yankT * 0.24;
-        const grabX = -0.14 * reachT - yankT * 0.12;
-        const grabY = 0.04 * reachT - yankT * 0.08;
-        kitHands.leftHandGroup.position.copy(_kitLeftRestPos).add(_tmpOffset.set(grabX, grabY, fwdZ));
-        kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadMagQuat, reachT * 0.85);
-        kitHands.setPickupHandPose(reachT * (1 - yankT * 0.7), yankT > 0.05 ? 0.95 : 0.25);
-        kitHands.setLeftElbowPose(-0.48 * reachT, -0.25 * reachT, -0.38 * reachT);
-        lockRightHandOnGrip(kitHands);
+      const isKnifeMode =
+        isMeleeActive &&
+        (meleeAnimMode === 'knife_chest' ||
+          meleeAnimMode === 'knife_overhead' ||
+          meleeAnimMode === 'knife_underhand' ||
+          meleeAnimMode === 'knife_slash');
+      if (shortKnife) {
+        shortKnife.root.visible = isKnifeMode;
+        shortKnife.root.rotation.set(0, 0, 0);
+        shortKnife.root.position.set(0, 0, 0);
+        if (meleeAnimMode === 'knife_overhead') {
+          // Reverse/icepick grip for downward plunge
+          shortKnife.root.rotation.x = Math.PI;
+        }
+      }
+
+      if (vActive) {
+        if (vMode === 'snatch_struggle') {
+          const shove = Math.sin(elapsed * 20) * 0.5 + 0.5;
+          const thrash = Math.cos(elapsed * 14);
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(-0.08 + thrash * 0.07, 0.04 + shove * 0.05, -0.26 - shove * 0.11));
+          kitHands.leftHandGroup.quaternion
+            .copy(_kitLeftRestQuat)
+            .slerp(_reloadOverhandQuat, 0.72);
+          kitHands.setPickupHandPose(0.55, 0.85);
+          kitHands.setLeftElbowPose(-0.42, -0.18 * thrash, -0.45);
+          lockRightHandOnGrip(kitHands);
+        } else if (vMode === 'break_in') {
+          const pry = Math.sin(vProg * Math.PI * 6) * 0.035;
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(-0.10, -0.02 + pry, -0.22));
+          kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadMagQuat, 0.65);
+          kitHands.setPickupHandPose(0.35, 0.9);
+          kitHands.setLeftElbowPose(-0.35, -0.18, -0.32);
+          lockRightHandOnGrip(kitHands);
+        } else if (vMode === 'bag_skim') {
+          const dip = Math.sin(vProg * Math.PI * 3);
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(0.02, -0.11 + dip * 0.04, -0.16));
+          kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadMagQuat, 0.82);
+          kitHands.setPickupHandPose(0.8, 0.45);
+          kitHands.setLeftElbowPose(-0.28, 0.14, -0.22);
+          lockRightHandOnGrip(kitHands);
+        } else {
+          // 'usurp' / 'throw': grab door & yank/fling driver onto street!
+          const reachT = vProg < 0.45 ? THREE.MathUtils.smoothstep(vProg, 0, 0.45) : 1;
+          const yankT = vProg > 0.45 ? THREE.MathUtils.smoothstep(vProg, 0.45, 1.0) : 0;
+          const throwSweep = vMode === 'throw' ? yankT * 0.18 : 0;
+          const fwdZ = THREE.MathUtils.lerp(0, -0.34, reachT) + yankT * 0.24;
+          const grabX = -0.14 * reachT - yankT * 0.12 - throwSweep;
+          const grabY = 0.04 * reachT - yankT * 0.08;
+          kitHands.leftHandGroup.position.copy(_kitLeftRestPos).add(_tmpOffset.set(grabX, grabY, fwdZ));
+          kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadMagQuat, reachT * 0.85);
+          kitHands.setPickupHandPose(reachT * (1 - yankT * 0.7), yankT > 0.05 ? 0.95 : 0.25);
+          kitHands.setLeftElbowPose(-0.48 * reachT, -0.25 * reachT, -0.38 * reachT);
+          lockRightHandOnGrip(kitHands);
+        }
+        return;
+      }
+
+      if (isMeleeActive) {
+        const u = meleeAnimProgress;
+        const strike =
+          u < 0.44
+            ? Math.sin((u / 0.44) * Math.PI * 0.5)
+            : Math.cos(((u - 0.44) / 0.56) * Math.PI * 0.5);
+        const drive = strike * strike * (3 - 2 * strike);
+        if (isKnifeMode) {
+          if (meleeAnimMode === 'knife_chest') {
+            kitHands.leftHandGroup.position
+              .copy(_kitLeftRestPos)
+              .add(_tmpOffset.set(0.06 * drive, 0.03 * drive, -0.29 * drive));
+            _leftHandRotEuler.set(-0.62 * drive, -0.18 * drive, -0.15 * drive);
+            kitHands.setLeftElbowPose(-0.45 * drive, 0.12 * drive, -0.28 * drive);
+          } else if (meleeAnimMode === 'knife_overhead') {
+            const lift = u < 0.26 ? Math.sin((u / 0.26) * Math.PI) : 0;
+            kitHands.leftHandGroup.position
+              .copy(_kitLeftRestPos)
+              .add(_tmpOffset.set(0.05 * drive, 0.17 * lift - 0.08 * drive, -0.22 * drive));
+            _leftHandRotEuler.set(0.45 * lift - 1.15 * drive, 0, -0.24 * drive);
+            kitHands.setLeftElbowPose(-0.52 * drive, 0.16 * drive, -0.36 * drive);
+          } else if (meleeAnimMode === 'knife_underhand') {
+            const dip = u < 0.24 ? Math.sin((u / 0.24) * Math.PI) : 0;
+            kitHands.leftHandGroup.position
+              .copy(_kitLeftRestPos)
+              .add(_tmpOffset.set(0.04 * drive, -0.12 * dip + 0.13 * drive, -0.26 * drive));
+            _leftHandRotEuler.set(0.68 * drive, -0.10 * drive, 0.22 * drive);
+            kitHands.setLeftElbowPose(-0.38 * drive, 0.10 * drive, -0.20 * drive);
+          } else {
+            // 'knife_slash': cross-body left-to-right arc
+            const sweep = THREE.MathUtils.lerp(-0.14, 0.22, Math.min(1, u * 1.45)) * drive;
+            kitHands.leftHandGroup.position
+              .copy(_kitLeftRestPos)
+              .add(_tmpOffset.set(sweep, 0.04 * drive, -0.21 * drive));
+            _leftHandRotEuler.set(-0.28 * drive, -0.85 * drive, -0.95 * drive);
+            kitHands.setLeftElbowPose(-0.42 * drive, 0.26 * drive, -0.45 * drive);
+          }
+          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
+          kitHands.leftHandGroup.quaternion.multiplyQuaternions(_kitLeftRestQuat, _leftHandShiftQuat);
+          kitHands.setPickupHandPose(0, 0.94);
+          lockRightHandOnGrip(kitHands);
+        } else if (meleeAnimMode === 'stealth_choke') {
+          // Twin-hand quiet choke grip behind enemy neck
+          const clampPulse = 0.85 + Math.sin(u * Math.PI * 5) * 0.15;
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(0.03 * drive, 0.14 * drive, -0.32 * drive));
+          kitHands.leftHandGroup.quaternion
+            .copy(_kitLeftRestQuat)
+            .slerp(_reloadOverhandQuat, 0.82 * drive);
+          kitHands.setPickupHandPose(0.15, clampPulse * drive);
+          kitHands.setLeftElbowPose(-0.48 * drive, 0.20 * drive, -0.35 * drive);
+          kitHands.rightHandGroup.position
+            .copy(_kitRightRestPos)
+            .add(_tmpOffset.set(-0.08 * drive, 0.14 * drive, -0.30 * drive));
+          kitHands.rightHandGroup.quaternion.copy(_kitRightRestQuat);
+          kitHands.setRightElbowPose(-0.48 * drive, -0.20 * drive, 0.35 * drive);
+        } else {
+          // TWO-HANDED long-gun strikes (carbine_butt, auto_sweep, shotgun_pump_strike, weapon_thrust):
+          // Lock BOTH hands firmly to weapon grip & forend throughout the whole swing!
+          kitHands.leftHandGroup.position.copy(_kitLeftRestPos);
+          kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat);
+          kitHands.resetLeftElbowPose(0);
+          kitHands.setLeftHandReloadPose(0, 0);
+          kitHands.setPickupHandPose(0, 0);
+          lockRightHandOnGrip(kitHands);
+        }
         return;
       }
 
@@ -1204,6 +1551,14 @@ export function createFpsWeaponView(
     setHijackPull: (pull01: number) => {
       hijackPull = THREE.MathUtils.clamp(pull01, 0, 1);
     },
+    setVehicleAnimState: (st: VehicleHandsAnimState) => {
+      vehicleAnimMode = st.mode;
+      vehicleAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
+    },
+    setMeleeAnimState: (st: MeleeHandsAnimState) => {
+      meleeAnimMode = st.mode;
+      meleeAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
+    },
     setDamageMultiplier: (mult: number) => {
       damageMultiplier = Math.max(0.5, mult);
     },
@@ -1256,6 +1611,7 @@ export function createFpsWeaponView(
       for (const id of SHARED_WEAPON_IDS) {
         slots[id].kitRig?.dispose();
       }
+      shortKnife?.dispose();
       kitHands?.dispose();
       camera.remove(viewRoot);
     },
