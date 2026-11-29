@@ -29,6 +29,7 @@ export class DemoAlbum {
   private muted = false;
   private ducked = false;
   private fireDucked = false;
+  private musicYielded = false;
   private fade: { from: number; to: number; startedAt: number } | null = null;
   private tickId: number | null = null;
   private errorStreak = 0;
@@ -36,7 +37,7 @@ export class DemoAlbum {
   private manifestPromise: Promise<void> | null = null;
 
   private targetVolume(): number {
-    if (this.muted) return 0;
+    if (this.muted || this.musicYielded) return 0;
     if (this.ducked) return DUCK_VOLUME;
     if (this.fireDucked) return FIRE_DUCK_VOLUME;
     return BASE_VOLUME;
@@ -132,6 +133,11 @@ export class DemoAlbum {
   /** Sustained gunfire ducks the album by a few dB so guns sit loudest in the mix. */
   setFireDucked(ducked: boolean) {
     this.fireDucked = ducked;
+  }
+
+  /** Driving DnB / active car radio yields the orchestral score cleanly. */
+  setMusicYielded(yielded: boolean) {
+    this.musicYielded = yielded;
   }
 
   private tryPlayCurrent() {

@@ -237,7 +237,15 @@ export class CityscapeRingTrain {
     const canopyGeo = new THREE.BoxGeometry(3.5, 0.14, 9.6);
     const signPlaneGeo = new THREE.PlaneGeometry(4.4, 1.1);
     const stairStepGeo = new THREE.BoxGeometry(1.8, 0.45, 1.2);
-    this.disposables.push(platGeo, canopyGeo, signPlaneGeo, stairStepGeo);
+    const benchGeo = new THREE.BoxGeometry(0.55, 0.45, 2.1);
+    const platLampGeo = new THREE.BoxGeometry(0.24, 0.08, 6.4);
+    const benchMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 });
+    const platLampMat = new THREE.MeshStandardMaterial({
+      color: 0xfef3c7,
+      emissive: new THREE.Color(0xfbbf24),
+      emissiveIntensity: 1.8,
+    });
+    this.disposables.push(platGeo, canopyGeo, signPlaneGeo, stairStepGeo, benchGeo, platLampGeo, benchMat, platLampMat);
 
     for (let i = 0; i < KOLTSEVAYA_STATIONS.length; i++) {
       const name = KOLTSEVAYA_STATIONS[i];
@@ -275,6 +283,12 @@ export class CityscapeRingTrain {
       const canopy = new THREE.Mesh(canopyGeo, trimMat);
       canopy.position.set(0, PLATFORM_Y + 2.95, 0);
       stGroup.add(canopy);
+
+      const bench = new THREE.Mesh(benchGeo, benchMat);
+      bench.position.set(-1.1, PLATFORM_Y + 0.22, 0);
+      const platLamp = new THREE.Mesh(platLampGeo, platLampMat);
+      platLamp.position.set(0, PLATFORM_Y + 2.84, 0);
+      stGroup.add(bench, platLamp);
 
       const signTex = makeStationSignTexture(name, i);
       const signMat = new THREE.MeshStandardMaterial({

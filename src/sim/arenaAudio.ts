@@ -1,9 +1,9 @@
 // Real recorded ballistic, explosion, and vehicle audio engine outside src/fps/.
 // Wires the verified project audio packs on disk:
 //  - /audio-gather/sfx-gunfire/ (38 real recorded gunfire, pump, reload & explosion files)
-//  - /audio-gather/sfx-vehicle/ (37 usable real vehicle engine, cabin, tire, door, horn & crash files;
+//  - /audio-gather/sfx-vehicle/ (38 usable real vehicle engine, cabin, tire, door, horn & crash files;
 //    the 3 rejected files in MANIFEST.md are excluded and absent from disk)
-//  - /audio-gather/dnb-jungle/ is NOT present on disk (HAS_EXTERNAL_DNB_PACK = false)
+//  - /audio-gather/dnb-jungle/ (19 verified real DnB/jungle driving tracks wired via drivingDnb.ts)
 // Enforces take rotation, space-aware acoustic filtering (street/interior/underground/rooftop),
 // darker/farther enemy gunshot treatment, strict polyphony caps, and zero synth substitutes
 // for the wired real audio packs.
@@ -12,10 +12,10 @@ import { demoAlbum } from './demoAlbum';
 
 export const HAS_EXTERNAL_GUNFIRE_PACK = true;
 export const HAS_EXTERNAL_VEHICLE_PACK = true;
-export const HAS_EXTERNAL_DNB_PACK = false;
+export const HAS_EXTERNAL_DNB_PACK = true;
 
 export const VERIFIED_GUNFIRE_FILE_COUNT = 38;
-export const VERIFIED_VEHICLE_FILE_COUNT = 37;
+export const VERIFIED_VEHICLE_FILE_COUNT = 38;
 
 export type AcousticSpace = 'street' | 'interior' | 'underground' | 'rooftop';
 

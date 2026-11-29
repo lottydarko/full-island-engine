@@ -1150,6 +1150,8 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
   const superStockPlacements: Array<[number, number, number]> = [
     [-32.2, 1.35, -8.5], [-30.6, 1.35, -8.5], [-29.0, 1.35, -8.5],
     [-32.2, 1.35, -3.5], [-30.6, 1.35, -3.5], [-29.0, 1.35, -3.5],
+    [-32.2, 0.72, -8.5], [-30.6, 0.72, -8.5], [-29.0, 0.72, -8.5],
+    [-32.2, 0.72, -3.5], [-30.6, 0.72, -3.5], [-29.0, 0.72, -3.5],
     [-35.8, 1.25, -5.2], [-35.8, 1.25, -7.0], // cash register & cig display on counter
   ];
   const stockInst = new THREE.InstancedMesh(shelfBoxGeo, shelfStockMat, superStockPlacements.length);
@@ -1164,16 +1166,21 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
   stockInst.instanceMatrix.needsUpdate = true;
   group.add(stockInst);
 
-  // Safe House bunks, gun crate, Diner stools, Garage chassis lift, Club bottles + neon tube
+  // Safe House bunks, 2F loft furniture, gun crate, Diner stools, Garage chassis lift, Club bottles + neon tube
   const furnitureSpecs: Array<[number, number, number, number, number, number, THREE.Material]> = [
     [-36.5, 0.45, 29.8, 2.2, 0.9, 1.0, warmPropMat],   // Safe house bunk 1
     [-36.5, 0.45, 22.8, 2.2, 0.9, 1.0, warmPropMat],   // Safe house bunk 2
     [-33.2, 1.10, 25.0, 1.4, 0.25, 0.8, darkMetalPropMat], // Safe house weapon case on table
     [-33.5, 2.95, 26.2, 3.2, 0.08, 0.14, sodiumGlowMat], // Cozy warm safe house ceiling strip
+    [-34.8, 5.25, 29.4, 2.4, 0.72, 1.1, warmPropMat],  // Safe house 2F loft table
+    [-34.8, 5.75, 29.4, 1.2, 0.28, 0.65, darkMetalPropMat], // Safe house 2F stash crate
+    [-30.5, 5.10, 23.2, 2.1, 0.45, 1.0, warmPropMat],  // Safe house 2F bunk
+    [-32.0, 6.85, 26.2, 2.6, 0.08, 0.12, sodiumGlowMat], // Safe house 2F cozy lantern bar
     [-29.0, 0.55, 9.6, 0.55, 0.55, 0.55, warmPropMat], // Diner stool 1
     [-32.0, 0.55, 9.6, 0.55, 0.55, 0.55, warmPropMat], // Diner stool 2
     [-38.2, 0.95, 4.2, 0.9, 1.9, 0.7, neonStripMat],   // Diner jukebox
     [33.5, 1.25, -7.8, 3.6, 0.85, 1.6, darkMetalPropMat], // Garage raised car frame on lift
+    [36.8, 1.25, -2.0, 1.1, 0.48, 2.4, warmPropMat],   // Garage tool chest
     [34.5, 1.50, 26.5, 0.5, 0.9, 4.2, neonStripMat],   // Club bar backlight
     [37.8, 0.75, 23.0, 1.2, 1.5, 2.2, darkMetalPropMat], // Club stage speaker stack
     [0, 1.45, -1.8, 1.8, 0.45, 0.25, darkMetalPropMat], // Lobby reception monitor bank
@@ -1473,7 +1480,7 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
 
   const vehicleSlots: CityscapeVehicleSlot[] = [
     // OPENING BEAT (Item 2): Occupied civilian car idling right in front of player spawn (-18, 0, 38) -> immediate usurp!
-    { archetype: 'sedan', paintHex: '#475569', x: -18.0, y: 0, z: 33.8, yaw: Math.PI, occupied: true, kind: 'civilian' },
+    { archetype: 'sedan', paintHex: '#475569', x: -18.0, y: 0, z: 34.8, yaw: Math.PI, occupied: true, kind: 'civilian' },
     // Parked / break-in cars along curbs & Rooftop Parking
     { archetype: 'coupe', paintHex: '#9f1239', x: -13.8, y: 0, z: 34.5, yaw: 0, occupied: false, kind: 'parked' },
     { archetype: 'sedan', paintHex: '#334155', x: -25.5, y: 0, z: 16.5, yaw: Math.PI * 0.5, occupied: false, kind: 'parked' },
