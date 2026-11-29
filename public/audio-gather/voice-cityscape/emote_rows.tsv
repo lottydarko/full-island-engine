@@ -1,0 +1,14 @@
+wave_start/wave_start_1_YELL.wav	wave_start	1	ruslan	ВОЛНА НОМЕР! ДА КАКАЯ РАЗНИЦА! ВСЕХ В РАСХОД!	Wave number... who cares. All of them go down.	0	inner-thought	yelled
+wave_start/wave_start_2_YELL.wav	wave_start	2	ruslan	ОЧЕРЕДЬ, ПОЖАЛУЙСТА! ПО ОДНОМУ! ШУЧУ — ВСЕ СРАЗУ!	Form a line, please. One at a time. Kidding — all at once.	0	inner-thought	yelled
+wave_start/wave_start_3_YELL.wav	wave_start	3	ruslan	ОПЯТЬ ОНИ! КАЛУГА, ТЫ ЩЕДРАЯ!	Them again. Kaluga, you're generous.	0	inner-thought	yelled
+wave_start/wave_start_4_YELL.wav	wave_start	4	ruslan	МУЗЫКА ГРОМЧЕ! ГОСТИ ПРИШЛИ!	Music up. Guests have arrived.	0	inner-thought	yelled
+kill_streak/kill_streak_1_YELL.wav	kill_streak	1	ruslan	ТРИ ПОДРЯД! ЭТО УЖЕ СТАТИСТИКА!	Three in a row. That's statistics now.	0	inner-thought	yelled
+kill_streak/kill_streak_2_YELL.wav	kill_streak	2	ruslan	Я НЕ ЗЛЮСЬ! Я РАБОТАЮ!	I'm not angry. I'm working.	0	inner-thought	yelled
+kill_streak/kill_streak_3_YELL.wav	kill_streak	3	ruslan	КТО-ТО ЗАКАЗЫВАЛ ТИШИНУ! ДОСТАВЛЯЮ!	Someone ordered silence? Delivering.	0	inner-thought	yelled
+kill_streak/kill_streak_4_YELL.wav	kill_streak	4	ruslan	ПРОДОЛЖАЙТЕ! У МЕНЯ ПАТРОНОВ — КАК У ГОСУДАРСТВА ДОЛГОВ!	Keep coming. I have as much ammo as the state has debt.	0	inner-thought	yelled
+damage/damage_1_YELL.wav	damage	1	ruslan	АЙ! ЭТО БЫЛО ЛИШНЕЕ!	Ow. That was uncalled for.	0	inner-thought	yelled
+damage/damage_2_YELL.wav	damage	2	ruslan	ТЫ ТОЛЬКО ЧТО ПОДПИСАЛ СЕБЕ ПРИГОВОР!	You just signed your own sentence.	0	inner-thought	yelled
+damage/damage_3_YELL.wav	damage	3	ruslan	БОЛЬНО! МНЕ — НЕТ! УЖЕ НЕТ!	Hurt? Me — no. Not anymore.	0	inner-thought	yelled
+low_health/low_health_1_YELL.wav	low_health	1	ruslan	ТАК! ДЫШИМ! МЫ ЕЩЁ НЕ ЗАКОНЧИЛИ!	Okay. Breathe. We're not done yet.	0	inner-thought	yelled
+low_health/low_health_2_YELL.wav	low_health	2	ruslan	ЕСЛИ Я УПАДУ — ВСТАНУ ЗЛЕЕ!	If I fall, I get up angrier.	0	inner-thought	yelled
+low_health/low_health_3_YELL.wav	low_health	3	ruslan	МЕДИЦИНА ПОДОЖДЁТ! СНАЧАЛА — ВЫ!	Medicine can wait. You first.	0	inner-thought	yelled
