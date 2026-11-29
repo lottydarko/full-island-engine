@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CollisionWorld, getRoadElevationAt, getTerrainHeight } from './mapData';
+import { CollisionWorld } from './collisionWorld';
 import { FpsRayTarget } from './fpsBridge';
 import { worldEventBus } from './worldEventBus';
 
@@ -470,6 +470,7 @@ export function fireSharedWeapon(params: {
   onSound?: (distM: number) => void;
   listenerPos?: THREE.Vector3;
   weaponId?: SharedWeaponId;
+  flatFloorY?: number;
 }): WeaponHitResult {
   const {
     origin,
@@ -486,6 +487,7 @@ export function fireSharedWeapon(params: {
     onSound,
     listenerPos,
     weaponId = 'service_carbine',
+    flatFloorY,
   } = params;
 
   const spec = getSharedWeaponSpec(weaponId);
@@ -550,9 +552,9 @@ export function fireSharedWeapon(params: {
       }
     }
 
-    // 3. Test ground plane / terrain height along ray if descending
+    // 3. Test ground plane height along ray if descending
     if (_tmpDir.y < -0.02) {
-      const groundY = Math.max(getTerrainHeight(origin.x, origin.z), getRoadElevationAt(origin.x, origin.z));
+      const groundY = flatFloorY ?? 0;
       const tGround = (groundY - origin.y) / _tmpDir.y;
       if (tGround > 0.4 && tGround < bestDist) {
         bestDist = tGround;

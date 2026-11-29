@@ -45,27 +45,23 @@ export interface BodyManifestEntry {
 }
 
 /**
- * Embedded typed table from models/makehuman/body-pool-manifest.json (50 MakeHuman/MPFB bodies).
+ * Embedded typed table from models/makehuman/body-pool-manifest.json (44 present MakeHuman/MPFB bodies).
  */
 export const BODY_POOL_MANIFEST: readonly BodyManifestEntry[] = [
   { bodyId: 'citizen-001', file: 'citizen-001-rigged.glb', gender: 'androgynous', ageBand: 'adult', ancestry: 'mixed', build: 'default-average', heightM: 1.694, skinHex: '#A67048' },
   { bodyId: 'citizen-002', file: 'citizen-002.glb', gender: 'male', ageBand: 'middle-aged', ancestry: 'caucasian', build: 'broad-sturdy', heightM: 1.835, skinHex: '#8A5A3B' },
   { bodyId: 'citizen-003', file: 'citizen-003.glb', gender: 'female', ageBand: 'adult', ancestry: 'caucasian', build: 'sturdy', heightM: 1.73, skinHex: '#C89878' },
-  { bodyId: 'citizen-004', file: 'citizen-004.glb', gender: 'male', ageBand: 'young-adult', ancestry: 'asian', build: 'slim', heightM: 1.783, skinHex: '#D9B48F' },
   { bodyId: 'citizen-005', file: 'citizen-005.glb', gender: 'female', ageBand: 'adult', ancestry: 'caucasian', build: 'average-soft', heightM: 1.674, skinHex: '#E8C39E' },
   { bodyId: 'citizen-006', file: 'citizen-006.glb', gender: 'female', ageBand: 'elder', ancestry: 'caucasian', build: 'stout-elder', heightM: 1.595, skinHex: '#DCB28C' },
   { bodyId: 'citizen-007', file: 'citizen-007.glb', gender: 'male', ageBand: 'adult', ancestry: 'african', build: 'average', heightM: 1.749, skinHex: '#6B4226' },
   { bodyId: 'citizen-008', file: 'citizen-008.glb', gender: 'male', ageBand: 'middle-aged', ancestry: 'caucasian', build: 'broad-sturdy', heightM: 1.91, skinHex: '#7A4A28' },
   { bodyId: 'citizen-009', file: 'citizen-009.glb', gender: 'male', ageBand: 'adult', ancestry: 'caucasian', build: 'heavy-limbed', heightM: 1.773, skinHex: '#5C3A21' },
   { bodyId: 'citizen-010', file: 'citizen-010.glb', gender: 'female', ageBand: 'middle-aged', ancestry: 'caucasian', build: 'sturdy', heightM: 1.747, skinHex: '#B07B54' },
-  { bodyId: 'citizen-011', file: 'citizen-011.glb', gender: 'male', ageBand: 'middle-aged', ancestry: 'caucasian', build: 'broad-sturdy', heightM: 1.871, skinHex: '#9C6B43' },
   { bodyId: 'citizen-012', file: 'citizen-012.glb', gender: 'male', ageBand: 'adult', ancestry: 'mixed', build: 'sturdy-average', heightM: 1.748, skinHex: '#C08A5E' },
   { bodyId: 'citizen-013', file: 'citizen-013.glb', gender: 'female', ageBand: 'middle-aged', ancestry: 'caucasian', build: 'average', heightM: 1.651, skinHex: '#E0BFA0' },
   { bodyId: 'citizen-014', file: 'citizen-014.glb', gender: 'male', ageBand: 'adult', ancestry: 'african', build: 'lean-sturdy', heightM: 1.796, skinHex: '#4A2C17' },
-  { bodyId: 'citizen-015', file: 'citizen-015.glb', gender: 'female', ageBand: 'young-adult', ancestry: 'caucasian', build: 'slim', heightM: 1.654, skinHex: '#EDD0AC' },
   { bodyId: 'citizen-016', file: 'citizen-016.glb', gender: 'male', ageBand: 'young-adult', ancestry: 'asian', build: 'slim-average', heightM: 1.815, skinHex: '#D9A066' },
   { bodyId: 'citizen-017', file: 'citizen-017.glb', gender: 'female', ageBand: 'young-adult', ancestry: 'mixed', build: 'slim', heightM: 1.687, skinHex: '#CFA06F' },
-  { bodyId: 'citizen-018', file: 'citizen-018.glb', gender: 'male', ageBand: 'young-adult', ancestry: 'caucasian', build: 'slim', heightM: 1.741, skinHex: '#EAC9A8' },
   { bodyId: 'citizen-019', file: 'citizen-019.glb', gender: 'female', ageBand: 'young-adult', ancestry: 'african', build: 'average', heightM: 1.68, skinHex: '#86552E' },
   { bodyId: 'citizen-020', file: 'citizen-020.glb', gender: 'male', ageBand: 'adult', ancestry: 'caucasian', build: 'average-soft', heightM: 1.777, skinHex: '#E5C298' },
   { bodyId: 'citizen-021', file: 'citizen-021.glb', gender: 'female', ageBand: 'adult', ancestry: 'asian', build: 'lean', heightM: 1.64, skinHex: '#DDBB96' },
@@ -86,9 +82,7 @@ export const BODY_POOL_MANIFEST: readonly BodyManifestEntry[] = [
   { bodyId: 'citizen-036', file: 'citizen-036.glb', gender: 'female', ageBand: 'adult', ancestry: 'mixed', build: 'average', heightM: 1.72, skinHex: '#D7AE84' },
   { bodyId: 'citizen-037', file: 'citizen-037.glb', gender: 'female', ageBand: 'young-adult', ancestry: 'caucasian', build: 'slender-toned', heightM: 1.737, skinHex: '#E9C6A2' },
   { bodyId: 'citizen-038', file: 'citizen-038.glb', gender: 'female', ageBand: 'adult', ancestry: 'african', build: 'toned-athletic', heightM: 1.703, skinHex: '#5F3A20' },
-  { bodyId: 'citizen-039', file: 'citizen-039.glb', gender: 'female', ageBand: 'adult', ancestry: 'caucasian', build: 'tall-lean', heightM: 1.882, skinHex: '#F2DCC0' },
   { bodyId: 'citizen-040', file: 'citizen-040.glb', gender: 'male', ageBand: 'adult', ancestry: 'caucasian', build: 'tall-lean', heightM: 1.884, skinHex: '#CEA06B' },
-  { bodyId: 'citizen-041', file: 'citizen-041.glb', gender: 'female', ageBand: 'young-adult', ancestry: 'mixed', build: 'tall-lean', heightM: 1.812, skinHex: '#DBB98F' },
   { bodyId: 'citizen-042', file: 'citizen-042.glb', gender: 'male', ageBand: 'adult', ancestry: 'caucasian', build: 'average-unremarkable', heightM: 1.75, skinHex: '#D6B48C' },
   { bodyId: 'citizen-043', file: 'citizen-043.glb', gender: 'female', ageBand: 'adult', ancestry: 'caucasian', build: 'average-unremarkable', heightM: 1.698, skinHex: '#C9A06F' },
   { bodyId: 'citizen-044', file: 'citizen-044.glb', gender: 'male', ageBand: 'adult', ancestry: 'caucasian', build: 'lean-wiry', heightM: 1.792, skinHex: '#9E6E45' },

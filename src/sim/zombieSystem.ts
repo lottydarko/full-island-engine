@@ -2,12 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import {
-  CollisionWorld,
-  getDistrictAt,
-  getRoadElevationAt,
-  getTerrainHeight,
-} from './mapData';
+import { CollisionWorld } from './collisionWorld';
 import { FpsRayTarget } from './fpsBridge';
 import { worldEventBus } from './worldEventBus';
 
@@ -136,6 +131,25 @@ export interface ZombieSpawnOptions {
   detectRadius?: number;
   /** Spawn already hunting the player (demo waves). */
   alerted?: boolean;
+  /** Initial facing yaw in radians (so test/wave zombies can spawn facing the player). */
+  facingYaw?: number;
+}
+
+export interface ZombieSystemOptions {
+  /** Skip pre-spawning island city/forest/ghetto/outbreak zombies & outbreak scheduler (?demo=2). */
+  skipWorldSpawns?: boolean;
+  /** Lock ground sampling to a flat room floor elevation instead of island terrain (?demo=2). */
+  flatFloorY?: number;
+  /** Enable real shadow casting on zombie meshes (?demo=2). */
+  castShadow?: boolean;
+  /** Apply a lightweight shader wind flutter to zombie clothing (?demo=2). */
+  windSway?: boolean;
+  /** Mute legacy English zombie voice clips (/audio/zombies/*.mp3). */
+  muteVoice?: boolean;
+  /** Render the stock zombie model with a blank faceless head and eerie crimson red glow. */
+  facelessRedHead?: boolean;
+  /** Strict enclosed-room bounds so zombies never spawn or separate outside walls. */
+  roomBounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
 
 export interface ZombieSystemHandles {
@@ -201,10 +215,8 @@ function makePrng(seed: number) {
   };
 }
 
-function sampleGroundY(x: number, z: number): number {
-  const th = getTerrainHeight(x, z);
-  const rh = getRoadElevationAt(x, z);
-  return Math.max(0.02, th, rh > 0.05 ? rh : 0.02);
+function sampleGroundY(_x: number, _z: number): number {
+  return 0;
 }
 
 function normalizeBoneKey(name: string): string {
@@ -307,8 +319,31 @@ function getZombieSuspicionTextures(): {
 
 export function buildZombieSystem(
   collisionWorld: CollisionWorld,
-  seed = 71059
+  seed = 71059,
+  options?: ZombieSystemOptions
 ): ZombieSystemHandles {
+  const skipWorldSpawns = options?.skipWorldSpawns === true;
+  const flatFloorY = options?.flatFloorY;
+  const enableCastShadow = options?.castShadow === true;
+  const enableWindSway = options?.windSway === true;
+  const muteVoice = options?.muteVoice === true;
+  const facelessRedHead = options?.facelessRedHead === true;
+  const roomBounds = options?.roomBounds;
+  const clampInRoom = (x: number, z: number): [number, number] =>
+    roomBounds
+      ? [
+          THREE.MathUtils.clamp(x, roomBounds.minX, roomBounds.maxX),
+          THREE.MathUtils.clamp(z, roomBounds.minZ, roomBounds.maxZ),
+        ]
+      : [x, z];
+  const getFloorY = (x: number, z: number): number =>
+    flatFloorY !== undefined ? flatFloorY : sampleGroundY(x, z);
+  const windUniforms = {
+    uWindTime: { value: 0 },
+    uModelMinY: { value: 0 },
+    uModelHeight: { value: 1.0 },
+  };
+
   const rng = makePrng(seed);
   const root = new THREE.Group();
   root.name = 'ZombieSystem';
@@ -405,6 +440,7 @@ export function buildZombieSystem(
   }
 
   function playZombieSound(key: ZombieAudioKey, distM: number, volumeScale = 1.0) {
+    if (muteVoice) return;
     if (typeof Audio === 'undefined' || distM > 52) return;
     const now = performance.now();
     if (now - (lastAudioTime[key] ?? 0) < 420) return;
@@ -437,22 +473,14 @@ export function buildZombieSystem(
     minZ: number,
     maxZ: number,
     districtPrefix: string | string[],
-    minRoadMargin = false
+    _minRoadMargin = false
   ): { x: number; y: number; z: number; districtId: string } | null {
-    const prefixes = Array.isArray(districtPrefix) ? districtPrefix : [districtPrefix];
+    const dId = Array.isArray(districtPrefix) ? districtPrefix[0] : districtPrefix;
     for (let attempt = 0; attempt < 90; attempt++) {
       const x = minX + rng() * (maxX - minX);
       const z = minZ + rng() * (maxZ - minZ);
-      const label = getDistrictAt(x, z);
-      const dId = label.split(' ')[0].trim();
-      if (!prefixes.some((p) => dId === p)) continue;
       if (collisionWorld.resolveCircle(x, z, 0.75).hit) continue;
-      const th = getTerrainHeight(x, z);
-      if (th < -0.45) continue; // skip marsh pits/water
-      if (minRoadMargin && getRoadElevationAt(x, z) > 0.35 && dId === 'D5') {
-        // Prefer deeper woods off steep road embankments when placing forest anchors
-      }
-      const y = sampleGroundY(x, z);
+      const y = getFloorY(x, z);
       return { x, y, z, districtId: dId };
     }
     return null;
@@ -470,6 +498,7 @@ export function buildZombieSystem(
 
   const planned: PlannedSpawn[] = [];
 
+  if (!skipWorldSpawns) {
   // 1. D5 Sector 4 Forests — thick woodland presence (West Dark Pine + East Sector 4 woods)
   const forestRegions: Array<[number, number, number, number, number]> = [
     [540, 880, -520, -90, 12],   // East woodland / hill slopes
@@ -538,6 +567,7 @@ export function buildZombieSystem(
       });
     }
   }
+  }
 
   // Placeholder procedural silhouette group until GLB/FBX assets finish async load
   const fallbackGeo = new THREE.CapsuleGeometry(0.28, 1.05, 4, 8);
@@ -578,7 +608,13 @@ export function buildZombieSystem(
       ag.actions[key] = act;
     }
 
-    const startClip: ZombieClipKey = ag.isCrawler ? 'crawl' : 'idle';
+    const startClip: ZombieClipKey = ag.isCrawler
+      ? 'crawl'
+      : ag.alerted
+        ? ag.isSprinter
+          ? 'run'
+          : 'walk'
+        : 'idle';
     const initAct = ag.actions[startClip] ?? ag.actions.idle;
     if (initAct) {
       initAct.reset().play();
@@ -681,10 +717,13 @@ export function buildZombieSystem(
 
   function spawnAgentAt(x: number, z: number, opts?: ZombieSpawnOptions): ZombieAgent | null {
     if (disposed) return null;
+    const [cx, cz] = clampInRoom(x, z);
+    const resolved = collisionWorld.resolveCircle(cx, cz, 0.55);
+    const [fx, fz] = clampInRoom(resolved.x, resolved.z);
     const ag = createAgent({
-      x,
-      y: sampleGroundY(x, z),
-      z,
+      x: fx,
+      y: getFloorY(fx, fz),
+      z: fz,
       zone: 'city',
       districtId: 'DEMO',
       isSprinter: opts?.isSprinter ?? false,
@@ -697,9 +736,17 @@ export function buildZombieSystem(
     if (opts?.detectRadius !== undefined) {
       ag.detectRadius = opts.detectRadius;
     }
+    if (opts?.facingYaw !== undefined) {
+      ag.yaw = opts.facingYaw;
+      ag.root.rotation.y = opts.facingYaw;
+    }
     if (opts?.alerted) {
       ag.alerted = true;
       ag.suspicion = 1;
+      ag.state = ag.isSprinter ? ZOMBIE_STATES.RUN : ZOMBIE_STATES.WALK;
+      if (ag.mixer) {
+        switchClip(ag, ag.isSprinter ? 'run' : 'walk', true, 0.12);
+      }
     }
     return ag;
   }
@@ -712,16 +759,17 @@ export function buildZombieSystem(
 
   const readyPromise = (async () => {
     try {
-      const [gltf, ...fbxResults] = await Promise.all([
-        gltfLoader.loadAsync('/models/zombie.glb'),
-        ...(Object.entries(CLIP_FILES) as Array<[ZombieClipKey, string]>).map(
+      const gltf = await gltfLoader.loadAsync('/models/zombie.glb');
+      if (disposed) return;
+
+      const fbxEntries = await Promise.allSettled(
+        (Object.entries(CLIP_FILES) as Array<[ZombieClipKey, string]>).map(
           async ([key, url]) => {
             const grp = await fbxLoader.loadAsync(url);
             return [key, grp.animations[0] ?? null] as const;
           }
-        ),
-      ]);
-
+        )
+      );
       if (disposed) return;
 
       const proto = gltf.scene;
@@ -730,6 +778,9 @@ export function buildZombieSystem(
       const rawHeight = Math.max(0.1, box.max.y - box.min.y);
       const normScale = 1.78 / rawHeight;
 
+      windUniforms.uModelMinY.value = box.min.y;
+      windUniforms.uModelHeight.value = rawHeight;
+
       const boneMap = new Map<string, string>();
       proto.traverse((obj) => {
         if ((obj as THREE.Bone).isBone || obj.type === 'Bone') {
@@ -737,16 +788,100 @@ export function buildZombieSystem(
         }
         const mesh = obj as THREE.Mesh;
         if (mesh.isMesh) {
-          mesh.castShadow = false;
+          mesh.castShadow = enableCastShadow;
           mesh.receiveShadow = true;
-          mesh.frustumCulled = true;
+          mesh.frustumCulled = false;
+          if ((enableWindSway || facelessRedHead) && mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const m of mats) {
+              if (m instanceof THREE.MeshStandardMaterial) {
+                const wantWind = enableWindSway;
+                const wantHead = facelessRedHead;
+                if (wantHead) {
+                  // Ensure zombie body & clothing catch overhead archival light cleanly (never black-on-black)
+                  m.envMapIntensity = Math.max(m.envMapIntensity ?? 1.0, 1.35);
+                  m.roughness = Math.min(m.roughness, 0.78);
+                }
+                m.onBeforeCompile = (shader) => {
+                  shader.uniforms.uWindTime = windUniforms.uWindTime;
+                  shader.uniforms.uModelMinY = windUniforms.uModelMinY;
+                  shader.uniforms.uModelHeight = windUniforms.uModelHeight;
+                  shader.vertexShader =
+                    `uniform float uWindTime;\nuniform float uModelMinY;\nuniform float uModelHeight;\nvarying float vZombieBindY;\n` +
+                    shader.vertexShader;
+                  shader.vertexShader = shader.vertexShader.replace(
+                    '#include <begin_vertex>',
+                    `#include <begin_vertex>
+                    vZombieBindY = clamp((position.y - uModelMinY) / max(0.01, uModelHeight), 0.0, 1.0);`
+                  );
+                  if (wantWind) {
+                    shader.vertexShader = shader.vertexShader.replace(
+                      '#include <skinning_vertex>',
+                      `#include <skinning_vertex>
+                      {
+                        float zClothMask = smoothstep(0.16, 0.42, vZombieBindY) * (1.0 - smoothstep(0.75, 0.85, vZombieBindY));
+                        float zFlutter = (
+                          sin(uWindTime * 3.8 + transformed.y * 5.2 + transformed.x * 3.1) * 0.65 +
+                          sin(uWindTime * 7.1 - transformed.y * 8.4 + transformed.z * 4.7) * 0.35
+                        ) * (uModelHeight * 0.0085) * zClothMask;
+                        transformed.x += zFlutter;
+                        transformed.z += zFlutter * 0.65;
+                      }`
+                    );
+                  }
+                  if (wantHead) {
+                    shader.fragmentShader =
+                      `uniform float uWindTime;\nvarying float vZombieBindY;\n` +
+                      shader.fragmentShader;
+                    // Erase facial texture details cleanly above the neck (mixamorig:Neck ~0.83, Head ~0.88..1.0)
+                    // and gently lift crushed body shadows so clothes remain readable in moody room lighting.
+                    shader.fragmentShader = shader.fragmentShader.replace(
+                      '#include <map_fragment>',
+                      `#include <map_fragment>
+                      float zHeadMask = smoothstep(0.848, 0.882, vZombieBindY);
+                      if (zHeadMask > 0.001) {
+                        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.018, 0.014), zHeadMask);
+                      } else {
+                        diffuseColor.rgb = diffuseColor.rgb * 1.28 + vec3(0.028, 0.030, 0.034);
+                      }`
+                    );
+                    // Flatten normal-mapped facial features (eyes, nose, mouth) so the head is truly blank/faceless
+                    shader.fragmentShader = shader.fragmentShader.replace(
+                      '#include <normal_fragment_maps>',
+                      `#include <normal_fragment_maps>
+                      if (zHeadMask > 0.001) {
+                        normal = normalize(mix(normal, nonPerturbedNormal, zHeadMask));
+                      }`
+                    );
+                    // Unmistakable crimson-red emissive glow across the blank faceless head
+                    shader.fragmentShader = shader.fragmentShader.replace(
+                      '#include <emissivemap_fragment>',
+                      `#include <emissivemap_fragment>
+                      if (zHeadMask > 0.001) {
+                        vec3 zVDir = normalize(vViewPosition);
+                        float zFresnel = pow(1.0 - abs(dot(normalize(normal), zVDir)), 1.55);
+                        float zPulse = 0.88 + 0.12 * sin(uWindTime * 2.8);
+                        totalEmissiveRadiance += vec3(2.85, 0.14, 0.05) * zHeadMask * (0.78 + 0.85 * zFresnel) * zPulse;
+                      }`
+                    );
+                  }
+                };
+                m.customProgramCacheKey = () =>
+                  `zombie_shader_${wantWind ? 'w1' : 'w0'}_${wantHead ? 'h1' : 'h0'}_v4`;
+                m.needsUpdate = true;
+              }
+            }
+          }
         }
       });
 
       const clips: Partial<Record<ZombieClipKey, THREE.AnimationClip>> = {};
-      for (const [key, rawClip] of fbxResults) {
-        if (rawClip) {
-          clips[key] = buildClipForModel(rawClip, boneMap, key);
+      for (const res of fbxEntries) {
+        if (res.status === 'fulfilled') {
+          const [key, rawClip] = res.value;
+          if (rawClip) {
+            clips[key] = buildClipForModel(rawClip, boneMap, key);
+          }
         }
       }
 
@@ -818,7 +953,7 @@ export function buildZombieSystem(
         bPosX[i] += bVelX[i] * safeDt;
         bPosY[i] += bVelY[i] * safeDt;
         bPosZ[i] += bVelZ[i] * safeDt;
-        const ground = sampleGroundY(bPosX[i], bPosZ[i]);
+        const ground = getFloorY(bPosX[i], bPosZ[i]);
         if (bPosY[i] < ground + 0.02) {
           bPosY[i] = ground + 0.02;
           bVelX[i] *= 0.35;
@@ -870,13 +1005,15 @@ export function buildZombieSystem(
     const py = playerCtx?.pos.y ?? 0;
     const pz = playerCtx?.pos.z ?? 99999;
 
+    if (enableWindSway || facelessRedHead) {
+      windUniforms.uWindTime.value = elapsed;
+    }
+
     updateBloodPools(safeDt);
 
     // Outbreak scheduler (Intensity Spread: occasional, non-overlapping)
-    if (activeOutbreakDistrict === null && elapsed >= nextOutbreakAt) {
-      // Pick outbreak center near player if player is in D7 or D5, otherwise D7 ghettos
-      const pDist = playerCtx ? getDistrictAt(px, pz).split(' ')[0].trim() : 'D7';
-      const targetZone = pDist === 'D5' ? 'D5' : 'D7';
+    if (!skipWorldSpawns && activeOutbreakDistrict === null && elapsed >= nextOutbreakAt) {
+      const targetZone = 'D7';
       let centerAgent: ZombieAgent | null = null;
       for (const ag of agents) {
         if (ag.zone === 'outbreak' && ag.dormant && ag.districtId === targetZone) {
@@ -917,7 +1054,7 @@ export function buildZombieSystem(
         const dPlayer = Math.hypot(centerAgent.x - px, centerAgent.z - pz);
         playZombieSound('swarm', dPlayer, 1.0);
       }
-    } else if (activeOutbreakDistrict !== null && elapsed >= outbreakEndAt) {
+    } else if (!skipWorldSpawns && activeOutbreakDistrict !== null && elapsed >= outbreakEndAt) {
       activeOutbreakDistrict = null;
       // Intense outbreak gets long quiet cooldown (145-195s)
       nextOutbreakAt = elapsed + 145 + rng() * 50;
@@ -1153,12 +1290,32 @@ export function buildZombieSystem(
       ag.yaw += dyaw * Math.min(1, safeDt * 6.5);
 
       if (speedMps > 0.01 && targetDist > 0.85) {
-        const nx = ag.x + Math.sin(ag.yaw) * speedMps * safeDt;
-        const nz = ag.z + Math.cos(ag.yaw) * speedMps * safeDt;
-        if (!collisionWorld.resolveCircle(nx, nz, 0.45).hit) {
+        const stepX = Math.sin(ag.yaw) * speedMps * safeDt;
+        const stepZ = Math.cos(ag.yaw) * speedMps * safeDt;
+        const nx = ag.x + stepX;
+        const nz = ag.z + stepZ;
+        const res = collisionWorld.resolveCircle(nx, nz, 0.45);
+        if (!res.hit) {
           ag.x = nx;
           ag.z = nz;
-          ag.y = sampleGroundY(nx, nz);
+          ag.y = getFloorY(nx, nz);
+        } else if (skipWorldSpawns) {
+          // Smooth wall/cover tangent slide in the enclosed room so chasing zombies
+          // wrap around interior cover blocks instead of halting flush against them.
+          const dotN = stepX * res.nx + stepZ * res.nz;
+          let slideX = stepX - res.nx * dotN;
+          let slideZ = stepZ - res.nz * dotN;
+          if (slideX * slideX + slideZ * slideZ < 1e-6) {
+            const sign = (ag.id & 1) === 0 ? 1 : -1;
+            slideX = -res.nz * speedMps * safeDt * 0.85 * sign;
+            slideZ = res.nx * speedMps * safeDt * 0.85 * sign;
+          }
+          const sx = res.x + slideX;
+          const sz = res.z + slideZ;
+          const res2 = collisionWorld.resolveCircle(sx, sz, 0.45);
+          ag.x = res2.x;
+          ag.z = res2.z;
+          ag.y = getFloorY(ag.x, ag.z);
         } else {
           ag.wanderAngle += Math.PI * 0.65;
         }
@@ -1181,8 +1338,20 @@ export function buildZombieSystem(
             ag.z += pzStep;
             other.x -= pxStep;
             other.z -= pzStep;
+            if (roomBounds) {
+              ag.x = THREE.MathUtils.clamp(ag.x, roomBounds.minX, roomBounds.maxX);
+              ag.z = THREE.MathUtils.clamp(ag.z, roomBounds.minZ, roomBounds.maxZ);
+              other.x = THREE.MathUtils.clamp(other.x, roomBounds.minX, roomBounds.maxX);
+              other.z = THREE.MathUtils.clamp(other.z, roomBounds.minZ, roomBounds.maxZ);
+            }
           }
         }
+      }
+
+      if (roomBounds) {
+        ag.x = THREE.MathUtils.clamp(ag.x, roomBounds.minX, roomBounds.maxX);
+        ag.z = THREE.MathUtils.clamp(ag.z, roomBounds.minZ, roomBounds.maxZ);
+        ag.y = getFloorY(ag.x, ag.z);
       }
 
       ag.root.position.set(ag.x, ag.y, ag.z);

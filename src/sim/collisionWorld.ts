@@ -1,0 +1,369 @@
+// Standalone 2D XZ spatial collision world (OBBs, circles, and LOS checks)
+// decoupled from the city mapData module so the room demo never imports or
+// initializes island roads, buildings, districts, or terrain.
+
+export interface ColliderBox {
+  cx: number;
+  cz: number;
+  hx: number;
+  hz: number;
+  cos: number;
+  sin: number;
+  radius: number;
+}
+
+export interface LowCircleLedge {
+  cx: number;
+  cz: number;
+  r: number;
+  height: number;
+}
+
+export interface LowBoxLedge {
+  cx: number;
+  cz: number;
+  hx: number;
+  hz: number;
+  cos: number;
+  sin: number;
+  radius: number;
+  height: number;
+}
+
+export interface WallFaceCandidate {
+  boxId: string;
+  faceId: string;
+  normalX: number;
+  normalZ: number;
+  distance: number;
+  faceLength: number;
+  boxTop: number;
+  boxBot: number;
+  contactX: number;
+  contactZ: number;
+  climbable: boolean;
+}
+
+export class CollisionWorld {
+  public readonly boxes: ColliderBox[] = [];
+  public readonly circles: { cx: number; cz: number; r: number }[] = [];
+  public readonly lowCircleLedges: LowCircleLedge[] = [];
+  public readonly lowBoxLedges: LowBoxLedge[] = [];
+
+  addBox(cx: number, cz: number, w: number, d: number, rotY = 0) {
+    const hx = w * 0.5;
+    const hz = d * 0.5;
+    this.boxes.push({
+      cx,
+      cz,
+      hx,
+      hz,
+      cos: Math.cos(rotY),
+      sin: Math.sin(rotY),
+      radius: Math.hypot(hx, hz),
+    });
+  }
+
+  addCircle(cx: number, cz: number, r: number) {
+    this.circles.push({ cx, cz, r });
+  }
+
+  addLowCircleLedge(cx: number, cz: number, r: number, height: number) {
+    this.lowCircleLedges.push({ cx, cz, r, height });
+  }
+
+  addLowBoxLedge(cx: number, cz: number, w: number, d: number, rotY = 0, height = 0.42) {
+    const hx = w * 0.5;
+    const hz = d * 0.5;
+    this.lowBoxLedges.push({
+      cx,
+      cz,
+      hx,
+      hz,
+      cos: Math.cos(rotY),
+      sin: Math.sin(rotY),
+      radius: Math.hypot(hx, hz),
+      height,
+    });
+  }
+
+  sampleLedgeHeight(x: number, z: number): { height: number; nx: number; nz: number } {
+    let maxH = 0;
+    let outNx = 0;
+    let outNz = 0;
+
+    for (let i = 0; i < this.lowCircleLedges.length; i++) {
+      const lc = this.lowCircleLedges[i];
+      const dx = x - lc.cx;
+      const dz = z - lc.cz;
+      const d2 = dx * dx + dz * dz;
+      const rampOuter = lc.r + 0.65;
+      if (d2 < rampOuter * rampOuter) {
+        const d = Math.sqrt(d2);
+        const t = d <= lc.r ? 1.0 : Math.max(0, 1.0 - (d - lc.r) / 0.65);
+        const h = lc.height * t;
+        if (h > maxH) {
+          maxH = h;
+          if (d > 1e-4) {
+            outNx = dx / d;
+            outNz = dz / d;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < this.lowBoxLedges.length; i++) {
+      const lb = this.lowBoxLedges[i];
+      const dx = x - lb.cx;
+      const dz = z - lb.cz;
+      const maxR = lb.radius + 0.75;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const lx = dx * lb.cos - dz * lb.sin;
+      const lz = dx * lb.sin + dz * lb.cos;
+      const ox = Math.abs(lx) - lb.hx;
+      const oz = Math.abs(lz) - lb.hz;
+      const outsideDist = Math.max(ox, oz);
+      if (outsideDist < 0.65) {
+        const t = outsideDist <= 0 ? 1.0 : Math.max(0, 1.0 - outsideDist / 0.65);
+        const h = lb.height * t;
+        if (h > maxH) {
+          maxH = h;
+          let lnx = 0;
+          let lnz = 0;
+          if (ox > oz) lnx = lx >= 0 ? 1 : -1;
+          else lnz = lz >= 0 ? 1 : -1;
+          outNx = lnx * lb.cos + lnz * lb.sin;
+          outNz = -lnx * lb.sin + lnz * lb.cos;
+        }
+      }
+    }
+
+    return { height: maxH, nx: outNx, nz: outNz };
+  }
+
+  resolveCircle(
+    x: number,
+    z: number,
+    radius: number,
+  ): { x: number; z: number; hit: boolean; nx: number; nz: number } {
+    let px = x;
+    let pz = z;
+    let hit = false;
+    let outNx = 0;
+    let outNz = 0;
+
+    for (let i = 0; i < this.circles.length; i++) {
+      const c = this.circles[i];
+      const dx = px - c.cx;
+      const dz = pz - c.cz;
+      const minD = c.r + radius;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD * minD) {
+        const d = Math.sqrt(d2);
+        const nx = d > 1e-5 ? dx / d : 1;
+        const nz = d > 1e-5 ? dz / d : 0;
+        const pen = minD - d;
+        px += nx * pen;
+        pz += nz * pen;
+        outNx = nx;
+        outNz = nz;
+        hit = true;
+      }
+    }
+
+    for (let i = 0; i < this.boxes.length; i++) {
+      const b = this.boxes[i];
+      const dx = px - b.cx;
+      const dz = pz - b.cz;
+      const maxR = b.radius + radius;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+
+      const clampedX = Math.max(-b.hx, Math.min(b.hx, lx));
+      const clampedZ = Math.max(-b.hz, Math.min(b.hz, lz));
+
+      const diffX = lx - clampedX;
+      const diffZ = lz - clampedZ;
+      const dist2 = diffX * diffX + diffZ * diffZ;
+
+      if (dist2 < radius * radius) {
+        let localNx = 0;
+        let localNz = 0;
+        let pen = 0;
+
+        if (dist2 > 1e-6) {
+          const dist = Math.sqrt(dist2);
+          localNx = diffX / dist;
+          localNz = diffZ / dist;
+          pen = radius - dist;
+        } else {
+          const penX = b.hx - Math.abs(lx);
+          const penZ = b.hz - Math.abs(lz);
+          if (penX < penZ) {
+            localNx = lx >= 0 ? 1 : -1;
+            pen = penX + radius;
+          } else {
+            localNz = lz >= 0 ? 1 : -1;
+            pen = penZ + radius;
+          }
+        }
+
+        const wNx = localNx * b.cos + localNz * b.sin;
+        const wNz = -localNx * b.sin + localNz * b.cos;
+
+        px += wNx * pen;
+        pz += wNz * pen;
+        outNx = wNx;
+        outNz = wNz;
+        hit = true;
+      }
+    }
+
+    return { x: px, z: pz, hit, nx: outNx, nz: outNz };
+  }
+
+  queryWallCandidate(
+    x: number,
+    z: number,
+    radius: number,
+    maxReach: number,
+  ): WallFaceCandidate | null {
+    const maxDetect = radius + maxReach;
+    let best: WallFaceCandidate | null = null;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < this.boxes.length; i++) {
+      const b = this.boxes[i];
+      const dx = x - b.cx;
+      const dz = z - b.cz;
+      const maxR = b.radius + maxDetect;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+
+      const clampedX = Math.max(-b.hx, Math.min(b.hx, lx));
+      const clampedZ = Math.max(-b.hz, Math.min(b.hz, lz));
+      const diffX = lx - clampedX;
+      const diffZ = lz - clampedZ;
+      const dist = Math.hypot(diffX, diffZ);
+      if (dist > maxDetect || dist >= bestDist) continue;
+
+      let lnx = 0;
+      let lnz = 0;
+      if (dist > 1e-5) {
+        lnx = diffX / dist;
+        lnz = diffZ / dist;
+      } else {
+        const penX = b.hx - Math.abs(lx);
+        const penZ = b.hz - Math.abs(lz);
+        if (penX < penZ) lnx = lx >= 0 ? 1 : -1;
+        else lnz = lz >= 0 ? 1 : -1;
+      }
+
+      const isXFace = Math.abs(lnx) >= Math.abs(lnz);
+      const snapLnx = isXFace ? (lnx >= 0 ? 1 : -1) : 0;
+      const snapLnz = isXFace ? 0 : lnz >= 0 ? 1 : -1;
+      const faceLength = isXFace ? b.hz * 2 : b.hx * 2;
+      const faceDepth = isXFace ? b.hx * 2 : b.hz * 2;
+      if (faceLength < 3.0 || faceDepth < 2.2) continue;
+
+      const fnx = snapLnx * b.cos + snapLnz * b.sin;
+      const fnz = -snapLnx * b.sin + snapLnz * b.cos;
+      const localContactX = isXFace ? snapLnx * b.hx : clampedX;
+      const localContactZ = isXFace ? clampedZ : snapLnz * b.hz;
+      const boxId = `box#${i}`;
+      best = {
+        boxId,
+        faceId: `${boxId}:${isXFace ? (snapLnx > 0 ? 'px' : 'nx') : snapLnz > 0 ? 'pz' : 'nz'}`,
+        normalX: fnx,
+        normalZ: fnz,
+        distance: dist,
+        faceLength,
+        boxTop: Number.POSITIVE_INFINITY,
+        boxBot: Number.NEGATIVE_INFINITY,
+        contactX: b.cx + localContactX * b.cos + localContactZ * b.sin,
+        contactZ: b.cz - localContactX * b.sin + localContactZ * b.cos,
+        climbable: false,
+      };
+      bestDist = dist;
+    }
+
+    return best;
+  }
+
+  hasLineOfSight(x0: number, z0: number, x1: number, z1: number): boolean {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len2 = dx * dx + dz * dz;
+    if (len2 < 1e-4) return true;
+
+    for (let i = 0; i < this.circles.length; i++) {
+      const c = this.circles[i];
+      const fx = x0 - c.cx;
+      const fz = z0 - c.cz;
+      const t = Math.max(0, Math.min(1, -(fx * dx + fz * dz) / len2));
+      const px = fx + dx * t;
+      const pz = fz + dz * t;
+      if (px * px + pz * pz < c.r * c.r * 0.92) return false;
+    }
+
+    for (let i = 0; i < this.boxes.length; i++) {
+      const b = this.boxes[i];
+      const midX = (x0 + x1) * 0.5 - b.cx;
+      const midZ = (z0 + z1) * 0.5 - b.cz;
+      const halfSeg = Math.sqrt(len2) * 0.5 + b.radius;
+      if (midX * midX + midZ * midZ > halfSeg * halfSeg) continue;
+
+      const lx0 = (x0 - b.cx) * b.cos - (z0 - b.cz) * b.sin;
+      const lz0 = (x0 - b.cx) * b.sin + (z0 - b.cz) * b.cos;
+      const lx1 = (x1 - b.cx) * b.cos - (z1 - b.cz) * b.sin;
+      const lz1 = (x1 - b.cx) * b.sin + (z1 - b.cz) * b.cos;
+      const ldx = lx1 - lx0;
+      const ldz = lz1 - lz0;
+
+      let tMin = 0;
+      let tMax = 1;
+      const hx = b.hx * 0.96;
+      const hz = b.hz * 0.96;
+
+      if (Math.abs(ldx) < 1e-6) {
+        if (lx0 < -hx || lx0 > hx) continue;
+      } else {
+        const inv = 1 / ldx;
+        let t1 = (-hx - lx0) * inv;
+        let t2 = (hx - lx0) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(ldz) < 1e-6) {
+        if (lz0 < -hz || lz0 > hz) continue;
+      } else {
+        const inv = 1 / ldz;
+        let t1 = (-hz - lz0) * inv;
+        let t2 = (hz - lz0) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (tMax > 0.02 && tMin < 0.98) return false;
+    }
+
+    return true;
+  }
+}
