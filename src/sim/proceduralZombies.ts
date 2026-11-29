@@ -689,6 +689,13 @@ export function buildProceduralZombieSystem(
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
 
+      // Floor-streaming sleep gate: distant floors sleep (zero AI cost, hidden mesh)
+      if (playerCtx?.isAgentAwake && !playerCtx.isAgentAwake(ag)) {
+        ag.root.visible = false;
+        continue;
+      }
+      ag.root.visible = true;
+
       if (!ag.alive || ag.dying) {
         ag.y = sampleFloorY(ag.x, ag.y, ag.z);
         animateDyingZombie(ag, dt);
@@ -725,9 +732,9 @@ export function buildProceduralZombieSystem(
       const playerFeetY = py;
       const vertDistP = Math.abs(playerFeetY - ag.y);
 
-      // --- ATTRACTION TO PLAYER LOCATION + LAST-KNOWN SEARCH ---
+      // --- HONEST SIGHTLINE LAW: solid walls/floors ALWAYS block zombie sight ---
       const hasDirectLOS =
-        (distP < 5.5 && vertDistP < 2.2) ||
+        vertDistP < 2.8 &&
         collisionWorld.hasLineOfSight3D(ag.x, ag.y + 1.45, ag.z, px, py + 1.45, pz);
 
       let goalX: number;
@@ -1035,6 +1042,7 @@ export function buildProceduralZombieSystem(
       if (shooterPos) {
         ag.fallDir = hitFromFront ? -1 : 1;
       }
+      pruneExcessCorpses();
       return true;
     }
 
@@ -1153,8 +1161,19 @@ export function buildProceduralZombieSystem(
       ag.state = ZOMBIE_STATES.DEATH;
       ag.attackState = 'none';
       ag.fallDir = kind === 'chest_stab' || kind === 'overhead' ? 1 : -1;
+      pruneExcessCorpses();
       return true;
     }
+    return true;
+  };
+
+  const removeCorpse = (agentKey: string): boolean => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || ag.alive) return false;
+    const idx = agents.indexOf(ag);
+    if (idx >= 0) agents.splice(idx, 1);
+    agentsByKey.delete(agentKey);
+    root.remove(ag.root);
     return true;
   };
 
@@ -1196,6 +1215,7 @@ export function buildProceduralZombieSystem(
     getRayTargets,
     applyDamage,
     applyMeleeHit,
+    removeCorpse,
     getSummary,
     dispose,
   };

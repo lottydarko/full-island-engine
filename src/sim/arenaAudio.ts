@@ -426,6 +426,13 @@ class ArenaAudioEngine {
     src.onended = () => {
       if (toGun) this.activeGunVoices = Math.max(0, this.activeGunVoices - 1);
       else this.activeFoleyVoices = Math.max(0, this.activeFoleyVoices - 1);
+      try {
+        src.disconnect();
+        tail.disconnect();
+        g.disconnect();
+      } catch {
+        // Already disconnected
+      }
     };
 
     const offset = opts.offsetSec ? Math.min(Math.max(0, opts.offsetSec), Math.max(0, buf.duration - 0.05)) : 0;
@@ -467,6 +474,9 @@ class ArenaAudioEngine {
       if (this.activeGunVoices >= this.maxGunVoices) return false;
     } else if (this.activeFoleyVoices >= this.maxFoleyVoices) {
       return false;
+    }
+    if (this.lastPlayedByKey.size > 128) {
+      this.lastPlayedByKey.clear();
     }
     this.lastPlayedByKey.set(key, now);
     return true;

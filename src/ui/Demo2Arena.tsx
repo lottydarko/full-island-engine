@@ -6,7 +6,7 @@ import { DemoOverlay } from './DemoOverlay';
 
 const INITIAL_HUD: DemoHudState = {
   phase: 'idle',
-  mapId: 'archive_hall',
+  mapId: 'hotel',
   wave: 1,
   waveTotal: 10,
   alive: 0,
@@ -40,7 +40,7 @@ const INITIAL_HUD: DemoHudState = {
   snatchStruggleProgress01: 0,
   snatchStruggleTimeLeftSec: 0,
   stance: 'stand',
-  acousticSpace: 'street',
+  acousticSpace: 'interior',
   weaponLabel: 'АК-74М «Вектор»',
   ammoLabel: '30 / ∞',
   banner: null,
@@ -51,12 +51,51 @@ const INITIAL_HUD: DemoHudState = {
   radioFreq: null,
   radioTrack: null,
   radioHudAlpha: 0,
+  hotel: null,
 };
 
 function getInitialMapId(): DemoMapId {
-  if (typeof window === 'undefined') return 'archive_hall';
+  if (typeof window === 'undefined') return 'hotel';
   const m = new URLSearchParams(window.location.search).get('map');
-  return m === 'cityscape' ? 'cityscape' : 'archive_hall';
+  if (m === 'cityscape') return 'cityscape';
+  if (m === 'archive_hall' || m === 'archive') return 'archive_hall';
+  return 'hotel';
+}
+
+function sameHotelHud(
+  a: DemoHudState['hotel'],
+  b: DemoHudState['hotel'],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.level === b.level &&
+    a.currentFloor === b.currentFloor &&
+    a.totalFloors === b.totalFloors &&
+    a.inHomeRoom === b.inHomeRoom &&
+    a.cash === b.cash &&
+    a.supplierDebt === b.supplierDebt &&
+    a.rawGrams === b.rawGrams &&
+    a.separatedGrams === b.separatedGrams &&
+    a.baggies === b.baggies &&
+    a.dealsCompleted === b.dealsCompleted &&
+    a.dealsTarget === b.dealsTarget &&
+    a.phoneRinging === b.phoneRinging &&
+    a.activeContractLabel === b.activeContractLabel &&
+    a.carryingBody === b.carryingBody &&
+    a.bodiesHidden === b.bodiesHidden &&
+    a.witnessAlert === b.witnessAlert &&
+    a.conciergeAlert === b.conciergeAlert &&
+    a.roofReady === b.roofReady &&
+    a.workActive === b.workActive &&
+    a.workStage === b.workStage &&
+    a.workStageLabel === b.workStageLabel &&
+    Math.abs(a.workProgress01 - b.workProgress01) < 0.015 &&
+    Math.abs(a.workScaleBalance01 - b.workScaleBalance01) < 0.02 &&
+    a.workPrompt === b.workPrompt &&
+    a.promptLabel === b.promptLabel &&
+    a.statusBanner === b.statusBanner
+  );
 }
 
 export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => void }) {
@@ -76,7 +115,12 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     const el = mountRef.current;
     if (!el) return;
 
-    demoAlbum.start();
+    if (selectedMap !== 'hotel') {
+      demoAlbum.setMusicYielded(false);
+      demoAlbum.start();
+    } else {
+      demoAlbum.setMusicYielded(true);
+    }
 
     const engine = new WallRunEngine(
       el,
@@ -129,7 +173,8 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
             prev.radioStation === nextHud.radioStation &&
             prev.radioFreq === nextHud.radioFreq &&
             prev.radioTrack === nextHud.radioTrack &&
-            Math.abs(prev.radioHudAlpha - nextHud.radioHudAlpha) < 0.02
+            Math.abs(prev.radioHudAlpha - nextHud.radioHudAlpha) < 0.02 &&
+            sameHotelHud(prev.hotel, nextHud.hotel)
               ? prev
               : nextHud,
           ),
@@ -160,36 +205,53 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
 
   const handleSelectMap = (mapId: DemoMapId) => {
     setSelectedMap(mapId);
+    if (mapId === 'hotel') {
+      demoAlbum.setMusicYielded(true);
+    } else {
+      demoAlbum.setMusicYielded(false);
+      demoAlbum.start();
+    }
     engineRef.current?.setMap(mapId, false);
   };
 
   const handleStartFight = () => {
-    demoAlbum.start();
+    if (selectedMap !== 'hotel') {
+      demoAlbum.setMusicYielded(false);
+      demoAlbum.start();
+    } else {
+      demoAlbum.setMusicYielded(true);
+    }
     engineRef.current?.startFight();
     engineRef.current?.requestPointerLock();
   };
 
   const handleRelock = () => {
-    demoAlbum.start();
+    if (selectedMap !== 'hotel') {
+      demoAlbum.setMusicYielded(false);
+      demoAlbum.start();
+    }
     engineRef.current?.requestPointerLock();
   };
 
   const isIdle = hud.phase === 'idle';
+  const hotelHandsBusy = Boolean(hud.hotel?.workActive || hud.hotel?.carryingBody);
   const showCrosshair =
     !isIdle &&
     hud.phase !== 'gameover' &&
     !hud.inVehicle &&
     !hud.hijacking &&
+    !hotelHandsBusy &&
     hud.adsBlend < 0.55 &&
     !hud.isSmoking &&
     (pointerLocked || gamepadConnected);
   const showRelockHint =
     !isIdle && hud.phase !== 'gameover' && !pointerLocked && !gamepadConnected;
-  const sniperGlow = hud.mapId === 'cityscape' ? hud.sniperTension01 : 0;
+  const sniperGlow =
+    hud.mapId === 'cityscape' || hud.mapId === 'hotel' ? hud.sniperTension01 : 0;
 
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden bg-[#070b11] select-none"
+      className="relative w-screen h-screen overflow-hidden bg-[#090b0f] select-none"
       onContextMenu={(e) => e.preventDefault()}
     >
       <div ref={mountRef} className="w-full h-full" />
@@ -217,31 +279,63 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
       {showCrosshair && (
         <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
           <div className="relative w-4 h-4">
-            <div className="absolute left-1/2 top-0 -translate-x-1/2 w-[1.5px] h-1 bg-slate-100/75" />
-            <div className="absolute left-1/2 bottom-0 -translate-x-1/2 w-[1.5px] h-1 bg-slate-100/75" />
-            <div className="absolute top-1/2 left-0 -translate-y-1/2 h-[1.5px] w-1 bg-slate-100/75" />
-            <div className="absolute top-1/2 right-0 -translate-y-1/2 h-[1.5px] w-1 bg-slate-100/75" />
+            <div className="absolute left-1/2 top-0 -translate-x-1/2 w-[1.5px] h-1 bg-[#f4efe6]/80" />
+            <div className="absolute left-1/2 bottom-0 -translate-x-1/2 w-[1.5px] h-1 bg-[#f4efe6]/80" />
+            <div className="absolute top-1/2 left-0 -translate-y-1/2 h-[1.5px] w-1 bg-[#f4efe6]/80" />
+            <div className="absolute top-1/2 right-0 -translate-y-1/2 h-[1.5px] w-1 bg-[#f4efe6]/80" />
           </div>
         </div>
       )}
 
-      {/* Entry overlay: choose map (Archive Hall or The Cityscape) + start */}
+      {/* Entry overlay: RED & WHITE 1970s Soviet constructivist title for THE HOTEL + map selector */}
       {isIdle && (
-        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-5 bg-black/55">
-          <div className="text-4xl font-bold tracking-[0.35em] text-slate-100 drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
-            {selectedMap === 'cityscape' ? 'THE CITYSCAPE' : 'АРХИВ · ЗАЛ'}
-          </div>
+        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-6 bg-black/62">
+          {selectedMap === 'hotel' ? (
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex items-stretch border-2 border-[#f4efe6] bg-[#121418]/92 shadow-2xl">
+                <div className="w-3 bg-[#b91c1c]" />
+                <div className="px-7 py-4 flex flex-col items-center">
+                  <div className="text-[11px] font-mono-hud tracking-[0.36em] text-[#b91c1c] font-bold uppercase mb-1">
+                    ★ 1974 · КОРПУС А + ПРИСТРОЙКА ★
+                  </div>
+                  <div className="text-5xl font-black tracking-[0.28em] text-[#f4efe6]">
+                    ГОСТИНИЦА
+                  </div>
+                  <div className="mt-1.5 w-full h-[2px] bg-[#b91c1c]" />
+                  <div className="mt-1.5 text-[11px] font-mono-hud tracking-[0.34em] text-[#d6d0c4]">
+                    THE HOTEL · НОМЕР 101 → ВОДОНАПОРНАЯ БАШНЯ
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-4xl font-bold tracking-[0.35em] text-[#f4efe6] drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
+              {selectedMap === 'cityscape' ? 'THE CITYSCAPE' : 'АРХИВ · ЗАЛ'}
+            </div>
+          )}
 
           {/* Map selector */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              data-testid="map-hotel"
+              onClick={() => handleSelectMap('hotel')}
+              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
+                selectedMap === 'hotel'
+                  ? 'bg-[#b91c1c] border-[#f4efe6] text-[#f4efe6] font-bold'
+                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
+              }`}
+            >
+              ГОСТИНИЦА · THE HOTEL
+            </button>
             <button
               type="button"
               data-testid="map-archive"
               onClick={() => handleSelectMap('archive_hall')}
               className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
                 selectedMap === 'archive_hall'
-                  ? 'bg-slate-900/95 border-red-500/80 text-slate-100'
-                  : 'bg-slate-950/80 border-white/15 text-slate-400 hover:text-slate-200'
+                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
+                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
               }`}
             >
               АРХИВ · ЗАЛ
@@ -252,8 +346,8 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
               onClick={() => handleSelectMap('cityscape')}
               className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
                 selectedMap === 'cityscape'
-                  ? 'bg-slate-900/95 border-red-500/80 text-slate-100'
-                  : 'bg-slate-950/80 border-white/15 text-slate-400 hover:text-slate-200'
+                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
+                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
               }`}
             >
               CITYSCAPE · РАЙОН
@@ -263,7 +357,7 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
                 type="button"
                 data-testid="open-behavior-lab"
                 onClick={onOpenBehaviorLab}
-                className="px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border bg-slate-950/80 border-amber-400/50 text-amber-300 hover:bg-amber-950/40 transition-colors"
+                className="px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border bg-[#121418]/85 border-amber-400/50 text-amber-300 hover:bg-amber-950/40 transition-colors"
               >
                 BEHAVIOR LAB
               </button>
@@ -274,15 +368,19 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
             type="button"
             data-testid="start-fight"
             onClick={handleStartFight}
-            className="px-8 py-3 bg-slate-950/90 hover:bg-red-950/70 border border-red-500/60 text-slate-100 text-xs font-mono-hud tracking-[0.26em] uppercase shadow-xl cursor-crosshair transition-colors"
+            className="px-9 py-3 bg-[#f4efe6] hover:bg-[#b91c1c] text-[#111317] hover:text-[#f4efe6] border-2 border-[#b91c1c] text-xs font-mono-hud font-bold tracking-[0.28em] uppercase shadow-xl cursor-crosshair transition-colors"
           >
-            НАЧАТЬ · КНОПКА A ИЛИ КЛИК
+            {selectedMap === 'hotel'
+              ? 'ВОЙТИ В НОМЕР 101 · A / КЛИК'
+              : 'НАЧАТЬ · КНОПКА A ИЛИ КЛИК'}
           </button>
 
-          <div className="text-[11px] font-mono-hud tracking-[0.18em] text-slate-400 text-center max-w-xl px-4">
-            {selectedMap === 'cityscape'
-              ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · Y АВТО · X/E ДЕЙСТВИЕ · T СИГАРЕТА · F/G ЗАНАЧКА'
-              : 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · T / УДЕРЖ. RB СИГАРЕТА · 1–8 ОРУЖИЕ'}
+          <div className="text-[11px] font-mono-hud tracking-[0.16em] text-[#d6d0c4]/85 text-center max-w-2xl px-4">
+            {selectedMap === 'hotel'
+              ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · RT/ЛКМ ОГОНЬ · E/X ТЕЛЕФОН / СТОЛ / МЕШОК / ШКАФ · T СИГАРЕТА'
+              : selectedMap === 'cityscape'
+                ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · Y АВТО · X/E ДЕЙСТВИЕ · T СИГАРЕТА · F/G ЗАНАЧКА'
+                : 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · T / УДЕРЖ. RB СИГАРЕТА · 1–8 ОРУЖИЕ'}
           </div>
         </div>
       )}
@@ -294,8 +392,10 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
           onClick={handleRelock}
           className="fixed inset-0 z-25 flex items-center justify-center bg-black/25 cursor-crosshair"
         >
-          <div className="px-5 py-2.5 bg-slate-950/90 border border-white/15 text-slate-100 text-xs font-mono-hud tracking-[0.22em] uppercase shadow-xl">
-            НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · WASD / ПРОБЕЛ / Y АВТО / E ДЕЙСТВИЕ
+          <div className="px-5 py-2.5 bg-[#121418]/92 border-2 border-[#f4efe6]/70 text-[#f4efe6] text-xs font-mono-hud tracking-[0.22em] uppercase shadow-xl">
+            {hud.mapId === 'hotel'
+              ? 'НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · E/X ТЕЛЕФОН / СТОЛ / ШКАФ'
+              : 'НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · WASD / ПРОБЕЛ / Y АВТО / E ДЕЙСТВИЕ'}
           </div>
         </button>
       )}

@@ -35,6 +35,10 @@ export interface EnemyShooterUpdateCtx {
   getFloorY?: (x: number, curY: number, z: number) => number;
   isFactionHostile?: (faction: ShooterFaction) => boolean;
   sniperPerches?: ReadonlyArray<{ x: number; y: number; z: number; yaw?: number }>;
+  /** Disable teleport relocation so enterable sniper nests can be cleared on foot. */
+  disableSniperRelocate?: boolean;
+  /** Optional floor-streaming gate: agents returning false sleep (paused AI, hidden). */
+  isAgentAwake?: (ag: EnemyShooterAgent) => boolean;
   onPlayerHit?: (damage: number, sourceFaction: ShooterFaction, role: ShooterRole) => void;
   onVehicleHit?: (carKey: string, damage: number, hitPoint?: THREE.Vector3) => void;
 }
@@ -143,6 +147,7 @@ export interface EnemyShooterSystemHandles {
     count: number,
     playerPos?: THREE.Vector3,
   ) => number;
+  removeCorpse: (agentKey: string) => boolean;
   clearAll: () => void;
   dispose: () => void;
 }
@@ -198,18 +203,76 @@ export function buildEnemyShooterSystem(
   const lightPool = new MuzzleFlashLightPool(4);
   root.add(lightPool.root);
 
+  const makeAnatLathe = (pts: Array<[number, number]>, segs: number, sx = 1, sz = 1) => {
+    const g = new THREE.LatheGeometry(
+      pts.map(([r, y]) => new THREE.Vector2(Math.max(0.001, r), y)),
+      segs,
+    );
+    if (sx !== 1 || sz !== 1) g.scale(sx, 1, sz);
+    g.computeVertexNormals();
+    return g;
+  };
+
+  const bootGeo = new THREE.CapsuleGeometry(0.052, 0.125, 4, 8);
+  bootGeo.rotateX(Math.PI * 0.5);
+  bootGeo.scale(1.0, 0.72, 1.0);
+
+  const gogglesGeo = new THREE.CapsuleGeometry(0.026, 0.105, 4, 8);
+  gogglesGeo.rotateZ(Math.PI * 0.5);
+
   const geos = {
-    pelvis: new THREE.BoxGeometry(0.30, 0.16, 0.21),
-    torso: new THREE.BoxGeometry(0.36, 0.44, 0.23),
-    rigVest: new THREE.BoxGeometry(0.39, 0.30, 0.26),
-    thigh: new THREE.CylinderGeometry(0.082, 0.068, THIGH_L, 7),
-    shin: new THREE.CylinderGeometry(0.066, 0.054, SHIN_L, 7),
-    boot: new THREE.BoxGeometry(0.11, BOOT_H, 0.22),
-    upperArm: new THREE.CylinderGeometry(0.055, 0.048, 0.28, 7),
-    forearm: new THREE.CylinderGeometry(0.046, 0.038, 0.25, 7),
-    head: new THREE.BoxGeometry(0.19, 0.22, 0.20),
-    helmet: new THREE.SphereGeometry(0.132, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
-    goggles: new THREE.BoxGeometry(0.16, 0.055, 0.06),
+    pelvis: makeAnatLathe(
+      [
+        [0.135, -0.08],
+        [0.162, 0.0],
+        [0.148, 0.08],
+      ],
+      10,
+      1.0,
+      0.68,
+    ),
+    torso: makeAnatLathe(
+      [
+        [0.145, -0.22],
+        [0.165, -0.04],
+        [0.195, 0.12],
+        [0.175, 0.21],
+        [0.082, 0.23],
+      ],
+      10,
+      1.0,
+      0.64,
+    ),
+    rigVest: makeAnatLathe(
+      [
+        [0.168, -0.15],
+        [0.192, 0.02],
+        [0.188, 0.15],
+      ],
+      10,
+      1.0,
+      0.68,
+    ),
+    thigh: new THREE.CylinderGeometry(0.082, 0.068, THIGH_L, 9),
+    shin: new THREE.CylinderGeometry(0.066, 0.054, SHIN_L, 9),
+    boot: bootGeo,
+    upperArm: new THREE.CylinderGeometry(0.055, 0.048, 0.28, 9),
+    forearm: new THREE.CylinderGeometry(0.046, 0.038, 0.25, 9),
+    head: makeAnatLathe(
+      [
+        [0.022, -0.11],
+        [0.072, -0.06],
+        [0.095, 0.0],
+        [0.092, 0.065],
+        [0.058, 0.105],
+        [0.012, 0.115],
+      ],
+      12,
+      0.95,
+      1.04,
+    ),
+    helmet: new THREE.SphereGeometry(0.128, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    goggles: gogglesGeo,
     bloodPool: new THREE.CircleGeometry(1, 14),
     bloodDrop: new THREE.SphereGeometry(0.034, 6, 5),
     sniperLaser: new THREE.CylinderGeometry(0.012, 0.012, 1, 5),
@@ -219,20 +282,30 @@ export function buildEnemyShooterSystem(
   geos.sniperLaser.rotateX(Math.PI * 0.5);
   geos.sniperLaser.translate(0, 0, 0.5);
 
-  const jacketMats: Record<ShooterFaction, THREE.MeshStandardMaterial> = {
-    rival: new THREE.MeshStandardMaterial({ color: FACTION_JACKET_HEX.rival, roughness: 0.78, metalness: 0.12 }),
-    voronov: new THREE.MeshStandardMaterial({ color: FACTION_JACKET_HEX.voronov, roughness: 0.78, metalness: 0.12 }),
-    korsakov: new THREE.MeshStandardMaterial({ color: FACTION_JACKET_HEX.korsakov, roughness: 0.78, metalness: 0.12 }),
-    sokolov: new THREE.MeshStandardMaterial({ color: FACTION_JACKET_HEX.sokolov, roughness: 0.78, metalness: 0.12 }),
-    friendly: new THREE.MeshStandardMaterial({ color: FACTION_JACKET_HEX.friendly, roughness: 0.78, metalness: 0.12 }),
+  const makeCoatMat = (hex: number) =>
+    new THREE.MeshPhysicalMaterial({
+      color: hex,
+      roughness: 0.84,
+      metalness: 0.06,
+      sheen: 0.52,
+      sheenRoughness: 0.78,
+      sheenColor: new THREE.Color(hex).lerp(new THREE.Color(0xffffff), 0.3),
+    });
+
+  const jacketMats: Record<ShooterFaction, THREE.MeshPhysicalMaterial> = {
+    rival: makeCoatMat(FACTION_JACKET_HEX.rival),
+    voronov: makeCoatMat(FACTION_JACKET_HEX.voronov),
+    korsakov: makeCoatMat(FACTION_JACKET_HEX.korsakov),
+    sokolov: makeCoatMat(FACTION_JACKET_HEX.sokolov),
+    friendly: makeCoatMat(FACTION_JACKET_HEX.friendly),
   };
 
   const mats = {
-    vest: new THREE.MeshStandardMaterial({ color: 0x161b21, roughness: 0.68, metalness: 0.24 }),
-    sniperCloak: new THREE.MeshStandardMaterial({ color: 0x14181e, roughness: 0.88, metalness: 0.08 }),
-    pants: new THREE.MeshStandardMaterial({ color: 0x1c2128, roughness: 0.82, metalness: 0.08 }),
-    boot: new THREE.MeshStandardMaterial({ color: 0x0e1013, roughness: 0.58, metalness: 0.18 }),
-    skin: new THREE.MeshStandardMaterial({ color: 0x6b5c52, roughness: 0.72, metalness: 0.04 }),
+    vest: new THREE.MeshPhysicalMaterial({ color: 0x181d23, roughness: 0.72, metalness: 0.18, sheen: 0.35 }),
+    sniperCloak: makeCoatMat(0x161b22),
+    pants: makeCoatMat(0x1e232a),
+    boot: new THREE.MeshStandardMaterial({ color: 0x0e1013, roughness: 0.52, metalness: 0.18 }),
+    skin: new THREE.MeshStandardMaterial({ color: 0xd1a78c, roughness: 0.72, metalness: 0.02 }),
     helmet: new THREE.MeshStandardMaterial({ color: 0x283038, roughness: 0.52, metalness: 0.32 }),
     goggles: new THREE.MeshStandardMaterial({
       color: 0x101318,
@@ -750,6 +823,14 @@ export function buildEnemyShooterSystem(
 
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
+      if (ctx.isAgentAwake && !ctx.isAgentAwake(ag)) {
+        ag.root.visible = false;
+        if (ag.sniperLaser) ag.sniperLaser.visible = false;
+        if (ag.sniperGlint) ag.sniperGlint.visible = false;
+        continue;
+      }
+      ag.root.visible = true;
+
       if (!ag.alive || ag.dying) {
         if (ag.sniperLaser) ag.sniperLaser.visible = false;
         if (ag.sniperGlint) ag.sniperGlint.visible = false;
@@ -828,8 +909,10 @@ export function buildEnemyShooterSystem(
         if (ag.sniperCooldown > 0) ag.sniperCooldown = Math.max(0, ag.sniperCooldown - dt);
         if (ag.relocateCooldown > 0) ag.relocateCooldown = Math.max(0, ag.relocateCooldown - dt);
 
-        // Item 17: If player closes within <18m XZ & <6m Y, sniper abandons perch and relocates!
+        // Item 17: If player closes within <18m XZ & <6m Y, sniper abandons perch and relocates
+        // (Disabled in THE HOTEL so annex window sniper nests are enterable and killable!)
         if (
+          !ctx.disableSniperRelocate &&
           ctx.sniperPerches &&
           ctx.sniperPerches.length > 1 &&
           ag.relocateCooldown <= 0 &&
@@ -870,7 +953,34 @@ export function buildEnemyShooterSystem(
         const perpZ = toPlayerX;
         const lateralSpeed = Math.abs(pvx * perpX + pvz * perpZ);
 
-        const exposedAndClear = has3DLOS && !ctx.playerInInterior && hostile;
+        ag.root.updateMatrixWorld(true);
+        ag.gunVisual.muzzleAnchor.getWorldPosition(_muzzleWorld);
+        _aimTarget.set(px, targetY, pz);
+
+        // HONEST SIGHTLINE LAW: verify BOTH eye ray AND muzzle ray against solid 3D walls/slabs
+        const muzzleHit = collisionWorld.raycast3D(
+          _muzzleWorld.x,
+          _muzzleWorld.y,
+          _muzzleWorld.z,
+          px,
+          targetY,
+          pz,
+        );
+        const muzzleDistToTarget = _muzzleWorld.distanceTo(_aimTarget);
+        const muzzleClear =
+          !muzzleHit.hit &&
+          !isSniperRayOccludedByExtraTargets(
+            _muzzleWorld.x,
+            _muzzleWorld.y,
+            _muzzleWorld.z,
+            px,
+            targetY,
+            pz,
+            muzzleDistToTarget,
+            ctx.extraRayTargets,
+          );
+
+        const exposedAndClear = has3DLOS && muzzleClear && !ctx.playerInInterior && hostile;
         if (exposedAndClear && ag.staggerTimer <= 0.04) {
           ag.aimRamp = Math.min(1, ag.aimRamp + dt * 2.5);
           // Wall-climbing/running exposed builds sniper lock faster; crouching/crawling/dodging spoils lock!
@@ -894,22 +1004,19 @@ export function buildEnemyShooterSystem(
         const lock01 = THREE.MathUtils.clamp(ag.sniperLockSec / SNIPER_LOCK_TIME_SEC, 0, 1);
         if (lock01 > maxSniperExposure01) maxSniperExposure01 = lock01;
 
-        ag.root.updateMatrixWorld(true);
-        ag.gunVisual.muzzleAnchor.getWorldPosition(_muzzleWorld);
-
         if (ag.sniperGlint) {
-          ag.sniperGlint.visible = exposedAndClear || lock01 > 0.15;
+          ag.sniperGlint.visible = exposedAndClear && lock01 > 0.08;
           const sc = 0.65 + lock01 * 1.45;
           ag.sniperGlint.scale.setScalar(sc);
         }
         if (ag.sniperLaser) {
+          // Laser beam NEVER penetrates walls: only visible when strictly unoccluded, clamped to wall hit
           if (exposedAndClear && lock01 > 0.14) {
             ag.sniperLaser.visible = true;
             ag.sniperLaser.position.copy(_muzzleWorld);
-            _aimTarget.set(px, targetY, pz);
             ag.sniperLaser.lookAt(_aimTarget);
-            const beamLen = _muzzleWorld.distanceTo(_aimTarget);
-            ag.sniperLaser.scale.set(0.7 + lock01 * 1.1, 0.7 + lock01 * 1.1, beamLen);
+            const beamLen = muzzleHit.hit ? Math.min(muzzleDistToTarget, muzzleHit.dist) : muzzleDistToTarget;
+            ag.sniperLaser.scale.set(0.7 + lock01 * 1.1, 0.7 + lock01 * 1.1, Math.max(0.05, beamLen));
           } else {
             ag.sniperLaser.visible = false;
           }
@@ -1153,6 +1260,7 @@ export function buildEnemyShooterSystem(
       ag.fallDir = hitFromFront ? -1 : 1;
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
       if (ag.sniperGlint) ag.sniperGlint.visible = false;
+      pruneCorpses();
       return true;
     }
     return true;
@@ -1245,8 +1353,21 @@ export function buildEnemyShooterSystem(
       ag.fallDir = kind === 'chest_stab' || kind === 'overhead' ? 1 : -1;
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
       if (ag.sniperGlint) ag.sniperGlint.visible = false;
+      pruneCorpses();
       return true;
     }
+    return true;
+  };
+
+  const removeCorpse = (agentKey: string): boolean => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || ag.alive) return false;
+    const idx = agents.indexOf(ag);
+    if (idx >= 0) agents.splice(idx, 1);
+    agentsByKey.delete(agentKey);
+    root.remove(ag.root);
+    if (ag.sniperLaser) root.remove(ag.sniperLaser);
+    disposeEnemyCarbineVisual(ag.gunVisual);
     return true;
   };
 
@@ -1329,6 +1450,7 @@ export function buildEnemyShooterSystem(
     getAliveCount,
     getSniperExposure01: () => maxSniperExposure01,
     spawnSniperWave,
+    removeCorpse,
     clearAll,
     dispose,
   };

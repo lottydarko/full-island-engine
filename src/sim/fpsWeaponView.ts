@@ -216,6 +216,7 @@ export interface FpsWeaponViewHandles {
   setMeleeAnimState: (state: MeleeHandsAnimState) => void;
   setDamageMultiplier: (mult: number) => void;
   setParkourState: (state: Readonly<ParkourAnimState>) => void;
+  setMutedRealism: (enabled: boolean) => void;
   consumeReloadJolt: (out: ReloadCameraJolt) => boolean;
   getReloadCameraTilt: (out: { pitch: number; roll: number }) => void;
   triggerFire: () => boolean;
@@ -1607,6 +1608,54 @@ export function createFpsWeaponView(
     },
     setParkourState: (state: Readonly<ParkourAnimState>) => {
       parkourState = state;
+    },
+    setMutedRealism: (enabled: boolean) => {
+      // Mute overly bright neon-green accents on retro kit weapons for grounded 1970s Hotel visuals
+      // without editing frozen src/fps/ sources.
+      const hsl = { h: 0, s: 0, l: 0 };
+      const applyToRoot = (rootObj: THREE.Object3D) => {
+        rootObj.traverse((node) => {
+          if (!(node instanceof THREE.Mesh)) return;
+          const mats = Array.isArray(node.material) ? node.material : [node.material];
+          for (const m of mats) {
+            if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+            const ud = m.userData as {
+              __origColor?: number;
+              __origEmissive?: number;
+              __origEmissiveInt?: number;
+            };
+            if (ud.__origColor === undefined) {
+              ud.__origColor = m.color.getHex();
+              ud.__origEmissive = m.emissive.getHex();
+              ud.__origEmissiveInt = m.emissiveIntensity;
+            }
+            const origColor = ud.__origColor;
+            const origEmissive = ud.__origEmissive ?? 0;
+            const origEmissiveInt = ud.__origEmissiveInt ?? 1;
+            if (enabled) {
+              m.color.setHex(origColor);
+              m.color.getHSL(hsl);
+              // Tone down bright green/cyan plastic or glowing accents into dark blued steel / muted olive
+              if (hsl.h > 0.22 && hsl.h < 0.48 && hsl.s > 0.35 && hsl.l > 0.26) {
+                m.color.setHSL(hsl.h, Math.min(hsl.s, 0.14), Math.min(hsl.l, 0.22));
+              }
+              m.emissive.setHex(origEmissive);
+              m.emissive.getHSL(hsl);
+              if (hsl.h > 0.20 && hsl.h < 0.50 && hsl.s > 0.30) {
+                m.emissive.setHex(0x14181c);
+                m.emissiveIntensity = Math.min(origEmissiveInt, 0.12);
+              }
+            } else {
+              m.color.setHex(origColor);
+              m.emissive.setHex(origEmissive);
+              m.emissiveIntensity = origEmissiveInt;
+            }
+          }
+        });
+      };
+      for (const id of SHARED_WEAPON_IDS) {
+        applyToRoot(slots[id].mesh);
+      }
     },
     consumeReloadJolt: (out: ReloadCameraJolt) => {
       if (!hasPendingJolt) return false;

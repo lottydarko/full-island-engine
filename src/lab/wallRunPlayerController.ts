@@ -313,6 +313,15 @@ export class WallRunPlayerController {
   private gpCrouch = false;
   private gpSprintLatched = false;
   private gpSprintWas = false;
+  // Defect #4: Single-use A-button / Space mount press token (0.22s window, consumed on first mount;
+  // holding A NEVER chains consecutive hurdles — each hurdle earns its own fresh press!).
+  private mountPressBufferTimer = 0;
+  // Defect #15: First-person stair camera step-by-step rise/settle animation state
+  private stairCamY = 0;
+  private stairCamPitch = 0;
+  private stairCamRoll = 0;
+  private stairStepSign = 1;
+  private stairCameraHoldTimer = 0;
   private mouseDeltaX = 0;
   private mouseDeltaY = 0;
   private pointerLocked = false;
@@ -527,6 +536,11 @@ export class WallRunPlayerController {
     this.jumpLoadBlend = 0;
     this.jumpLoadCamDip = 0;
     this.jumpLoadCamPitch = 0;
+    this.mountPressBufferTimer = 0;
+    this.stairCamY = 0;
+    this.stairCamPitch = 0;
+    this.stairCamRoll = 0;
+    this.stairCameraHoldTimer = 0;
     this.slideBlend = 0;
     this.crouchBlend = 0;
     this.wallRunBlend = 0;
@@ -559,6 +573,18 @@ export class WallRunPlayerController {
 
   public teleportPose(x: number, feetY: number, z: number, yawRad: number, pitchRad?: number): void {
     this.setPoseForVerification(x, feetY, z, yawRad, pitchRad ?? this.pitch);
+  }
+
+  /** Smoothly shifts the player vertically with a moving platform (e.g. Hotel elevator cab). */
+  public applyExternalVerticalShift(dy: number, clampFloorY?: number): void {
+    if (!Number.isFinite(dy)) return;
+    this.feetPos.y += dy;
+    if (clampFloorY !== undefined && Number.isFinite(clampFloorY)) {
+      this.feetPos.y = clampFloorY;
+    }
+    this.verticalVel = 0;
+    this.isGrounded = true;
+    this.airFallTimer = 0;
   }
 
   public setCourseSpec(courseSpec: WallRunCourseSpec): void {
@@ -1103,6 +1129,14 @@ export class WallRunPlayerController {
     const crouchJustReleased = !crouchHeld && this.crouchWasDown;
     this.jumpWasDown = jumpHeld;
     this.crouchWasDown = crouchHeld;
+
+    // Defect #4: Only a FRESH A-button / Space press opens the mount/vault/climb window (0.22s),
+    // and ANY mount immediately consumes it (zero auto-mount, zero auto-chaining while held!).
+    if (jumpJustPressed) {
+      this.mountPressBufferTimer = 0.22;
+    } else if (this.mountPressBufferTimer > 0) {
+      this.mountPressBufferTimer = Math.max(0, this.mountPressBufferTimer - dt);
+    }
 
     const moveSource: PlayerInputSource =
       this.gpJump || this.gpCrouch || this.gpSprintLatched ? 'gamepad' : 'kbm';
@@ -1781,8 +1815,10 @@ export class WallRunPlayerController {
       const prevFallVel = this.verticalVel;
       this.moveVel.y = this.verticalVel;
       const capsuleH = this.isCrawling ? 0.56 : this.isCrouching ? 1.15 : 1.78;
-      // Rule 4: Cap auto-traversal strictly at waistMaxM (1.10 m) so hip-level objects
-      // ALWAYS get the slide/vault (no hands up, no climb) and EVERYTHING > 1.10 m uses Window Law!
+      // Section 1 Traversal Law:
+      //  <= 0.50m knee step-up | 0.50-1.10m waist vault | 1.10-1.45m chest step-up scramble (no 2-hand pull, no contact window)
+      //  > 1.45m ONLY gets full climb / wall-contact window!
+      const allowMountNow = this.mountPressBufferTimer > 0;
       const col = integrateAndResolveCourseCollision(
         this.feetPos,
         this.moveVel,
@@ -1791,14 +1827,46 @@ export class WallRunPlayerController {
         capsuleH,
         wr.mountReachM,
         this.boxes,
-        TRAVERSAL_THRESHOLDS.waistMaxM,
+        TRAVERSAL_THRESHOLDS.chestMaxM,
+        this.isGrounded,
+        allowMountNow,
       );
+      if (col.consumedMountPress) {
+        // Consume the A-button press so consecutive hurdles require their own fresh A press!
+        this.mountPressBufferTimer = 0;
+      }
+      // Defect #15: First-person stair camera — step-by-step rise/settle pulse on every stair tread!
+      if (col.onStairs && Math.abs(col.stairStepDeltaY) > 0.04) {
+        const up = col.stairStepDeltaY > 0;
+        this.stairStepSign = -this.stairStepSign;
+        // Feel the knee lifting onto the next tread going up, and the drop-and-catch settling going down!
+        this.stairCamY = THREE.MathUtils.clamp(
+          this.stairCamY + (up ? -0.068 : 0.062),
+          -0.11,
+          0.11,
+        );
+        this.stairCamPitch = THREE.MathUtils.clamp(
+          this.stairCamPitch + (up ? 0.018 : -0.022),
+          -0.045,
+          0.045,
+        );
+        this.stairCamRoll = THREE.MathUtils.clamp(
+          this.stairCamRoll + this.stairStepSign * (up ? 0.014 : 0.017),
+          -0.032,
+          0.032,
+        );
+        this.stairCameraHoldTimer = 0.24;
+      } else if (this.stairCameraHoldTimer > 0) {
+        this.stairCameraHoldTimer = Math.max(0, this.stairCameraHoldTimer - dt);
+      }
+
       this.verticalVel = this.moveVel.y;
       this.moveVel.y = 0;
       this.activeClimbCandidate = col.climbCandidate;
       const trav = getActiveTraversalState();
       if (trav.justStarted) {
         this.climbVariant = (this.climbVariant + 1) % 3;
+        this.mountPressBufferTimer = 0;
       }
 
       if (col.grounded && !this.wallContactWindowActive) {
@@ -1831,14 +1899,16 @@ export class WallRunPlayerController {
 
       // Check Wall/Ledge Contact Entry ONLY when:
       //  - NOT already in contact window, wallMode, climb, or hip-level slide-over vault
+      //  - AND Defect #4: player explicitly pressed A/Space (`mountPressBufferTimer > 0`)!
       if (
+        this.mountPressBufferTimer > 0 &&
         !this.wallContactWindowActive &&
         this.wallMode === 'none' &&
         this.ledgeState === 'none' &&
         !this.isSliding &&
         trav.tier === 'none'
       ) {
-        // 1) Universal Hand Hoist: catch any in-reach ledge > 0.27m (including chest/shoulder & overhead)
+        // 1) Full-climb ledge grab ONLY above shoulder height (> 1.45 m) — NEVER stairs, curbs, waist, or chest!
         const ledge =
           this.ledgeCooldown <= 0
             ? detectLedgeGrabCandidate(
@@ -1849,8 +1919,8 @@ export class WallRunPlayerController {
                 1.78,
                 this.boxes,
                 {
-                  minRelLedgeHeightM: TRAVERSAL_THRESHOLDS.kneeMaxM,
-                  minEdgeDeltaY: 0.28,
+                  minRelLedgeHeightM: TRAVERSAL_THRESHOLDS.chestMaxM,
+                  minEdgeDeltaY: 0.45,
                   maxReachHoriz: wr.playerRadiusM + 0.62,
                 },
               )
@@ -1866,6 +1936,7 @@ export class WallRunPlayerController {
             (this.isGrounded && moveFwd > 0.15 && preHorizSpeed >= 0.45 && intoDot > 0.24 && facingDot > 0.26);
 
           if (!sameBlocked && wantsWallEngage) {
+            this.mountPressBufferTimer = 0;
             this.beginWallContactWindow({
               faceId,
               boxId: ledge.boxId,
@@ -1903,7 +1974,7 @@ export class WallRunPlayerController {
 
           const canEngageWall =
             !sameBlocked &&
-            relHeight > TRAVERSAL_THRESHOLDS.waistMaxM &&
+            relHeight > TRAVERSAL_THRESHOLDS.chestMaxM &&
             (
               (!this.isGrounded && (preHorizSpeed >= 2.2 || facingDot > 0.35)) ||
               (this.isGrounded && cc !== null && moveFwd > 0.35 && facingDot > 0.55 && preHorizSpeed >= 1.6) ||
@@ -1912,6 +1983,7 @@ export class WallRunPlayerController {
             (intoDot > 0.08 || !this.isGrounded);
 
           if (canEngageWall) {
+            this.mountPressBufferTimer = 0;
             this.beginWallContactWindow({
               faceId,
               boxId: cc?.boxId ?? wc!.boxId,
@@ -1944,8 +2016,8 @@ export class WallRunPlayerController {
                 1.78,
                 this.boxes,
                 {
-                  minRelLedgeHeightM: TRAVERSAL_THRESHOLDS.kneeMaxM,
-                  minEdgeDeltaY: 0.18,
+                  minRelLedgeHeightM: TRAVERSAL_THRESHOLDS.chestMaxM,
+                  minEdgeDeltaY: 0.35,
                   maxReachHoriz: wr.playerRadiusM + 0.62,
                 },
               )
@@ -2264,12 +2336,18 @@ export class WallRunPlayerController {
     const slideVibration =
       (this.slideBlend + this.wallSlideBlend * 0.8) * Math.sin(this.elapsed * 46) * 0.0032;
 
+    // Defect #15: First-person stair camera — damp step-by-step rise/settle, pitch nod, and weight-shift roll
+    this.stairCamY = THREE.MathUtils.damp(this.stairCamY, 0, 14, dt);
+    this.stairCamPitch = THREE.MathUtils.damp(this.stairCamPitch, 0, 13, dt);
+    this.stairCamRoll = THREE.MathUtils.damp(this.stairCamRoll, 0, 12, dt);
+
     this.camera.position.set(
       this.playerPos.x + _vecB.x * camRightOff,
       this.playerPos.y +
         walkBobY +
         slideVibration +
         this.landDipY +
+        this.stairCamY +
         Math.sin(this.elapsed * 1.6) * 0.0036,
       this.playerPos.z + _vecB.z * camRightOff,
     );
@@ -2303,6 +2381,7 @@ export class WallRunPlayerController {
         this.jumpLoadCamPitch +
         climbCamPitch +
         this.armClimbCamPitch +
+        this.stairCamPitch +
         this.slideBlend * sl.cameraPitch,
       this.yaw + this.cameraYawKick + traumaYaw + handheldYaw + walkBobYaw,
       this.strafeCamRoll +
@@ -2313,6 +2392,7 @@ export class WallRunPlayerController {
         traumaRoll +
         climbCamRoll +
         this.armClimbCamRoll +
+        this.stairCamRoll +
         this.slideBlend * this.slideLeanSign * sl.cameraRoll,
     );
 

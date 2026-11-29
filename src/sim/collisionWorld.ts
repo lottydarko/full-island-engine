@@ -477,6 +477,196 @@ export class CollisionWorld {
     return { x: px, z: pz, hit, nx: outNx, nz: outNz };
   }
 
+  /**
+   * Exact 3D segment raycast against all solid LOS-blocking obstacles (boxes3D, 2D boxes, circles).
+   * Zero wall shrink and physical-distance endpoint margin (0.025m) so thin interior hotel walls,
+   * floor slabs, and ceilings strictly block sightlines, gunfire, and sniper beams.
+   */
+  raycast3D(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    out?: { hit: boolean; t: number; dist: number; x: number; y: number; z: number },
+  ): { hit: boolean; t: number; dist: number; x: number; y: number; z: number } {
+    const res = out ?? { hit: false, t: 1, dist: 0, x: x1, y: y1, z: z1 };
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const segLen = Math.hypot(dx, dy, dz);
+    res.hit = false;
+    res.t = 1;
+    res.dist = segLen;
+    res.x = x1;
+    res.y = y1;
+    res.z = z1;
+    if (segLen < 1e-4) return res;
+
+    // Small physical endpoint clearance (2.5 cm) instead of percentage of segment length
+    const epsT = Math.min(0.08, 0.025 / segLen);
+    const tMinAllow = epsT;
+    const tMaxAllow = 1 - epsT;
+    let bestT = 2;
+
+    const lenXZ2 = dx * dx + dz * dz;
+    if (lenXZ2 > 1e-6) {
+      for (let i = 0; i < this.circles.length; i++) {
+        const c = this.circles[i];
+        const fx = x0 - c.cx;
+        const fz = z0 - c.cz;
+        const bCoef = 2 * (fx * dx + fz * dz);
+        const cCoef = fx * fx + fz * fz - c.r * c.r;
+        const disc = bCoef * bCoef - 4 * lenXZ2 * cCoef;
+        if (disc < 0) continue;
+        const sqrtD = Math.sqrt(disc);
+        const tEnter = (-bCoef - sqrtD) / (2 * lenXZ2);
+        const tExit = (-bCoef + sqrtD) / (2 * lenXZ2);
+        if (tExit > tMinAllow && tEnter < tMaxAllow) {
+          const hitT = Math.max(0, tEnter);
+          if (hitT < bestT) bestT = hitT;
+        }
+      }
+
+      const halfSegXZ = Math.sqrt(lenXZ2) * 0.5;
+      const midXZx = (x0 + x1) * 0.5;
+      const midXZz = (z0 + z1) * 0.5;
+      for (let i = 0; i < this.boxes.length; i++) {
+        const b = this.boxes[i];
+        const mdx = midXZx - b.cx;
+        const mdz = midXZz - b.cz;
+        const reach = halfSegXZ + b.radius;
+        if (mdx * mdx + mdz * mdz > reach * reach) continue;
+
+        const lx0 = (x0 - b.cx) * b.cos - (z0 - b.cz) * b.sin;
+        const lz0 = (x0 - b.cx) * b.sin + (z0 - b.cz) * b.cos;
+        const lx1 = (x1 - b.cx) * b.cos - (z1 - b.cz) * b.sin;
+        const lz1 = (x1 - b.cx) * b.sin + (z1 - b.cz) * b.cos;
+        const ldx = lx1 - lx0;
+        const ldz = lz1 - lz0;
+
+        let tMin = 0;
+        let tMax = 1;
+        const hx = b.hx;
+        const hz = b.hz;
+
+        if (Math.abs(ldx) < 1e-6) {
+          if (lx0 < -hx || lx0 > hx) continue;
+        } else {
+          const inv = 1 / ldx;
+          let t1 = (-hx - lx0) * inv;
+          let t2 = (hx - lx0) * inv;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (Math.abs(ldz) < 1e-6) {
+          if (lz0 < -hz || lz0 > hz) continue;
+        } else {
+          const inv = 1 / ldz;
+          let t1 = (-hz - lz0) * inv;
+          let t2 = (hz - lz0) * inv;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (tMax > tMinAllow && tMin < tMaxAllow) {
+          const hitT = Math.max(0, tMin);
+          if (hitT < bestT) bestT = hitT;
+        }
+      }
+    }
+
+    if (this.boxes3D.length > 0) {
+      const halfSeg = segLen * 0.5;
+      const midX = (x0 + x1) * 0.5;
+      const midY = (y0 + y1) * 0.5;
+      const midZ = (z0 + z1) * 0.5;
+
+      for (let i = 0; i < this.boxes3D.length; i++) {
+        const b = this.boxes3D[i];
+        if (!b.blocksLos) continue;
+        const bdx = midX - b.cx;
+        const bdy = midY - b.cy;
+        const bdz = midZ - b.cz;
+        const reach = halfSeg + Math.hypot(b.radius, b.hy);
+        if (bdx * bdx + bdy * bdy + bdz * bdz > reach * reach) continue;
+
+        const lx0 = (x0 - b.cx) * b.cos - (z0 - b.cz) * b.sin;
+        const lz0 = (x0 - b.cx) * b.sin + (z0 - b.cz) * b.cos;
+        const lx1 = (x1 - b.cx) * b.cos - (z1 - b.cz) * b.sin;
+        const lz1 = (x1 - b.cx) * b.sin + (z1 - b.cz) * b.cos;
+
+        const ldx = lx1 - lx0;
+        const ldz = lz1 - lz0;
+        const ly0 = y0 - b.cy;
+
+        let tMin = 0;
+        let tMax = 1;
+        // Exact bounds (+1mm seam seal) — never shrink walls or slabs!
+        const hx = b.hx + 0.001;
+        const hy = b.hy + 0.001;
+        const hz = b.hz + 0.001;
+
+        if (Math.abs(ldx) < 1e-6) {
+          if (lx0 < -hx || lx0 > hx) continue;
+        } else {
+          const inv = 1 / ldx;
+          let t1 = (-hx - lx0) * inv;
+          let t2 = (hx - lx0) * inv;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (Math.abs(dy) < 1e-6) {
+          if (ly0 < -hy || ly0 > hy) continue;
+        } else {
+          const inv = 1 / dy;
+          let t1 = (-hy - ly0) * inv;
+          let t2 = (hy - ly0) * inv;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (Math.abs(ldz) < 1e-6) {
+          if (lz0 < -hz || lz0 > hz) continue;
+        } else {
+          const inv = 1 / ldz;
+          let t1 = (-hz - lz0) * inv;
+          let t2 = (hz - lz0) * inv;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) continue;
+        }
+
+        if (tMax > tMinAllow && tMin < tMaxAllow) {
+          const hitT = Math.max(0, tMin);
+          if (hitT < bestT) bestT = hitT;
+        }
+      }
+    }
+
+    if (bestT <= 1) {
+      res.hit = true;
+      res.t = bestT;
+      res.dist = bestT * segLen;
+      res.x = x0 + dx * bestT;
+      res.y = y0 + dy * bestT;
+      res.z = z0 + dz * bestT;
+    }
+    return res;
+  }
+
   hasLineOfSight3D(
     x0: number,
     y0: number,
@@ -485,81 +675,8 @@ export class CollisionWorld {
     y1: number,
     z1: number,
   ): boolean {
-    if (!this.hasLineOfSight(x0, z0, x1, z1)) return false;
-    if (this.boxes3D.length === 0) return true;
-
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const dz = z1 - z0;
-    const lenXZ2 = dx * dx + dz * dz;
-    const halfSeg = Math.sqrt(lenXZ2 + dy * dy) * 0.5;
-    const midX = (x0 + x1) * 0.5;
-    const midY = (y0 + y1) * 0.5;
-    const midZ = (z0 + z1) * 0.5;
-
-    for (let i = 0; i < this.boxes3D.length; i++) {
-      const b = this.boxes3D[i];
-      if (!b.blocksLos) continue;
-      const bdx = midX - b.cx;
-      const bdy = midY - b.cy;
-      const bdz = midZ - b.cz;
-      const reach = halfSeg + Math.hypot(b.radius, b.hy);
-      if (bdx * bdx + bdy * bdy + bdz * bdz > reach * reach) continue;
-
-      const lx0 = (x0 - b.cx) * b.cos - (z0 - b.cz) * b.sin;
-      const lz0 = (x0 - b.cx) * b.sin + (z0 - b.cz) * b.cos;
-      const lx1 = (x1 - b.cx) * b.cos - (z1 - b.cz) * b.sin;
-      const lz1 = (x1 - b.cx) * b.sin + (z1 - b.cz) * b.cos;
-
-      const ldx = lx1 - lx0;
-      const ldz = lz1 - lz0;
-      const ly0 = y0 - b.cy;
-
-      let tMin = 0;
-      let tMax = 1;
-      const hx = b.hx * 0.985;
-      const hy = b.hy * 0.985;
-      const hz = b.hz * 0.985;
-
-      if (Math.abs(ldx) < 1e-6) {
-        if (lx0 < -hx || lx0 > hx) continue;
-      } else {
-        const inv = 1 / ldx;
-        let t1 = (-hx - lx0) * inv;
-        let t2 = (hx - lx0) * inv;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        tMin = Math.max(tMin, t1);
-        tMax = Math.min(tMax, t2);
-        if (tMin > tMax) continue;
-      }
-
-      if (Math.abs(dy) < 1e-6) {
-        if (ly0 < -hy || ly0 > hy) continue;
-      } else {
-        const inv = 1 / dy;
-        let t1 = (-hy - ly0) * inv;
-        let t2 = (hy - ly0) * inv;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        tMin = Math.max(tMin, t1);
-        tMax = Math.min(tMax, t2);
-        if (tMin > tMax) continue;
-      }
-
-      if (Math.abs(ldz) < 1e-6) {
-        if (lz0 < -hz || lz0 > hz) continue;
-      } else {
-        const inv = 1 / ldz;
-        let t1 = (-hz - lz0) * inv;
-        let t2 = (hz - lz0) * inv;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        tMin = Math.max(tMin, t1);
-        tMax = Math.min(tMax, t2);
-        if (tMin > tMax) continue;
-      }
-
-      if (tMax > 0.015 && tMin < 0.985) return false;
-    }
-
-    return true;
+    return !this.raycast3D(x0, y0, z0, x1, y1, z1, this._losScratch).hit;
   }
+
+  private readonly _losScratch = { hit: false, t: 1, dist: 0, x: 0, y: 0, z: 0 };
 }

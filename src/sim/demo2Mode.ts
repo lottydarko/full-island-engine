@@ -31,7 +31,46 @@ import type {
 } from './fpsWeaponView';
 
 export type DemoPhase = 'idle' | 'combat' | 'breather' | 'gameover';
-export type DemoMapId = 'archive_hall' | 'cityscape';
+export type DemoMapId = 'hotel' | 'archive_hall' | 'cityscape';
+
+export interface HotelHudSnapshot {
+  level: number;
+  totalFloors: number;
+  currentFloor: number;
+  awakeFloors: number[];
+  homeRoomLabel: string;
+  inHomeRoom: boolean;
+  cash: number;
+  supplierDebt: number;
+  rawGrams: number;
+  separatedGrams: number;
+  baggies: number;
+  dealsCompleted: number;
+  dealsTarget: number;
+  phoneRinging: boolean;
+  activeContractLabel: string | null;
+  carryingBody: boolean;
+  bodiesHidden: number;
+  witnessAlert: boolean;
+  conciergeAlert: boolean;
+  workActive: boolean;
+  workStage: 'none' | 'weigh' | 'bag' | 'count_supplier' | 'count_profit';
+  workStageLabel: string | null;
+  workProgress01: number;
+  workScaleBalance01: number;
+  workPrompt: string | null;
+  roofReady: boolean;
+  promptLabel: string | null;
+  statusBanner: string | null;
+  elevatorFloor?: number;
+  inElevator?: boolean;
+  carryKind?: 'none' | 'body_bag' | 'cocaine_bag' | 'drag_body';
+  policeActive?: boolean;
+  cityHeat?: number;
+  policeInterrogationActive?: boolean;
+  executionActive?: boolean;
+  takeoverLabel?: string | null;
+}
 
 export interface DemoHudState {
   phase: DemoPhase;
@@ -80,6 +119,7 @@ export interface DemoHudState {
   radioFreq: string | null;
   radioTrack: string | null;
   radioHudAlpha: number;
+  hotel: HotelHudSnapshot | null;
 }
 
 export interface SmokeRenderState {
@@ -488,6 +528,7 @@ export class Demo2Director {
       this.started &&
       this.phase !== 'gameover' &&
       !this.isSmoking &&
+      !this.hotelHandsBusy &&
       this.slot < SHARED_SLOTS.length
     ) {
       if (this.host.getFpsWeaponView().triggerFire()) {
@@ -507,6 +548,7 @@ export class Demo2Director {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
     if (e.code === 'KeyG' && !e.repeat) {
+      if (this.host.getMapId?.() === 'hotel') return;
       this.triggerSniff();
       return;
     }
@@ -529,6 +571,14 @@ export class Demo2Director {
       'Digit8',
     ].indexOf(e.code);
     if (n >= 0) {
+      if (this.host.getMapId?.() === 'hotel') {
+        // Section 7: 3-Slot Hotel Loadout ONLY (1 = Hands, 2 = Pistol, 3 = Flashlight)
+        const hotelSlots = [7, 4, 6];
+        if (n < hotelSlots.length) {
+          this.selectSlot(hotelSlots[n]);
+        }
+        return;
+      }
       this.selectSlot(n);
       return;
     }
@@ -666,6 +716,42 @@ export class Demo2Director {
     this.jumpCharge01 = THREE.MathUtils.clamp(charge01, 0, 1);
   }
 
+  private hotelSnap: HotelHudSnapshot | null = null;
+  private hotelHandsBusy = false;
+
+  setHotelOverlayState(opts: {
+    sniperTension01: number;
+    acousticSpace: AcousticSpace;
+    hotelSnap: HotelHudSnapshot | null;
+    handsBusy: boolean;
+  }): void {
+    this.sniperTension01 = opts.sniperTension01;
+    this.acousticSpace = opts.acousticSpace;
+    this.hotelSnap = opts.hotelSnap;
+    this.hotelHandsBusy = opts.handsBusy;
+    this.weapons.setForceHidden(opts.handsBusy);
+    if (opts.handsBusy) {
+      this.lmbHeld = false;
+      this.rmbHeld = false;
+      this.adsBlend = 0;
+      const view = this.host.getFpsWeaponView();
+      if (view.isDrawn()) view.holsterImmediate();
+    }
+  }
+
+  healPlayer(amount: number): void {
+    if (!this.started || this.phase === 'gameover' || amount <= 0) return;
+    this.health = Math.min(MAX_HEALTH, this.health + amount);
+    this.lastHealth = this.health;
+  }
+
+  getSoakCounts(): { countedDead: number; countedDeadShooters: number } {
+    return {
+      countedDead: this.countedDead.size,
+      countedDeadShooters: this.countedDeadShooters.size,
+    };
+  }
+
   setCityscapeOverlayState(opts: {
     sniperTension01: number;
     acousticSpace: AcousticSpace;
@@ -744,7 +830,16 @@ export class Demo2Director {
     this.vehicleSpeedKmh = 0;
     if (this.started) {
       this.phase = 'combat';
-      this.startWave(1);
+      if (this.host.getMapId?.() !== 'hotel') {
+        this.startWave(1);
+      } else {
+        this.wave = 1;
+        this.waveTotal = 0;
+        this.waveSpawned = 0;
+        if (this.slot !== 7 && this.slot !== 4 && this.slot !== 6) {
+          this.selectSlot(7);
+        }
+      }
     } else {
       this.phase = 'idle';
     }
@@ -764,6 +859,12 @@ export class Demo2Director {
     return EXTRA_SLOTS[this.slot - SHARED_SLOTS.length] ?? 'unarmed';
   }
 
+  /** True when player visibly holds a firearm or blade (used for honest-LOS Hotel witness & concierge alarm). */
+  isWeaponDrawn(): boolean {
+    if (this.hotelHandsBusy || this.inVehicle || this.hijacking) return false;
+    return this.slot >= 0 && this.slot <= 5;
+  }
+
   getSmokeRenderState(): SmokeRenderState {
     return this._smokeRender;
   }
@@ -776,12 +877,19 @@ export class Demo2Director {
   prepareInRoom() {
     if (this.prepared) return;
     this.prepared = true;
-    this.slot = 0;
     const view = this.host.getFpsWeaponView();
     view.hooks.onEnterOnFoot(this.host.getPlayerPosition(), 0);
-    view.selectWeapon('service_carbine');
-    if (!view.isDrawn()) view.toggleDraw();
-    this.weapons.holster();
+    if (this.host.getMapId?.() === 'hotel') {
+      // Section 7: THE HOTEL uses a 3-slot loadout (1 = Hands, 2 = Pistol, 3 = Flashlight), starting on Hands (slot 7).
+      this.slot = 7;
+      view.holsterImmediate();
+      this.weapons.equip('unarmed');
+    } else {
+      this.slot = 0;
+      view.selectWeapon('service_carbine');
+      if (!view.isDrawn()) view.toggleDraw();
+      this.weapons.holster();
+    }
   }
 
   begin() {
@@ -794,7 +902,15 @@ export class Demo2Director {
     this.dopamine = START_DOPAMINE;
     this.cigarettes = START_CIGARETTES;
     this.recomputeDopamineModifiers();
-    this.startWave(1);
+    if (this.host.getMapId?.() === 'hotel') {
+      this.phase = 'combat';
+      this.wave = 1;
+      this.waveTotal = 0;
+      this.waveSpawned = 0;
+      this.showBanner('ГОСТИНИЦА · ЭТАЖ 1');
+    } else {
+      this.startWave(1);
+    }
   }
 
   isStarted(): boolean {
@@ -803,6 +919,9 @@ export class Demo2Director {
 
   selectSlot(n: number) {
     if (this.inVehicle || this.hijacking) return;
+    if (this.host.getMapId?.() === 'hotel') {
+      if (n !== 7 && n !== 4 && n !== 6) return;
+    }
     if (n === this.slot || n < 0 || n >= SLOT_COUNT) return;
     const prevKitId = SLOT_KIT_WEAPON_IDS[this.slot] ?? 'retroSmg';
     const nextKitId = SLOT_KIT_WEAPON_IDS[n] ?? 'retroSmg';
@@ -842,6 +961,13 @@ export class Demo2Director {
   }
 
   cycleSlot(dir: 1 | -1) {
+    if (this.host.getMapId?.() === 'hotel') {
+      const hotelSlots = [7, 4, 6];
+      const idx = hotelSlots.indexOf(this.slot);
+      const nextIdx = idx < 0 ? 0 : (idx + dir + hotelSlots.length) % hotelSlots.length;
+      this.selectSlot(hotelSlots[nextIdx]);
+      return;
+    }
     this.selectSlot((this.slot + dir + SLOT_COUNT) % SLOT_COUNT);
   }
 
@@ -1225,11 +1351,13 @@ export class Demo2Director {
       view.holsterImmediate();
     }
 
-    // Apply dopamine damage scaling + smoking lower pose to both weapon layers
+    // Apply dopamine damage scaling + smoking/work/body-carry lower pose to both weapon layers
+    const effectiveLower = Math.max(this.smokeLower01, this.hotelHandsBusy ? 1.0 : 0.0);
     view.setDamageMultiplier(this._dopamineMods.damageMultiplier);
-    view.setSmokingLower(this.smokeLower01);
+    view.setSmokingLower(effectiveLower);
     this.weapons.setDamageMultiplier(this._dopamineMods.damageMultiplier);
-    this.weapons.setSmokingLower(this.smokeLower01);
+    this.weapons.setSmokingLower(effectiveLower);
+    this.weapons.setForceHidden(this.hotelHandsBusy);
 
     // ADS (LT on gamepad / RMB on mouse) with exact PlayerKit damping (16.5 in, 13.0 out)
     const ammoBefore = view.getAmmoState();
@@ -1240,6 +1368,7 @@ export class Demo2Director {
       canFight &&
       !this.inVehicle &&
       !this.hijacking &&
+      !this.hotelHandsBusy &&
       this.slot !== 7 &&
       ((this.rmbHeld && pointerLocked) || ltDown) &&
       !isReloading &&
@@ -1264,7 +1393,14 @@ export class Demo2Director {
     this.weapons.setAdsBlend(this.adsBlend);
 
     // Shared weapon firing & reload (slots 0..2)
-    if (canFight && !this.isSmoking && !this.inVehicle && !this.hijacking && this.slot < SHARED_SLOTS.length) {
+    if (
+      canFight &&
+      !this.isSmoking &&
+      !this.inVehicle &&
+      !this.hijacking &&
+      !this.hotelHandsBusy &&
+      this.slot < SHARED_SLOTS.length
+    ) {
       const fireHeld = (this.lmbHeld && pointerLocked) || rtDown;
       if (fireHeld) {
         if (view.triggerFire()) {
@@ -1279,7 +1415,12 @@ export class Demo2Director {
 
     // Extra weapon layer (slots 3..7: vx9, pistol, sword, flashlight, unarmed)
     const allowExtraInput =
-      canFight && !this.isSmoking && !this.inVehicle && !this.hijacking && (pointerLocked || pad !== null);
+      canFight &&
+      !this.isSmoking &&
+      !this.inVehicle &&
+      !this.hijacking &&
+      !this.hotelHandsBusy &&
+      (pointerLocked || pad !== null);
     this.weapons.setEnabled(allowExtraInput);
     this.weapons.update(dt, this.elapsed, this.host.getWalkSpeedKmh());
 
@@ -1309,11 +1450,14 @@ export class Demo2Director {
     }
 
     // Count remaining zombies, enemy shooters & random green cigarette pack drops on kill
+    // BOUNDED ACCUMULATION FIX (15-min soak): prune obsolete dead IDs once pruned from agent arrays
     const zombies = this.host.getZombies();
     const pickups = this.host.getCigarettePickups?.();
     let alive = 0;
+    let minLiveOrCorpseZombieId = Number.POSITIVE_INFINITY;
     for (let i = 0; i < zombies.agents.length; i++) {
       const ag = zombies.agents[i];
+      if (ag.id < minLiveOrCorpseZombieId) minLiveOrCorpseZombieId = ag.id;
       if (ag.districtId !== 'DEMO') continue;
       if (ag.alive && !ag.dying) {
         alive++;
@@ -1323,12 +1467,21 @@ export class Demo2Director {
         if (this.phase === 'combat') this.registerKill();
       }
     }
+    if (this.countedDead.size > 48) {
+      for (const id of this.countedDead) {
+        if (id < minLiveOrCorpseZombieId || this.countedDead.size > 64) {
+          this.countedDead.delete(id);
+        }
+      }
+    }
 
     const shooters = this.host.getEnemyShooters?.();
     let aliveShooters = 0;
+    let minShooterId = Number.POSITIVE_INFINITY;
     if (shooters) {
       for (let i = 0; i < shooters.agents.length; i++) {
         const sh = shooters.agents[i];
+        if (sh.id < minShooterId) minShooterId = sh.id;
         if (sh.alive && !sh.dying) {
           aliveShooters++;
         } else if (!sh.alive && !this.countedDeadShooters.has(sh.id)) {
@@ -1338,62 +1491,72 @@ export class Demo2Director {
         }
       }
     }
+    if (this.countedDeadShooters.size > 48) {
+      for (const id of this.countedDeadShooters) {
+        if (id < minShooterId || this.countedDeadShooters.size > 64) {
+          this.countedDeadShooters.delete(id);
+        }
+      }
+    }
     this.aliveShootersThisWave = aliveShooters;
 
+    const isHotel = this.host.getMapId?.() === 'hotel';
     if (this.phase === 'combat') {
       this.aliveThisWave = alive;
-      const unspawned = Math.max(0, this.waveTotal - this.waveSpawned);
+      if (!isHotel) {
+        const unspawned = Math.max(0, this.waveTotal - this.waveSpawned);
 
-      if (unspawned > 0) {
-        this.timeSinceLastSpawn += dt;
-        this.spawnCooldown -= dt;
+        if (unspawned > 0) {
+          this.timeSinceLastSpawn += dt;
+          this.spawnCooldown -= dt;
 
-        // Stream remaining zombies in steadily until waveSpawned === waveTotal
-        if (this.spawnCooldown <= 0 && alive < MAX_CONCURRENT_ALIVE) {
-          if (this.spawnNextEdgeZombie()) {
-            alive++;
-            this.aliveThisWave = alive;
+          // Stream remaining zombies in steadily until waveSpawned === waveTotal
+          if (this.spawnCooldown <= 0 && alive < MAX_CONCURRENT_ALIVE) {
+            if (this.spawnNextEdgeZombie()) {
+              alive++;
+              this.aliveThisWave = alive;
+            }
+            // Slightly tighter cadence on higher waves so pressure escalates
+            this.spawnCooldown = Math.max(0.55, STREAM_SPAWN_INTERVAL_SEC - (this.wave - 1) * 0.06);
           }
-          // Slightly tighter cadence on higher waves so pressure escalates
-          this.spawnCooldown = Math.max(0.55, STREAM_SPAWN_INTERVAL_SEC - (this.wave - 1) * 0.06);
+
+          // 3-SECOND STALL WATCHDOG: if wave still has unspawned zombies, none are
+          // alive, and nothing spawned for 3 s, force the next spawn and log it.
+          if (
+            this.waveSpawned < this.waveTotal &&
+            this.aliveThisWave === 0 &&
+            this.timeSinceLastSpawn >= WATCHDOG_STALL_SEC
+          ) {
+            console.warn(
+              `[Demo2Director] Watchdog forced zombie spawn on wave ${this.wave} (${this.waveSpawned}/${this.waveTotal} spawned, 0 alive for ${this.timeSinceLastSpawn.toFixed(1)}s)`,
+            );
+            if (this.spawnNextEdgeZombie()) {
+              this.aliveThisWave++;
+            }
+            this.spawnCooldown = 0.6;
+          }
         }
 
-        // 3-SECOND STALL WATCHDOG: if wave still has unspawned zombies, none are
-        // alive, and nothing spawned for 3 s, force the next spawn and log it.
+        // Wave ends ONLY when EVERY zombie & enemy shooter has spawned AND all are dead
         if (
-          this.waveSpawned < this.waveTotal &&
+          this.waveSpawned >= this.waveTotal &&
           this.aliveThisWave === 0 &&
-          this.timeSinceLastSpawn >= WATCHDOG_STALL_SEC
+          this.aliveShootersThisWave === 0 &&
+          this.wave > 0
         ) {
-          console.warn(
-            `[Demo2Director] Watchdog forced zombie spawn on wave ${this.wave} (${this.waveSpawned}/${this.waveTotal} spawned, 0 alive for ${this.timeSinceLastSpawn.toFixed(1)}s)`,
-          );
-          if (this.spawnNextEdgeZombie()) {
-            this.aliveThisWave++;
+          this.phase = 'breather';
+          this.breatherT = BREATHER_SEC;
+          // Resupply a green cigarette pack if empty, or +2 sticks on wave clear
+          if (this.cigarettes === 0) {
+            this.cigarettes = CIGARETTES_PER_PACK;
+          } else {
+            this.cigarettes = Math.min(35, this.cigarettes + 2);
           }
-          this.spawnCooldown = 0.6;
+          this.showBanner('ВОЛНА ЗАЧИЩЕНА');
+          this.quips.tryPlay('wave_clear');
         }
       }
-
-      // Wave ends ONLY when EVERY zombie & enemy shooter has spawned AND all are dead
-      if (
-        this.waveSpawned >= this.waveTotal &&
-        this.aliveThisWave === 0 &&
-        this.aliveShootersThisWave === 0 &&
-        this.wave > 0
-      ) {
-        this.phase = 'breather';
-        this.breatherT = BREATHER_SEC;
-        // Resupply a green cigarette pack if empty, or +2 sticks on wave clear
-        if (this.cigarettes === 0) {
-          this.cigarettes = CIGARETTES_PER_PACK;
-        } else {
-          this.cigarettes = Math.min(35, this.cigarettes + 2);
-        }
-        this.showBanner('ВОЛНА ЗАЧИЩЕНА');
-        this.quips.tryPlay('wave_clear');
-      }
-    } else if (this.phase === 'breather') {
+    } else if (this.phase === 'breather' && !isHotel) {
       this.breatherT -= dt;
       if (this.breatherT <= 0) {
         this.startWave(this.wave + 1);
@@ -1498,11 +1661,11 @@ export class Demo2Director {
       vehicleMaxHp: this.vehicleMaxHp,
       vehicleSpeedKmh: Math.round(this.vehicleSpeedKmh),
       vehiclePrompt: this.vehiclePrompt,
-      contextPrompt: econ?.activePrompt?.label ?? null,
-      cash: econ?.cash ?? 0,
+      contextPrompt: this.hotelSnap?.promptLabel ?? econ?.activePrompt?.label ?? null,
+      cash: this.hotelSnap?.cash ?? econ?.cash ?? 0,
       trunkCash: econ?.trunkCash ?? 0,
-      stashUnits: econ?.stashUnits ?? 0,
-      deliveryLabel: econ?.targetZoneLabel ?? null,
+      stashUnits: this.hotelSnap?.baggies ?? econ?.stashUnits ?? 0,
+      deliveryLabel: this.hotelSnap?.activeContractLabel ?? econ?.targetZoneLabel ?? null,
       skimProgress01: econ?.skimProgress01 ?? 0,
       sniperTension01: this.sniperTension01,
       snatchStruggleActive: this.snatchStruggleActive,
@@ -1514,6 +1677,7 @@ export class Demo2Director {
       ammoLabel,
       banner:
         (this.bannerText && performance.now() < this.bannerUntil ? this.bannerText : null) ??
+        this.hotelSnap?.statusBanner ??
         econ?.statusBanner ??
         null,
       quipRu: quip?.ru ?? null,
@@ -1523,6 +1687,7 @@ export class Demo2Director {
       radioFreq: this.radioFreq,
       radioTrack: this.radioTrack,
       radioHudAlpha: this.radioHudAlpha,
+      hotel: this.hotelSnap,
     };
   }
 

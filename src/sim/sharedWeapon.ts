@@ -564,13 +564,21 @@ export function fireSharedWeapon(params: {
       }
     }
 
-    // 4. Optional coarse static LOS clamp if no world target matched closer
-    if (collisionWorld && bestKind === 'none') {
-      const blocked = !collisionWorld.hasLineOfSight(origin.x, origin.z, _pelletPt.x, _pelletPt.z);
-      if (blocked) {
-        bestDist = Math.min(bestDist, 24);
-        _pelletPt.copy(origin).addScaledVector(_tmpDir, bestDist);
+    // 4. Honest 3D wall/slab occlusion check — solid walls & floors always stop shots
+    if (collisionWorld) {
+      const wallHit = collisionWorld.raycast3D(
+        origin.x,
+        origin.y,
+        origin.z,
+        _pelletPt.x,
+        _pelletPt.y,
+        _pelletPt.z,
+      );
+      if (wallHit.hit && wallHit.dist < bestDist) {
+        bestDist = wallHit.dist;
         bestKind = 'world';
+        bestAgentId = undefined;
+        _pelletPt.set(wallHit.x, wallHit.y, wallHit.z);
       }
     }
 

@@ -153,6 +153,7 @@ export class DemoWeapons {
   private enabled = false;
   private inVehicleMode = false;
   private suppressReload = false;
+  private forceHidden = false;
   private disposed = false;
 
   private lastDryFireAtMs = -Infinity;
@@ -204,6 +205,20 @@ export class DemoWeapons {
 
   setSuppressReload(suppress: boolean) {
     this.suppressReload = suppress;
+  }
+
+  /** Strictly hide weapon & hands (Defect #9: body bag / cocaine bag carry, phone, workbench). */
+  setForceHidden(hidden: boolean) {
+    this.forceHidden = hidden;
+    if (hidden) {
+      this.firing = false;
+      if (this.pivot) this.pivot.visible = false;
+      if (this.vx9) this.vx9.root.visible = false;
+      if (this.pistol) this.pistol.root.visible = false;
+      if (this.sword) this.sword.root.visible = false;
+      if (this.torch) this.torch.root.visible = false;
+      if (this.torchLight) this.torchLight.intensity = 0;
+    }
   }
 
   setAdsBlend(ads01: number) {
@@ -680,6 +695,17 @@ export class DemoWeapons {
   update(dt: number, elapsed: number, walkSpeedKmh: number) {
     if (this.disposed || !this.current || !this.pivot) return;
 
+    if (this.forceHidden) {
+      this.pivot.visible = false;
+      if (this.vx9) this.vx9.root.visible = false;
+      if (this.pistol) this.pistol.root.visible = false;
+      if (this.sword) this.sword.root.visible = false;
+      if (this.torch) this.torch.root.visible = false;
+      if (this.torchLight) this.torchLight.intensity = 0;
+      this.firing = false;
+      return;
+    }
+
     const allowInCarHands =
       this.vehicleAnimMode === 'sniff' && this.vehicleAnimProgress > 0.01;
     if (this.inVehicleMode) {
@@ -696,6 +722,9 @@ export class DemoWeapons {
       if (this.pistol) this.pistol.root.visible = this.current === 'pistol';
       if (this.sword) this.sword.root.visible = this.current === 'sword';
       if (this.torch) this.torch.root.visible = this.current === 'flashlight';
+      if (this.torchLight) {
+        this.torchLight.intensity = this.current === 'flashlight' && this.flashOn ? 18 : 0;
+      }
     }
 
     const pads = typeof navigator !== 'undefined' ? navigator.getGamepads?.() : null;

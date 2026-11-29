@@ -20,6 +20,7 @@ import { CityscapeAI, type DirectorFrameSignals } from '../sim/cityscapeAi';
 import { CityscapeDestructionSystem } from '../sim/cityscapeDestruction';
 import { CityscapeEconomy, type EconomyContextPrompt } from '../sim/cityscapeEconomy';
 import { CityscapeRingTrain } from '../sim/cityscapeTrain';
+import { demoAlbum } from '../sim/demoAlbum';
 import { Demo2Director, type DemoHudState, type DemoMapId } from '../sim/demo2Mode';
 import { DemoPostBlur, type DemoPostBlurInput } from '../sim/demoPostBlur';
 import { buildEnemyShooterSystem, type EnemyShooterSystemHandles } from '../sim/enemyShooters';
@@ -30,6 +31,7 @@ import {
   type MeleeAnimMode,
   type SharedWeaponSoundEvent,
 } from '../sim/fpsWeaponView';
+import { createHotelDirector, type HotelDirectorHandles } from '../sim/hotelSystems';
 import { subtitleBus } from '../sim/subtitles';
 import { createTextureLibrary, type TextureLibrary } from '../sim/textures';
 import {
@@ -53,6 +55,7 @@ import {
   DEMO2_SPAWN_BOUNDS,
   type Demo2RoomResult,
 } from './demo2Room';
+import { buildHotelMap, type HotelMapData } from './hotelMap';
 import { ParkourFxPool } from './parkourFx';
 import { buildWallRunCourseScene, CourseBuildResult } from './WallRunCourse';
 import {
@@ -109,6 +112,17 @@ export class WallRunEngine {
   private maxAniso = 4;
   private demo2Room: Demo2RoomResult | null = null;
   private cityscapeMap: CityscapeMapResult | null = null;
+  private hotelMap: HotelMapData | null = null;
+  private hotelDirector: HotelDirectorHandles | null = null;
+  private hotelLevel = 1;
+  private hotelCarryover:
+    | { cash?: number; rawGrams?: number; baggies?: number; supplierDebt?: number }
+    | undefined = undefined;
+  private _hotelLmbDown = false;
+  private _padHotelBWas = false;
+  private _padHotelRtWas = false;
+  private _padHotelYWas = false;
+  private _wasHotelWorkActive = false;
   private textures: TextureLibrary | null = null;
   private ringTrain: CityscapeRingTrain | null = null;
   private cityscapeAi: CityscapeAI | null = null;
@@ -356,6 +370,8 @@ export class WallRunEngine {
     window.addEventListener('keydown', this.onGlobalKeyDown);
     window.addEventListener('keyup', this.onGlobalKeyUp);
     window.addEventListener('blur', this.onGlobalBlur);
+    window.addEventListener('mousedown', this.onGlobalMouseDown);
+    window.addEventListener('mouseup', this.onGlobalMouseUp);
     this.renderer.domElement.addEventListener('mousedown', this.unlockAudio);
     window.addEventListener('keydown', this.unlockAudio);
 
@@ -501,6 +517,8 @@ export class WallRunEngine {
     this._trunkAnimTimer = 0;
     this._trunkAnimMode = 'none';
     this._sniperWaveActiveTimer = 0;
+    this._hotelLmbDown = false;
+    this._wasHotelWorkActive = false;
     this.carRadio?.dispose();
     this.carRadio = null;
     this.demo2Director?.dispose();
@@ -509,6 +527,12 @@ export class WallRunEngine {
     this.cigaretteRig = null;
     this.fpsWeaponView?.dispose();
     this.fpsWeaponView = null;
+    if (this.hotelDirector) {
+      this.camera.remove(this.hotelDirector.workRig.root);
+      this.scene.remove(this.hotelDirector.root);
+      this.hotelDirector.dispose();
+      this.hotelDirector = null;
+    }
     if (this.weaponFxPool) {
       this.scene.remove(this.weaponFxPool.root);
       this.weaponFxPool = null;
@@ -558,11 +582,32 @@ export class WallRunEngine {
       this.scene.remove(this.course.group);
       this.course.dispose();
     }
+    if (this.hotelMap) {
+      this.hotelMap.dispose();
+      this.hotelMap = null;
+    }
     this.demo2Room = null;
     this.cityscapeMap = null;
     if (typeof window !== 'undefined') {
       delete (window as unknown as Record<string, unknown>).__cityscapeDebug;
+      delete (window as unknown as Record<string, unknown>).__hotelDebug;
     }
+  }
+
+  private advanceHotelLevel(nextLevel: number) {
+    if (this.disposed || this.mapId !== 'hotel') return;
+    const snap = this.hotelDirector?.getSnapshot();
+    if (snap) {
+      this.hotelCarryover = {
+        cash: snap.cash,
+        rawGrams: snap.rawGrams,
+        baggies: snap.baggies,
+        supplierDebt: snap.supplierDebt,
+      };
+    }
+    this.hotelLevel = Math.max(1, Math.floor(nextLevel));
+    this.disposeDemo2World();
+    this.mountDemo2World('hotel', true);
   }
 
   private mountDemo2World(mapId: DemoMapId, autoStartWaves: boolean) {
@@ -570,9 +615,76 @@ export class WallRunEngine {
     resetActiveTraversalState();
 
     const isCity = mapId === 'cityscape';
+    const isHotel = mapId === 'hotel';
     let courseSpec: WallRunCourseSpec;
     let cityTextures: TextureLibrary | null = null;
-    if (isCity) {
+    if (isHotel) {
+      this.hotelMap = buildHotelMap(this.hotelLevel, this.maxAniso);
+      this.cityscapeMap = null;
+      this.demo2Room = null;
+      courseSpec = {
+        boxes: this.hotelMap.boxes,
+        targets: [],
+        checkpoints: [
+          {
+            id: 'hotel_home_101',
+            label: 'НОМЕР 101',
+            position: this.hotelMap.spawnPos.clone(),
+            yawRad: this.hotelMap.spawnYaw,
+          },
+        ],
+        spawnPosition: this.hotelMap.spawnPos.clone(),
+        spawnYawRad: this.hotelMap.spawnYaw,
+        fallRespawnY: -18,
+      };
+      const hm = this.hotelMap;
+      this.course = {
+        group: hm.root,
+        hitMeshes: [],
+        targetMeshes: new Map(),
+        flashTargetHit: () => {},
+        update: (_dt: number, elapsed: number) => {
+          if (hm.redStarMesh) {
+            hm.redStarMesh.rotation.y = Math.sin(elapsed * 0.45) * 0.14;
+          }
+          if (hm.roofBeaconLight) {
+            hm.roofBeaconLight.intensity = 2.1 + Math.sin(elapsed * 2.8) * 0.7;
+          }
+        },
+        dispose: () => {
+          // Cleaned up via this.hotelMap.dispose() in disposeDemo2World
+        },
+      };
+
+      // Chromebook 60fps discipline: render tall hotel at 1x pixel ratio
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(
+        Math.max(1, this.container.clientWidth),
+        Math.max(1, this.container.clientHeight),
+        false,
+      );
+      this.postBlur?.setSize(
+        Math.max(1, this.container.clientWidth),
+        Math.max(1, this.container.clientHeight),
+        1,
+      );
+
+      // Motivated cold Soviet night lighting + fog (never flat ambient)
+      this.scene.background = new THREE.Color(0x090b0f);
+      this.scene.fog = new THREE.FogExp2(0x090b0f, 0.0165);
+      this.camera.far = 165;
+      this.camera.updateProjectionMatrix();
+      this.hemiLight.color.setHex(0x4b5c70);
+      this.hemiLight.groundColor.setHex(0x0a0b0e);
+      this.hemiLight.intensity = 0.22;
+      this.sunLight.color.setHex(0x9cb3cc);
+      this.sunLight.intensity = 0.92;
+      this.sunLight.position.set(14, 38, 12);
+      arenaAudio.setAcousticSpace('interior');
+      // Quiet game: yield orchestral background album in THE HOTEL
+      demoAlbum.setMusicYielded(true);
+    } else if (isCity) {
+      this.hotelMap = null;
       this.cityscapeMap = buildCityscapeMap(this.maxAniso);
       this.demo2Room = null;
       courseSpec = this.cityscapeMap.courseSpec;
@@ -612,7 +724,9 @@ export class WallRunEngine {
       this.sunLight.intensity = 1.05;
       this.sunLight.position.set(12, 34, 10);
       arenaAudio.setAcousticSpace('street');
+      demoAlbum.setMusicYielded(false);
     } else {
+      this.hotelMap = null;
       this.demo2Room = buildDemo2Room(this.maxAniso);
       this.cityscapeMap = null;
       courseSpec = this.demo2Room.courseSpec;
@@ -629,6 +743,7 @@ export class WallRunEngine {
       this.sunLight.intensity = 1.38;
       this.sunLight.position.set(5, 19, 4);
       arenaAudio.setAcousticSpace('interior');
+      demoAlbum.setMusicYielded(false);
     }
 
     this.scene.add(this.course.group);
@@ -645,18 +760,30 @@ export class WallRunEngine {
     }
     this.player.update(0.001);
 
-    const collisionWorld = isCity
-      ? this.cityscapeMap!.collisionWorld
-      : this.demo2Room!.collisionWorld;
-    const edgeSpawnPoints = isCity
-      ? this.cityscapeMap!.edgeSpawnPoints
-      : this.demo2Room!.edgeSpawnPoints;
+    const collisionWorld = isHotel
+      ? this.hotelMap!.collisionWorld
+      : isCity
+        ? this.cityscapeMap!.collisionWorld
+        : this.demo2Room!.collisionWorld;
+    const edgeSpawnPoints = isHotel
+      ? []
+      : isCity
+        ? this.cityscapeMap!.edgeSpawnPoints
+        : this.demo2Room!.edgeSpawnPoints;
 
-    this.zombies = buildProceduralZombieSystem(collisionWorld, 20261128, {
+    this.zombies = buildProceduralZombieSystem(collisionWorld, 20261128 + this.hotelLevel * 13, {
       flatFloorY: 0,
-      getFloorY: isCity ? (x, curY, z) => sampleCityscapeSurface(x, curY, z).floorY : undefined,
+      getFloorY: isHotel
+        ? (x, curY, z) => this.hotelMap!.sampleFloorY(x, curY, z)
+        : isCity
+          ? (x, curY, z) => sampleCityscapeSurface(x, curY, z).floorY
+          : undefined,
       castShadow: true,
-      roomBounds: isCity ? this.cityscapeMap!.bounds : DEMO2_SPAWN_BOUNDS,
+      roomBounds: isHotel
+        ? this.hotelMap!.bounds
+        : isCity
+          ? this.cityscapeMap!.bounds
+          : DEMO2_SPAWN_BOUNDS,
     });
     this.scene.add(this.zombies.root);
 
@@ -665,6 +792,32 @@ export class WallRunEngine {
 
     this.cigarettePickups = createCigarettePickupSystem();
     this.scene.add(this.cigarettePickups.root);
+
+    if (isHotel && this.hotelMap) {
+      this.shooters = buildEnemyShooterSystem(
+        collisionWorld,
+        this.weaponFxPool,
+        88123 + this.hotelLevel * 17,
+        this.hotelMap.bounds,
+      );
+      this.scene.add(this.shooters.root);
+
+      this.hotelDirector = createHotelDirector(
+        this.hotelMap,
+        {
+          getZombies: () => this.zombies!,
+          getEnemyShooters: () => this.shooters!,
+          onHealPlayer: (amt) => this.demo2Director?.healPlayer(amt),
+          onDamagePlayer: (amt) => this.demo2Director?.applyPlayerDamage(amt),
+          onAddCigarettes: (packs) => this.demo2Director?.addCigarettePack(packs),
+          onAdvanceLevel: (nextLv) => this.advanceHotelLevel(nextLv),
+        },
+        this.hotelCarryover,
+      );
+      this.scene.add(this.hotelDirector.root);
+      this.camera.add(this.hotelDirector.workRig.root);
+    }
+    this.fpsWeaponView?.setMutedRealism(isHotel);
 
     if (isCity && this.cityscapeMap && cityTextures) {
       this.shooters = buildEnemyShooterSystem(
@@ -816,10 +969,17 @@ export class WallRunEngine {
           this.vehicles.exitVehicle();
           this.carRadio?.setInCar(false);
         }
+        this.hotelDirector?.exitWorkMode();
         this._hijackState.active = false;
         this.player.setExternalControlDisabled(false);
-        const sp = this.cityscapeMap?.courseSpec.spawnPosition ?? this._playerPos;
-        const yaw = this.cityscapeMap?.courseSpec.spawnYawRad ?? 0;
+        const sp =
+          this.hotelMap?.spawnPos ??
+          this.cityscapeMap?.courseSpec.spawnPosition ??
+          this._playerPos;
+        const yaw =
+          this.hotelMap?.spawnYaw ??
+          this.cityscapeMap?.courseSpec.spawnYawRad ??
+          0;
         this.player.setPoseForVerification(sp.x, sp.y, sp.z, yaw, 0);
         this.player.update(0.001);
         this._playerPos.copy(sp);
@@ -851,6 +1011,48 @@ export class WallRunEngine {
       this.demo2Director.begin();
     }
     this.onDemoHud?.(this.demo2Director.getHudState());
+
+    if (isHotel && this.hotelMap && typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__hotelDebug = {
+        getState: () => ({
+          fps: this.liveFps,
+          frameMs: this.liveFrameMs,
+          level: this.hotelLevel,
+          playerPos: { x: this._playerPos.x, y: this._playerPos.y, z: this._playerPos.z },
+          hotel: this.hotelDirector?.getSnapshot(),
+          hud: this.demo2Director?.getHudState(),
+        }),
+        getSoakCounts: () => ({
+          hotel: this.hotelDirector?.getSoakCounts(),
+          director: this.demo2Director?.getSoakCounts(),
+        }),
+        triggerPhone: () => this.hotelDirector?.triggerPhoneRingNow(),
+        interact: () => this.hotelDirector?.tryInteract(this._playerPos),
+        knock: () => this.hotelDirector?.tryKnockDoor(this._playerPos),
+        drop: () => this.hotelDirector?.tryDropCarried(this._playerPos),
+        callElevator: (floor: number) => this.hotelMap?.commandElevatorToFloor(floor),
+        cycleElevator: (delta: 1 | -1) => this.hotelDirector?.cycleElevatorFloor(delta),
+        openDoor: (roomNumber: string | number) => {
+          this.hotelMap?.setRoomDoorState(String(roomNumber), 'open');
+        },
+        advanceLevel: () => this.advanceHotelLevel(this.hotelLevel + 1),
+        teleportTo: (x: number, y: number, z: number, yaw = 0) => {
+          this.hotelDirector?.exitWorkMode();
+          this.player.setExternalControlDisabled(false);
+          this.player.setPoseForVerification(x, y, z, yaw, 0);
+          this.player.update(0.001);
+          this._playerPos.set(x, y, z);
+        },
+        checkSightline: (
+          x0: number,
+          y0: number,
+          z0: number,
+          x1: number,
+          y1: number,
+          z1: number,
+        ) => this.hotelMap?.collisionWorld.hasLineOfSight3D(x0, y0, z0, x1, y1, z1) ?? false,
+      };
+    }
 
     if (isCity && typeof window !== 'undefined') {
       (window as unknown as Record<string, unknown>).__cityscapeDebug = {
@@ -942,6 +1144,10 @@ export class WallRunEngine {
     shooterPos: THREE.Vector3,
     hitPoint?: THREE.Vector3,
   ) {
+    if (agentId.startsWith('hotel_npc_')) {
+      this.hotelDirector?.applyNpcDamage(agentId, damage, shooterPos);
+      return;
+    }
     if (agentId.startsWith('shooter_')) {
       const target = this.shooters?.agents.find((a) => a.key === agentId);
       const wasAlive = Boolean(target && target.alive && !target.dying);
@@ -1003,13 +1209,19 @@ export class WallRunEngine {
       const sTargets = this.shooters.getRayTargets(origin, radiusM);
       for (let i = 0; i < sTargets.length; i++) out.push(sTargets[i]);
     }
+    if (this.hotelDirector) {
+      const hTargets = this.hotelDirector.getNpcRayTargets(origin, radiusM);
+      for (let i = 0; i < hTargets.length; i++) out.push(hTargets[i]);
+    }
     if (this.vehicles) {
       const vTargets = this.vehicles.getRayTargets(origin, radiusM);
       for (let i = 0; i < vTargets.length; i++) out.push(vTargets[i]);
     }
-    const wTargets = this.cityscapeMap
-      ? this.cityscapeMap.worldRayTargets
-      : this.demo2Room?.worldRayTargets;
+    const wTargets = this.hotelMap
+      ? this.hotelMap.worldRayTargets
+      : this.cityscapeMap
+        ? this.cityscapeMap.worldRayTargets
+        : this.demo2Room?.worldRayTargets;
     if (wTargets) {
       for (let i = 0; i < wTargets.length; i++) out.push(wTargets[i]);
     }
@@ -1020,7 +1232,19 @@ export class WallRunEngine {
     this.audio.unlock();
     this.audio.handleSoundEvent(ev);
 
-    if (this.mapId === 'cityscape') {
+    if (this.mapId === 'hotel') {
+      if (ev.event === 'fire') {
+        const prof = mapWeaponIdToGunshotProfile(ev.weaponId);
+        if (prof) {
+          arenaAudio.playGunshot(prof, 0);
+        }
+        this.hotelDirector?.onPlayerFiredShot(this._playerPos);
+      } else if (ev.event === 'swing') {
+        arenaAudio.playGunshot('sword_swing', 0);
+      } else if (ev.event === 'blade_hit') {
+        arenaAudio.playGunshot('sword_hit', 0);
+      }
+    } else if (this.mapId === 'cityscape') {
       if (ev.event === 'fire') {
         const prof = mapWeaponIdToGunshotProfile(ev.weaponId);
         if (prof) {
@@ -1497,6 +1721,52 @@ export class WallRunEngine {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (!this.demo2Director.isStarted() || this.demo2Director.isGameOver()) return;
 
+    if (this.mapId === 'hotel' && this.hotelDirector) {
+      if (this.hotelDirector.isExecutionActive()) return;
+      if (this.hotelDirector.isPoliceInterrogating()) {
+        if (e.code === 'KeyE') {
+          this.hotelDirector.tryPoliceRespond('cooperate');
+        } else if (e.code === 'KeyR') {
+          this.hotelDirector.tryPoliceRespond('refuse');
+        }
+        return;
+      }
+      if (this.hotelDirector.isWorkActive()) {
+        if (e.code === 'KeyE' || e.code === 'Space') {
+          this.hotelDirector.tryWorkPulse();
+        } else if (e.code === 'KeyF') {
+          this.hotelDirector.tryWorkSkimSupplier();
+        } else if (e.code === 'Tab' || e.code === 'Escape' || e.code === 'KeyB') {
+          if (e.code === 'Tab') e.preventDefault();
+          this.hotelDirector.exitWorkMode();
+        }
+        return;
+      }
+      if (e.code === 'KeyE') {
+        this.hotelDirector.tryInteract(this._playerPos);
+      } else if (e.code === 'KeyK') {
+        this.hotelDirector.tryKnockDoor(this._playerPos);
+      } else if (e.code === 'KeyG') {
+        this.hotelDirector.tryDropCarried(this._playerPos);
+      } else if (e.code === 'ArrowUp' || e.code === 'PageUp') {
+        if (this.hotelDirector.cycleElevatorFloor(1)) e.preventDefault();
+      } else if (e.code === 'ArrowDown' || e.code === 'PageDown') {
+        if (this.hotelDirector.cycleElevatorFloor(-1)) e.preventDefault();
+      } else if (e.code === 'KeyV') {
+        if (this.hotelDirector.isCarryingBody()) {
+          this.hotelDirector.tryDropCarried(this._playerPos);
+        }
+        this.tryTriggerContextualMelee();
+      } else if (
+        this.hotelDirector.isCarryingBody() &&
+        (e.code.startsWith('Digit') || e.code === 'KeyQ')
+      ) {
+        // Bag-carry law: drawing/swapping a weapon puts the carried bag down first.
+        this.hotelDirector.tryDropCarried(this._playerPos);
+      }
+      return;
+    }
+
     if (e.code === 'KeyY') {
       this.tryVehicleInteract();
     } else if (e.code === 'KeyE') {
@@ -1518,8 +1788,28 @@ export class WallRunEngine {
     this._heldKeys.delete(e.code);
   };
 
+  private onGlobalMouseDown = (e: MouseEvent) => {
+    if (e.button !== 0) return;
+    this._hotelLmbDown = true;
+    if (this.mode === 'demo2' && this.mapId === 'hotel' && this.hotelDirector) {
+      if (this.hotelDirector.isWorkActive()) {
+        this.hotelDirector.tryWorkPulse();
+      } else if (this.hotelDirector.isCarryingBody()) {
+        // Bag-carry law: gun is put away during carry; pressing fire sets the bag down first.
+        this.hotelDirector.tryDropCarried(this._playerPos);
+      }
+    }
+  };
+
+  private onGlobalMouseUp = (e: MouseEvent) => {
+    if (e.button === 0) {
+      this._hotelLmbDown = false;
+    }
+  };
+
   private onGlobalBlur = () => {
     this._heldKeys.clear();
+    this._hotelLmbDown = false;
   };
 
   private unlockAudio = () => {
@@ -1533,7 +1823,7 @@ export class WallRunEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     const maxDpr =
-      this.mapId === 'cityscape' ? 1 : this.mode === 'demo2' ? 2 : 1.5;
+      this.mapId === 'cityscape' || this.mapId === 'hotel' ? 1 : this.mode === 'demo2' ? 2 : 1.5;
     const dpr = this.isSoftwareGl
       ? 1
       : Math.min(window.devicePixelRatio || 1, maxDpr);
@@ -1728,6 +2018,7 @@ export class WallRunEngine {
       const gameOver = this.demo2Director.isGameOver();
       const fightStarted = this.demo2Director.isStarted();
       const isCity = this.mapId === 'cityscape';
+      const isHotel = this.mapId === 'hotel';
 
       const pads = typeof navigator !== 'undefined' ? navigator.getGamepads?.() : null;
       let pad: Gamepad | null = null;
@@ -2294,7 +2585,7 @@ export class WallRunEngine {
             }
           }
 
-          // 6. Update Enemy Shooters & Rooftop Snipers
+          // 6. Update Enemy Shooters & Rooftop/Annex Snipers
           if (isCity && this.shooters && this.cityscapeMap) {
             const pSt = this.player.getState();
             const exposedOnWall =
@@ -2346,6 +2637,122 @@ export class WallRunEngine {
               onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
               onVehicleHit: (carKey, dmg, hitPt) => this.vehicles?.applyDamage(carKey, dmg, hitPt),
             });
+          } else if (isHotel && this.hotelDirector && this.hotelMap) {
+            // Gamepad controls for THE HOTEL interact / hands-on work
+            const padXDown = pad ? (pad.buttons[2]?.pressed ?? false) : false;
+            const padBDown = pad ? (pad.buttons[1]?.pressed ?? false) : false;
+            const padYDown = pad ? (pad.buttons[3]?.pressed ?? false) : false;
+            const padRtVal = pad ? (pad.buttons[7]?.value ?? 0) : 0;
+            const padRtDown = padRtVal > 0.35;
+
+            if (this.hotelDirector.isWorkActive()) {
+              if ((padXDown && !this._padInteractWas) || (padRtDown && !this._padHotelRtWas)) {
+                this.hotelDirector.tryWorkPulse();
+              }
+              if (padYDown && !this._padHotelYWas) {
+                this.hotelDirector.tryWorkSkimSupplier();
+              }
+              if (padBDown && !this._padHotelBWas) {
+                this.hotelDirector.exitWorkMode();
+              }
+            } else {
+              if (padXDown && !this._padInteractWas) {
+                this.hotelDirector.tryInteract(this._playerPos);
+              }
+            }
+            this._padInteractWas = padXDown;
+            this._padHotelBWas = padBDown;
+            this._padHotelYWas = padYDown;
+            this._padHotelRtWas = padRtDown;
+
+            const workActive = this.hotelDirector.isWorkActive();
+            const workHeld =
+              workActive &&
+              (this._hotelLmbDown ||
+                this._heldKeys.has('KeyE') ||
+                this._heldKeys.has('Space') ||
+                padRtDown ||
+                padXDown);
+            const pStHotel = this.player.getState();
+            const weaponDrawn = this.demo2Director.isWeaponDrawn();
+            const {
+              hud: hotelSnap,
+              elevatorDeltaY,
+              inElevatorCab,
+              elevatorCabFloorY,
+              cameraOverride,
+              lockPlayerControl,
+            } = this.hotelDirector.update(
+              dt,
+              this.elapsedSec,
+              this._playerPos,
+              pStHotel.yaw,
+              pStHotel.speedMps,
+              workHeld,
+              weaponDrawn,
+            );
+            if (lockPlayerControl !== this._wasHotelWorkActive) {
+              this._wasHotelWorkActive = lockPlayerControl;
+              this.player.setExternalControlDisabled(lockPlayerControl);
+            }
+            if (cameraOverride) {
+              this.camera.position.set(
+                cameraOverride.posX,
+                cameraOverride.posY,
+                cameraOverride.posZ,
+              );
+              this.camera.rotation.order = 'YXZ';
+              this.camera.rotation.set(
+                cameraOverride.pitch,
+                cameraOverride.yaw,
+                cameraOverride.roll,
+              );
+            } else if (inElevatorCab && Math.abs(elevatorDeltaY) > 1e-6) {
+              this.player.applyExternalVerticalShift(elevatorDeltaY, elevatorCabFloorY);
+              this._playerPos.y = elevatorCabFloorY;
+            }
+
+            // Honest 3D-sightline shooters & enterable/killable Annex window snipers
+            if (this.shooters) {
+              const shooterStance = this.player.getStance();
+              const playerEyeY =
+                this._playerPos.y +
+                (shooterStance === 'crawl' ? 0.44 : shooterStance === 'crouch' ? 1.02 : 1.56);
+              this.shooters.update(dt, this.elapsedSec, {
+                playerPos: this._playerPos,
+                playerEyeY,
+                playerStance: shooterStance,
+                playerExposedOnWall: false,
+                playerInInterior: false,
+                inVehicle: false,
+                vehicleBounds: null,
+                vehicleRayId: null,
+                disableSniperRelocate: true,
+                getFloorY: (x, curY, z) => this.hotelMap!.sampleFloorY(x, curY, z),
+                isAgentAwake: (ag) => this.hotelDirector!.isWorldYAwake(ag.y),
+                isFactionHostile: () => true,
+                sniperPerches: [],
+                onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
+                onVehicleHit: () => {},
+              });
+            }
+
+            const handsBusy = this.hotelDirector.isHandsBusy();
+            this.demo2Director.setSuppressPadReload(
+              Boolean(
+                hotelSnap.promptLabel ||
+                  hotelSnap.workActive ||
+                  hotelSnap.policeInterrogationActive ||
+                  hotelSnap.executionActive ||
+                  handsBusy,
+              ),
+            );
+            this.demo2Director.setHotelOverlayState({
+              sniperTension01: this.shooters?.getSniperExposure01() ?? 0,
+              acousticSpace: this._playerPos.z < -8.6 && this._playerPos.z > -15.4 ? 'street' : 'interior',
+              hotelSnap,
+              handsBusy,
+            });
           }
 
           // 7. Update Zombies
@@ -2353,6 +2760,10 @@ export class WallRunEngine {
             pos: this._playerPos,
             inVehicle: Boolean(this.vehicles?.getActiveVehicle()),
             speedKmh: this._walkSpeedKmh,
+            isAgentAwake:
+              isHotel && this.hotelDirector
+                ? (ag) => this.hotelDirector!.isWorldYAwake(ag.y)
+                : undefined,
             onPlayerHit: (dmg) => {
               this.demo2Director?.applyPlayerDamage(dmg);
             },
@@ -2375,77 +2786,79 @@ export class WallRunEngine {
             }
           }
 
-          const curCar = this.vehicles?.getActiveVehicle() ?? null;
-          const nearbyPrompt =
-            this.vehicles && !curCar && !this._hijackState.active
-              ? this.vehicles.findNearbyInteractable(
-                  this._playerPos.x,
-                  this._playerPos.y,
-                  this._playerPos.z,
-                  this.economy?.isCarryingPhysicalProduct() ?? false,
-                )
+          if (!isHotel) {
+            const curCar = this.vehicles?.getActiveVehicle() ?? null;
+            const nearbyPrompt =
+              this.vehicles && !curCar && !this._hijackState.active
+                ? this.vehicles.findNearbyInteractable(
+                    this._playerPos.x,
+                    this._playerPos.y,
+                    this._playerPos.z,
+                    this.economy?.isCarryingPhysicalProduct() ?? false,
+                  )
+                : null;
+            const nearbyCar = nearbyPrompt
+              ? this.vehicles?.vehicles.find((v) => v.key === nearbyPrompt.carKey) ?? null
               : null;
-          const nearbyCar = nearbyPrompt
-            ? this.vehicles?.vehicles.find((v) => v.key === nearbyPrompt.carKey) ?? null
-            : null;
-          const defusePrompt =
-            !curCar && !this._hijackState.active && this.cityscapeDestruction
-              ? this.cityscapeDestruction.findDefusePrompt(
-                  this._playerPos.x,
-                  this._playerPos.y,
-                  this._playerPos.z,
-                )
-              : null;
-          const isTrunkProductPrompt =
-            nearbyPrompt?.action === 'trunk_store_product' ||
-            nearbyPrompt?.action === 'trunk_take_product';
-          const rawEconPrompt =
-            this.economy && !curCar && !this._hijackState.active
-              ? this.economy.findPrompt(
-                  this._playerPos.x,
-                  this._playerPos.y,
-                  this._playerPos.z,
-                  nearbyCar?.key ?? null,
-                  nearbyCar?.trunkCash ?? 0,
-                )
-              : null;
-          const displayContextPrompt: EconomyContextPrompt | null = defusePrompt
-            ? { kind: 'associate_start', label: defusePrompt.label, targetId: defusePrompt.siteId }
-            : isTrunkProductPrompt && nearbyPrompt
-              ? { kind: 'trunk_store', label: nearbyPrompt.label, targetId: nearbyPrompt.carKey }
-              : rawEconPrompt;
+            const defusePrompt =
+              !curCar && !this._hijackState.active && this.cityscapeDestruction
+                ? this.cityscapeDestruction.findDefusePrompt(
+                    this._playerPos.x,
+                    this._playerPos.y,
+                    this._playerPos.z,
+                  )
+                : null;
+            const isTrunkProductPrompt =
+              nearbyPrompt?.action === 'trunk_store_product' ||
+              nearbyPrompt?.action === 'trunk_take_product';
+            const rawEconPrompt =
+              this.economy && !curCar && !this._hijackState.active
+                ? this.economy.findPrompt(
+                    this._playerPos.x,
+                    this._playerPos.y,
+                    this._playerPos.z,
+                    nearbyCar?.key ?? null,
+                    nearbyCar?.trunkCash ?? 0,
+                  )
+                : null;
+            const displayContextPrompt: EconomyContextPrompt | null = defusePrompt
+              ? { kind: 'associate_start', label: defusePrompt.label, targetId: defusePrompt.siteId }
+              : isTrunkProductPrompt && nearbyPrompt
+                ? { kind: 'trunk_store', label: nearbyPrompt.label, targetId: nearbyPrompt.carKey }
+                : rawEconPrompt;
 
-          this.demo2Director.setSuppressPadReload(
-            Boolean(displayContextPrompt && (defusePrompt || isTrunkProductPrompt || displayContextPrompt.kind !== 'trunk_store')),
-          );
+            this.demo2Director.setSuppressPadReload(
+              Boolean(displayContextPrompt && (defusePrompt || isTrunkProductPrompt || displayContextPrompt.kind !== 'trunk_store')),
+            );
 
-          this.demo2Director.setVehicleHudState({
-            inVehicle: Boolean(curCar),
-            hijacking: this._hijackState.active,
-            vehicleHp: curCar?.hp ?? 0,
-            vehicleMaxHp: curCar?.maxHp ?? 320,
-            vehicleSpeedKmh: curCar ? Math.abs(curCar.speedMps) * 3.6 : 0,
-            vehiclePrompt: curCar
-              ? '[Y] ВЫЙТИ ИЗ МАШИНЫ'
-              : isTrunkProductPrompt
-                ? null
-                : nearbyPrompt?.label ?? null,
-          });
+            this.demo2Director.setVehicleHudState({
+              inVehicle: Boolean(curCar),
+              hijacking: this._hijackState.active,
+              vehicleHp: curCar?.hp ?? 0,
+              vehicleMaxHp: curCar?.maxHp ?? 320,
+              vehicleSpeedKmh: curCar ? Math.abs(curCar.speedMps) * 3.6 : 0,
+              vehiclePrompt: curCar
+                ? '[Y] ВЫЙТИ ИЗ МАШИНЫ'
+                : isTrunkProductPrompt
+                  ? null
+                  : nearbyPrompt?.label ?? null,
+            });
 
-          this.demo2Director.setCityscapeOverlayState({
-            sniperTension01: this.shooters?.getSniperExposure01() ?? 0,
-            acousticSpace,
-            snatchStruggleActive: snatch?.struggleActive ?? false,
-            snatchStruggleProgress01: snatch?.struggleProgress01 ?? 0,
-            snatchStruggleTimeLeftSec: snatch?.struggleTimeLeftSec ?? 0,
-            econSnap: this.economy
-              ? this.economy.getSnapshot(nearbyCar?.trunkCash ?? 0, displayContextPrompt)
-              : null,
-          });
+            this.demo2Director.setCityscapeOverlayState({
+              sniperTension01: this.shooters?.getSniperExposure01() ?? 0,
+              acousticSpace,
+              snatchStruggleActive: snatch?.struggleActive ?? false,
+              snatchStruggleProgress01: snatch?.struggleProgress01 ?? 0,
+              snatchStruggleTimeLeftSec: snatch?.struggleTimeLeftSec ?? 0,
+              econSnap: this.economy
+                ? this.economy.getSnapshot(nearbyCar?.trunkCash ?? 0, displayContextPrompt)
+                : null,
+            });
+          }
         }
 
-        // Keep shadow box centered on player across Cityscape blocks & levels
-        if (isCity) {
+        // Keep shadow box centered on player across Cityscape blocks & Hotel stories
+        if (isCity || isHotel) {
           this.sunLight.position.set(
             this._playerPos.x + 12,
             this._playerPos.y + 34,
@@ -2460,7 +2873,9 @@ export class WallRunEngine {
         }
 
         const drivingHide =
-          Boolean(this.vehicles?.getActiveVehicle()) || this._hijackState.active;
+          Boolean(this.vehicles?.getActiveVehicle()) ||
+          this._hijackState.active ||
+          Boolean(this.hotelDirector?.isHandsBusy());
         if (!drivingHide || this.demo2Director.isSniffing()) {
           this.fpsWeaponView?.update(
             dt,
@@ -2585,6 +3000,8 @@ export class WallRunEngine {
     window.removeEventListener('keydown', this.onGlobalKeyDown);
     window.removeEventListener('keyup', this.onGlobalKeyUp);
     window.removeEventListener('blur', this.onGlobalBlur);
+    window.removeEventListener('mousedown', this.onGlobalMouseDown);
+    window.removeEventListener('mouseup', this.onGlobalMouseUp);
     this.renderer.domElement.removeEventListener('mousedown', this.unlockAudio);
     window.removeEventListener('keydown', this.unlockAudio);
     if (this.mode === 'demo2') {

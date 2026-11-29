@@ -125,6 +125,8 @@ export interface ZombiePlayerContext {
   inVehicle: boolean;
   speedKmh: number;
   onPlayerHit?: (damage: number) => void;
+  /** Optional floor-streaming gate: agents returning false sleep (paused AI, hidden). */
+  isAgentAwake?: (ag: ZombieAgent) => boolean;
 }
 
 export interface ZombieCivilianTarget {
@@ -189,6 +191,8 @@ export interface ZombieSystemHandles {
     shooterPos?: THREE.Vector3,
     hitPoint?: THREE.Vector3,
   ) => boolean;
+  /** Remove a dead corpse (e.g. bagged into a body bag in THE HOTEL). */
+  removeCorpse?: (agentKey: string) => boolean;
   applyMeleeHit?: (
     agentKey: string,
     damage: number,

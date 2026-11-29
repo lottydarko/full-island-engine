@@ -38,6 +38,12 @@ export interface CollisionStepResult {
   hitCeiling: boolean;
   wallCandidate: WallCandidate | null;
   climbCandidate: ClimbCandidate | null;
+  /** True when the supporting surface under the player is a stair tread/landing. */
+  onStairs: boolean;
+  /** Non-zero vertical step delta (meters) on frames where the player steps up/down a stair tread. */
+  stairStepDeltaY: number;
+  /** True if this collision step consumed the player's single-use A-button mount token. */
+  consumedMountPress: boolean;
 }
 
 export interface LedgeCandidate {
@@ -61,10 +67,18 @@ export interface LedgeCandidate {
  *  - > 1.45 m  : ABOVE SHOULDER HEIGHT  -> full PlayerKit 4-beat climb (reach -> load -> pull -> mantle)
  */
 export const TRAVERSAL_THRESHOLDS = {
-  kneeMaxM: 0.27,
+  kneeMaxM: 0.50,
   waistMaxM: 1.10,
   chestMaxM: 1.45,
 } as const;
+
+function isStairOrElevatorBox(id: string): boolean {
+  return (
+    id.startsWith('stair_') ||
+    id.startsWith('annex_stair_') ||
+    id.startsWith('elevator_')
+  );
+}
 
 export type TraversalTier = 'none' | 'kneeStep' | 'vault' | 'chestStepUp';
 
@@ -236,7 +250,7 @@ function tryStartTieredTraversal(
 
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
-    if (b.pitchRad !== 0) continue;
+    if (b.pitchRad !== 0 || isStairOrElevatorBox(b.id)) continue;
     const hx = b.halfExtents.x;
     const hy = b.halfExtents.y;
     const hz = b.halfExtents.z;
@@ -439,17 +453,24 @@ export function integrateAndResolveCourseCollision(
   mountReach: number,
   boxes: readonly CourseBox[],
   maxTraversalRelHeightM: number = TRAVERSAL_THRESHOLDS.chestMaxM,
+  wasGrounded = false,
+  allowMount = false,
 ): CollisionStepResult {
   _activeTraversal.justStarted = false;
   _activeTraversal.justEnded = false;
+  let consumedMountPress = false;
 
   if (_tCooldown > 0) {
     _tCooldown = Math.max(0, _tCooldown - dt);
   }
 
-  // If no vault/step-up is active and cooldown expired, check waist/chest traversal trigger
-  if (_activeTraversal.tier === 'none' && _tCooldown <= 0) {
-    tryStartTieredTraversal(pos, vel, playerRadius, playerHeight, boxes, maxTraversalRelHeightM);
+  // Defect #4 Law: Climbing, mounting, and hurdling/vaulting activate ONLY on an explicit A/Space press!
+  // Walking into an obstacle without pressing A/Space NEVER triggers auto-mounting.
+  // One press = one mount (consecutive hurdles require consecutive fresh presses).
+  if (allowMount && _activeTraversal.tier === 'none' && _tCooldown <= 0) {
+    if (tryStartTieredTraversal(pos, vel, playerRadius, playerHeight, boxes, maxTraversalRelHeightM)) {
+      consumedMountPress = true;
+    }
   }
 
   // Drive active VAULT or CHEST STEP-UP smoothly with preserved forward momentum!
@@ -516,6 +537,9 @@ export function integrateAndResolveCourseCollision(
         hitCeiling: false,
         wallCandidate: null,
         climbCandidate: null,
+        onStairs: false,
+        stairStepDeltaY: 0,
+        consumedMountPress,
       };
     }
 
@@ -524,6 +548,9 @@ export function integrateAndResolveCourseCollision(
       hitCeiling: false,
       wallCandidate: null,
       climbCandidate: null,
+      onStairs: false,
+      stairStepDeltaY: 0,
+      consumedMountPress,
     };
   }
 
@@ -541,8 +568,16 @@ export function integrateAndResolveCourseCollision(
     hitCeiling: false,
     wallCandidate: null,
     climbCandidate: null,
+    onStairs: false,
+    stairStepDeltaY: 0,
+    consumedMountPress: false,
   };
 
+  let stepGrounded = wasGrounded;
+  let stepAllowMount = allowMount;
+  let totalStairDeltaY = 0;
+  let anyOnStairs = false;
+  let anyConsumedMount = false;
   for (let s = 0; s < subSteps; s++) {
     pos.x += vel.x * subDt;
     pos.z += vel.z * subDt;
@@ -554,15 +589,28 @@ export function integrateAndResolveCourseCollision(
       playerHeight,
       mountReach,
       boxes,
+      stepGrounded,
+      stepAllowMount,
     );
+    stepGrounded = finalResult.grounded;
+    if (finalResult.onStairs) anyOnStairs = true;
+    totalStairDeltaY += finalResult.stairStepDeltaY;
+    if (finalResult.consumedMountPress) {
+      anyConsumedMount = true;
+      stepAllowMount = false; // Single-use token: never chain consecutive mounts/hurdles on one press!
+    }
   }
 
+  finalResult.onStairs = anyOnStairs;
+  finalResult.stairStepDeltaY = totalStairDeltaY;
+  finalResult.consumedMountPress = anyConsumedMount;
   return finalResult;
 }
 
 /**
  * Zero-allocation single-step collision solver for oriented boxes, sloped recovery ramps,
- * knee-height (<= 0.50 m) seamless auto step-up, and runnable/climbable wall-face detection.
+ * knee-height (<= 0.50 m) seamless auto step-up, smooth downward stair step-snap, and
+ * runnable/climbable wall-face detection.
  * Mutates `pos` and `vel` in place.
  */
 export function resolveCourseCollision(
@@ -572,6 +620,8 @@ export function resolveCourseCollision(
   playerHeight: number,
   mountReach: number,
   boxes: readonly CourseBox[],
+  wasGrounded = false,
+  allowMount = false,
 ): CollisionStepResult {
   let grounded = false;
   let hitCeiling = false;
@@ -579,12 +629,19 @@ export function resolveCourseCollision(
   let bestWallScore = Infinity;
   let bestClimb: ClimbCandidate | null = null;
   let bestClimbScore = Infinity;
+  let onStairs = false;
+  let consumedMountPress = false;
+  const entryY = pos.y;
 
   const r = playerRadius;
   const maxDetect = r + mountReach;
 
-  // 1. Floor / Ramp / Ceiling pass
+  // 1. Floor / Ramp / Ceiling pass + downward stair step-snap
   let bestGroundY = -Infinity;
+  let bestGroundIsStair = false;
+  let bestStepDownY = -Infinity;
+  let bestStepDownIsStair = false;
+  const allowStepDown = wasGrounded && vel.y <= 0.15;
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
     const dx = pos.x - b.center.x;
@@ -602,7 +659,10 @@ export function resolveCourseCollision(
       if (Math.abs(lx) <= hx + r * 0.45 && Math.abs(lz) <= effHz + r * 0.45) {
         const topY = b.center.y + (hy - lz * b.sinPitch) / b.cosPitch;
         if (pos.y <= topY + 0.42 && pos.y >= topY - 0.65 && vel.y <= 2.2) {
-          if (topY > bestGroundY) bestGroundY = topY;
+          if (topY > bestGroundY) {
+            bestGroundY = topY;
+            bestGroundIsStair = isStairOrElevatorBox(b.id);
+          }
         }
       }
       continue;
@@ -610,10 +670,23 @@ export function resolveCourseCollision(
 
     const boxTop = b.center.y + hy;
     const boxBot = b.center.y - hy;
+    const isStair = b.id.startsWith('stair_') || b.id.startsWith('annex_stair_');
 
     if (Math.abs(lx) <= hx + r * 0.36 && Math.abs(lz) <= hz + r * 0.36) {
       if (pos.y <= boxTop + 0.045 && pos.y >= boxTop - 0.34 && vel.y <= 0.8) {
-        if (boxTop > bestGroundY) bestGroundY = boxTop;
+        if (boxTop > bestGroundY) {
+          bestGroundY = boxTop;
+          bestGroundIsStair = isStair;
+        }
+      } else if (
+        allowStepDown &&
+        pos.y > boxTop + 0.045 &&
+        pos.y <= boxTop + 0.42
+      ) {
+        if (boxTop > bestStepDownY) {
+          bestStepDownY = boxTop;
+          bestStepDownIsStair = isStair;
+        }
       }
       const headY = pos.y + playerHeight;
       if (headY >= boxBot && headY <= boxBot + 0.35 && vel.y > 0) {
@@ -628,6 +701,12 @@ export function resolveCourseCollision(
     pos.y = bestGroundY;
     if (vel.y < 0) vel.y = 0;
     grounded = true;
+    onStairs = bestGroundIsStair;
+  } else if (bestStepDownY > -Infinity) {
+    pos.y = bestStepDownY;
+    if (vel.y < 0) vel.y = 0;
+    grounded = true;
+    onStairs = bestStepDownIsStair;
   }
 
   // 2. Two-pass Horizontal Wall Push-Out + Knee Auto-Step-Up (<= 0.50 m) + Runnable/Climbable Face Detection
@@ -685,12 +764,18 @@ export function resolveCourseCollision(
       const wnx = lnx * b.cosYaw + lnz * b.sinYaw;
       const wnz = -lnx * b.sinYaw + lnz * b.cosYaw;
 
-      // TIER 1: KNEE HEIGHT AND UNDER (<= 0.50 m) — seamless step-up, zero animation break, momentum untouched!
+      // Defect #3 & #4 Law:
+      //  - Stair treads (stair_ / annex_stair_) and tiny thresholds (<= 0.28 m) step seamlessly without a button press!
+      //  - Any furniture/curb/knee-height obstacle (0.28..0.50 m) ONLY steps up when A/Space is pressed (`allowMount`),
+      //    so walking into beds, desks, armchairs, or bathtubs NEVER glitches the player onto them!
       const stepDeltaY = boxTop - pos.y;
+      const isStairStep = b.id.startsWith('stair_') || b.id.startsWith('annex_stair_');
+      const freeStepAllowed = isStairStep || stepDeltaY <= 0.28;
+      const maxAllowedStepY = freeStepAllowed ? 0.32 : allowMount ? TRAVERSAL_THRESHOLDS.kneeMaxM : 0;
       if (
         pen > 0 &&
         stepDeltaY > 0.02 &&
-        stepDeltaY <= TRAVERSAL_THRESHOLDS.kneeMaxM &&
+        stepDeltaY <= maxAllowedStepY &&
         vel.y <= 3.5
       ) {
         const vn = vel.x * wnx + vel.z * wnz;
@@ -701,8 +786,15 @@ export function resolveCourseCollision(
             pos.y = boxTop;
             if (vel.y < 0) vel.y = 0;
             grounded = true;
-            _activeTraversal.lastTriggeredTier = 'kneeStep';
-            _activeTraversal.lastTriggeredHeightM = stepDeltaY;
+            if (isStairStep) {
+              onStairs = true;
+            } else if (!freeStepAllowed) {
+              pos.x -= wnx * (pen + 0.14);
+              pos.z -= wnz * (pen + 0.14);
+              consumedMountPress = true;
+              _activeTraversal.lastTriggeredTier = 'kneeStep';
+              _activeTraversal.lastTriggeredHeightM = stepDeltaY;
+            }
             continue;
           }
         }
@@ -796,6 +888,9 @@ export function resolveCourseCollision(
     hitCeiling,
     wallCandidate: bestWall,
     climbCandidate: bestClimb,
+    onStairs,
+    stairStepDeltaY: onStairs ? pos.y - entryY : 0,
+    consumedMountPress,
   };
 }
 
@@ -830,11 +925,11 @@ export function detectLedgeGrabCandidate(
   const maxReachHoriz = options?.maxReachHoriz ?? playerRadius + 0.62;
   const minEdgeY = pos.y + (options?.minEdgeDeltaY ?? 0.28);
   const maxEdgeY = pos.y + playerHeight + 0.87;
-  const minRelLedgeHeightM = options?.minRelLedgeHeightM ?? TRAVERSAL_THRESHOLDS.kneeMaxM;
+  const minRelLedgeHeightM = options?.minRelLedgeHeightM ?? TRAVERSAL_THRESHOLDS.chestMaxM;
 
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
-    if (b.pitchRad !== 0) continue;
+    if (b.pitchRad !== 0 || isStairOrElevatorBox(b.id)) continue;
 
     const hx = b.halfExtents.x;
     const hy = b.halfExtents.y;
