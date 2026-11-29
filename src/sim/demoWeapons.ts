@@ -151,6 +151,7 @@ export class DemoWeapons {
   private pendingJolt: ReloadCameraJolt = { pitch: 0, yaw: 0, roll: 0, trauma: 0 };
   private hasPendingJolt = false;
   private enabled = false;
+  private inVehicleMode = false;
   private suppressReload = false;
   private disposed = false;
 
@@ -220,6 +221,10 @@ export class DemoWeapons {
   setVehicleAnimState(st: VehicleHandsAnimState) {
     this.vehicleAnimMode = st.mode;
     this.vehicleAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
+  }
+
+  setInVehicleMode(inCar: boolean) {
+    this.inVehicleMode = inCar;
   }
 
   setMeleeAnimState(st: MeleeHandsAnimState) {
@@ -674,6 +679,24 @@ export class DemoWeapons {
 
   update(dt: number, elapsed: number, walkSpeedKmh: number) {
     if (this.disposed || !this.current || !this.pivot) return;
+
+    const allowInCarHands =
+      this.vehicleAnimMode === 'sniff' && this.vehicleAnimProgress > 0.01;
+    if (this.inVehicleMode) {
+      this.pivot.visible = allowInCarHands;
+      if (this.vx9) this.vx9.root.visible = false;
+      if (this.pistol) this.pistol.root.visible = false;
+      if (this.sword) this.sword.root.visible = false;
+      if (this.torch) this.torch.root.visible = false;
+      if (this.torchLight) this.torchLight.intensity = 0;
+      if (!allowInCarHands) return;
+    } else {
+      this.pivot.visible = true;
+      if (this.vx9) this.vx9.root.visible = this.current === 'futuristic';
+      if (this.pistol) this.pistol.root.visible = this.current === 'pistol';
+      if (this.sword) this.sword.root.visible = this.current === 'sword';
+      if (this.torch) this.torch.root.visible = this.current === 'flashlight';
+    }
 
     const pads = typeof navigator !== 'undefined' ? navigator.getGamepads?.() : null;
     let pad: Gamepad | null = null;
@@ -1299,7 +1322,36 @@ export class DemoWeapons {
           .slerp(this._reloadOverhandQuat, 0.72);
         this.hands.setPickupHandPose(0.55, 0.85);
         this.hands.setLeftElbowPose(-0.42, -0.18 * thrash, -0.45);
-        if (!isUnarmed) lockRightHandOnGrip(this.hands);
+        if (!isUnarmed && !this.inVehicleMode) lockRightHandOnGrip(this.hands);
+      } else if (vMode === 'sniff') {
+        const lift = Math.sin(vProg * Math.PI);
+        const inhaleBob = Math.sin(vProg * Math.PI * 3) * 0.012;
+        this.hands.leftHandGroup.position
+          .copy(this._leftRestPos)
+          .add(this._tmpOffset.set(0.08 * lift, 0.19 * lift + inhaleBob, 0.11 * lift));
+        this.hands.leftHandGroup.quaternion.copy(this._leftRestQuat).slerp(this._reloadOverhandQuat, lift * 0.9);
+        this.hands.setPickupHandPose(0.45 * lift, 0.85 * lift);
+        this.hands.setLeftElbowPose(-0.58 * lift, 0.28 * lift, -0.22 * lift);
+        if (!isUnarmed && !this.inVehicleMode) lockRightHandOnGrip(this.hands);
+      } else if (vMode === 'trunk_load' || vMode === 'trunk_unload') {
+        const reach = Math.sin(vProg * Math.PI);
+        const sign = vMode === 'trunk_load' ? 1 : -1;
+        this.hands.leftHandGroup.position
+          .copy(this._leftRestPos)
+          .add(this._tmpOffset.set(-0.04, -0.04 + 0.06 * sign * reach, -0.24 * reach));
+        this.hands.leftHandGroup.quaternion.copy(this._leftRestQuat).slerp(this._reloadMagQuat, reach * 0.78);
+        this.hands.setPickupHandPose(0.75 * reach, 0.85 * reach);
+        this.hands.setLeftElbowPose(-0.42 * reach, -0.12, -0.30 * reach);
+        if (!isUnarmed && !this.inVehicleMode) lockRightHandOnGrip(this.hands);
+      } else if (vMode === 'carry_parcel') {
+        const walkSw = Math.sin(elapsed * 5.2) * 0.014 * Math.min(1, speedNorm + 0.2);
+        this.hands.leftHandGroup.position
+          .copy(this._leftRestPos)
+          .add(this._tmpOffset.set(0.05, -0.06 + walkSw, -0.16));
+        this.hands.leftHandGroup.quaternion.copy(this._leftRestQuat).slerp(this._reloadMagQuat, 0.55);
+        this.hands.setPickupHandPose(0.5, 0.85);
+        this.hands.setLeftElbowPose(-0.34, 0.16, -0.22);
+        if (!isUnarmed && !this.inVehicleMode) lockRightHandOnGrip(this.hands);
       } else if (vMode === 'break_in') {
         const pry = Math.sin(vProg * Math.PI * 6) * 0.035;
         this.hands.leftHandGroup.position

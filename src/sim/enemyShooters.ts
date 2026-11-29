@@ -34,6 +34,7 @@ export interface EnemyShooterUpdateCtx {
   extraRayTargets?: readonly FpsRayTarget[];
   getFloorY?: (x: number, curY: number, z: number) => number;
   isFactionHostile?: (faction: ShooterFaction) => boolean;
+  sniperPerches?: ReadonlyArray<{ x: number; y: number; z: number; yaw?: number }>;
   onPlayerHit?: (damage: number, sourceFaction: ShooterFaction, role: ShooterRole) => void;
   onVehicleHit?: (carKey: string, damage: number, hitPoint?: THREE.Vector3) => void;
 }
@@ -70,6 +71,7 @@ export interface EnemyShooterAgent {
   aimRamp: number;
   sniperLockSec: number;
   sniperCooldown: number;
+  relocateCooldown: number;
   burstLeft: number;
   burstCooldown: number;
   fireCooldown: number;
@@ -136,6 +138,11 @@ export interface EnemyShooterSystemHandles {
   ) => boolean;
   getAliveCount: (role?: ShooterRole) => number;
   getSniperExposure01: () => number;
+  spawnSniperWave: (
+    perches: ReadonlyArray<{ x: number; y: number; z: number; yaw?: number }>,
+    count: number,
+    playerPos?: THREE.Vector3,
+  ) => number;
   clearAll: () => void;
   dispose: () => void;
 }
@@ -626,6 +633,7 @@ export function buildEnemyShooterSystem(
       aimRamp: 0.2,
       sniperLockSec: 0,
       sniperCooldown: 0.5 + rand() * 0.5,
+      relocateCooldown: 0,
       burstLeft: 0,
       burstCooldown: 0.7 + rand() * 0.7,
       fireCooldown: 0,
@@ -815,9 +823,47 @@ export function buildEnemyShooterSystem(
       const yawRate = ag.role === 'sniper' ? 4.2 : 6.5;
       ag.yaw = normalizeAngle(ag.yaw + THREE.MathUtils.clamp(yawDiff, -yawRate * dt, yawRate * dt));
 
-      // ==================== SNIPER ANTI-CLIMB LAW ====================
+      // ==================== SNIPER ANTI-CLIMB LAW + PERCH RELOCATION ====================
       if (ag.role === 'sniper') {
         if (ag.sniperCooldown > 0) ag.sniperCooldown = Math.max(0, ag.sniperCooldown - dt);
+        if (ag.relocateCooldown > 0) ag.relocateCooldown = Math.max(0, ag.relocateCooldown - dt);
+
+        // Item 17: If player closes within <18m XZ & <6m Y, sniper abandons perch and relocates!
+        if (
+          ctx.sniperPerches &&
+          ctx.sniperPerches.length > 1 &&
+          ag.relocateCooldown <= 0 &&
+          distXZ < 18 &&
+          Math.abs(py - ag.y) < 6
+        ) {
+          let bestPerch: { x: number; y: number; z: number; yaw?: number } | null = null;
+          let bestPerchDist = 24;
+          for (let p = 0; p < ctx.sniperPerches.length; p++) {
+            const perch = ctx.sniperPerches[p];
+            const dp = Math.hypot(perch.x - px, perch.z - pz);
+            const fromSelf = Math.hypot(perch.x - ag.x, perch.z - ag.z);
+            if (dp > bestPerchDist && fromSelf > 12) {
+              bestPerchDist = dp;
+              bestPerch = perch;
+            }
+          }
+          if (bestPerch) {
+            ag.x = bestPerch.x;
+            ag.y = bestPerch.y;
+            ag.z = bestPerch.z;
+            ag.homeX = bestPerch.x;
+            ag.homeY = bestPerch.y;
+            ag.homeZ = bestPerch.z;
+            ag.sniperLockSec = 0;
+            ag.relocateCooldown = 9.0;
+            ag.root.position.set(ag.x, ag.y, ag.z);
+            if (ag.sniperLaser) ag.sniperLaser.visible = false;
+            if (ag.sniperGlint) ag.sniperGlint.visible = false;
+            ag.rayBox.min.set(ag.x - 0.38, ag.y, ag.z - 0.38);
+            ag.rayBox.max.set(ag.x + 0.38, ag.y + 1.78 * ag.bodyScale, ag.z + 0.38);
+            continue;
+          }
+        }
 
         // Compute lateral dodge speed perpendicular to sniper sightline
         const perpX = -toPlayerZ;
@@ -1236,6 +1282,41 @@ export function buildEnemyShooterSystem(
     root.clear();
   };
 
+  const spawnSniperWave = (
+    perches: ReadonlyArray<{ x: number; y: number; z: number; yaw?: number }>,
+    count: number,
+    playerPos?: THREE.Vector3,
+  ): number => {
+    if (!perches.length || count <= 0) return 0;
+    const candidates = perches.filter(
+      (p) => !playerPos || Math.hypot(p.x - playerPos.x, p.z - playerPos.z) > 22,
+    );
+    const pool = candidates.length > 0 ? candidates : perches;
+    let spawned = 0;
+    const startIdx = Math.floor(rand() * pool.length);
+    for (let i = 0; i < count; i++) {
+      const perch = pool[(startIdx + i * 2) % pool.length];
+      let occupied = false;
+      for (let a = 0; a < agents.length; a++) {
+        const ag = agents[a];
+        if (ag.alive && ag.role === 'sniper' && Math.hypot(ag.x - perch.x, ag.z - perch.z) < 4) {
+          occupied = true;
+          break;
+        }
+      }
+      if (occupied) continue;
+      const agent = spawnShooterAt(perch.x, perch.z, {
+        y: perch.y,
+        role: 'sniper',
+        faction: 'rival',
+        hp: 115,
+        facingYaw: perch.yaw ?? 0,
+      });
+      if (agent) spawned++;
+    }
+    return spawned;
+  };
+
   return {
     root,
     agents,
@@ -1247,6 +1328,7 @@ export function buildEnemyShooterSystem(
     applyMeleeHit,
     getAliveCount,
     getSniperExposure01: () => maxSniperExposure01,
+    spawnSniperWave,
     clearAll,
     dispose,
   };

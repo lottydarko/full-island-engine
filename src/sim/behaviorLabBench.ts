@@ -28,6 +28,13 @@ import {
   VignetteId,
   VignetteVehicleFrame,
 } from './behaviorVignettes';
+import { buildRealisticHands, type RealisticHandsRig } from '../fps/hands';
+import {
+  getNextJailGuard,
+  makeJailVariantId,
+  parseJailVariantId,
+} from './jailEscapeOutcomeMatrix';
+import type { JailInmateFpvAction } from './jailEscapeVignette';
 
 export type BenchTimeOfDay = 'day' | 'night';
 export type BenchCameraPreset = 'wide' | 'two_shot' | 'close' | 'first_person';
@@ -58,6 +65,7 @@ export interface BehaviorLabSnapshot {
   beat: VignetteBeatInfo;
   actors: BenchProjectedActorTag[];
   contextLost: boolean;
+  shiftChangeNotice?: string | null;
 }
 
 interface StagedActor {
@@ -209,6 +217,33 @@ export class BehaviorLabBench {
 
   private tailCoverGroup: THREE.Group;
   private squareOffCoverGroup: THREE.Group;
+  private streetStageGroup = new THREE.Group();
+  private cellBlockGroup!: THREE.Group;
+  private cellSouthWall!: THREE.Mesh;
+  private corridorSouthWall!: THREE.Mesh;
+  private cellDoorPivot!: THREE.Group;
+  private cellHatchPivot!: THREE.Group;
+  private exitDoorPivot!: THREE.Group;
+  private cellFloodMesh!: THREE.Mesh;
+  private cellSmokeSprites: { sprite: THREE.Sprite; seed: number }[] = [];
+  private cellLight!: THREE.PointLight;
+  private corridorLight!: THREE.PointLight;
+
+  // First-person inmate kit hands (from src/fps/hands.ts, read-only)
+  private kitHands: RealisticHandsRig;
+  private kitLeftRestPos = new THREE.Vector3();
+  private kitLeftRestQuat = new THREE.Quaternion();
+  private kitRightRestPos = new THREE.Vector3();
+  private kitRightRestQuat = new THREE.Quaternion();
+  private kitOverhandQuat = new THREE.Quaternion();
+  private kitMagQuat = new THREE.Quaternion();
+  private kitTmpOffset = new THREE.Vector3();
+  private kitTmpQuat = new THREE.Quaternion();
+  private kitTmpEuler = new THREE.Euler();
+
+  private shiftChangeNotice: string | null = null;
+  private shiftChangeNoticeUntil = 0;
+
   private latestVehicleFrame: VignetteVehicleFrame | null = null;
 
   // Zero-GC scratch buffers for collision solver & 1st-person eye camera
@@ -420,14 +455,30 @@ export class BehaviorLabBench {
     // Detailed Futuristic Black Van rig with real openable sliding door, interior bay & subtle LED glow
     this.buildFuturisticVan();
 
-    // Build Kaluga street bench stage + Tail cover props + Square-Off opposing firefight cover barriers
+    // Build Kaluga street bench stage + Tail cover props + Square-Off opposing firefight cover barriers + Jail Escape cell block
+    this.stageRoot.add(this.streetStageGroup);
     this.lampBulbMat = this.buildStageGeometry();
     this.tailCoverGroup = this.buildTailCoverProps();
     this.tailCoverGroup.visible = false;
-    this.stageRoot.add(this.tailCoverGroup);
+    this.streetStageGroup.add(this.tailCoverGroup);
     this.squareOffCoverGroup = this.buildSquareOffCoverProps();
     this.squareOffCoverGroup.visible = false;
-    this.stageRoot.add(this.squareOffCoverGroup);
+    this.streetStageGroup.add(this.squareOffCoverGroup);
+
+    this.buildCellBlockStage();
+    this.cellBlockGroup.visible = false;
+    this.stageRoot.add(this.cellBlockGroup);
+
+    // First-person unarmed kit hands (mounted to camera for Jail Escape 1st-person POV)
+    this.kitHands = buildRealisticHands('tan', this.renderer.capabilities.getMaxAnisotropy());
+    this.kitHands.setStance('unarmed');
+    this.kitHands.getLeftHandRestPose(this.kitLeftRestPos, this.kitLeftRestQuat);
+    this.kitHands.getRightHandRestPose(this.kitRightRestPos, this.kitRightRestQuat);
+    this.kitHands.getReloadHandQuat('overhandPinch', this.kitOverhandQuat);
+    this.kitHands.getReloadHandQuat('magGrip', this.kitMagQuat);
+    this.kitHands.root.visible = false;
+    this.camera.add(this.kitHands.root);
+    this.scene.add(this.camera);
 
     // Falling snow particles
     const snowCount = 260;
@@ -915,19 +966,19 @@ export class BehaviorLabBench {
     const road = new THREE.Mesh(new THREE.PlaneGeometry(36, 26), roadMat);
     road.rotation.x = -Math.PI * 0.5;
     road.receiveShadow = true;
-    this.stageRoot.add(road);
+    this.streetStageGroup.add(road);
 
     // Raised winter sidewalk along north (-Z) edge
     const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(36, 0.14, 7.5), sidewalkMat);
     sidewalk.position.set(0, 0.05, -6.2);
     sidewalk.receiveShadow = true;
-    this.stageRoot.add(sidewalk);
+    this.streetStageGroup.add(sidewalk);
 
     // Subtle snow drifts at curb & far background
     const snowBank = new THREE.Mesh(new THREE.BoxGeometry(36, 0.08, 1.1), snowMat);
     snowBank.position.set(0, 0.03, -2.55);
     snowBank.receiveShadow = true;
-    this.stageRoot.add(snowBank);
+    this.streetStageGroup.add(snowBank);
 
     // Soviet concrete bollards along curb
     const bollardGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.72, 10);
@@ -937,44 +988,44 @@ export class BehaviorLabBench {
       bollard.position.set(bx, 0.4, -2.95);
       bollard.castShadow = true;
       bollard.receiveShadow = true;
-      this.stageRoot.add(bollard);
+      this.streetStageGroup.add(bollard);
     }
 
     // Streetlamp post
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 4.6, 10), metalMat);
     pole.position.set(-2.6, 2.3, -3.2);
     pole.castShadow = true;
-    this.stageRoot.add(pole);
+    this.streetStageGroup.add(pole);
 
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.95), metalMat);
     arm.position.set(-2.6, 4.52, -2.78);
-    this.stageRoot.add(arm);
+    this.streetStageGroup.add(arm);
 
     const lampHead = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.1, 0.36), metalMat);
     lampHead.position.set(-2.6, 4.48, -2.42);
-    this.stageRoot.add(lampHead);
+    this.streetStageGroup.add(lampHead);
 
     const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 0.28), bulbMat);
     bulb.position.set(-2.6, 4.42, -2.42);
-    this.stageRoot.add(bulb);
+    this.streetStageGroup.add(bulb);
 
     // Park / bus-stop bench on sidewalk
     const benchSeat = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.06, 0.48), woodMat);
     benchSeat.position.set(2.4, 0.48, -3.55);
     benchSeat.castShadow = true;
     benchSeat.receiveShadow = true;
-    this.stageRoot.add(benchSeat);
+    this.streetStageGroup.add(benchSeat);
 
     const benchBack = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.42, 0.05), woodMat);
     benchBack.position.set(2.4, 0.72, -3.76);
     benchBack.rotation.x = -0.14;
     benchBack.castShadow = true;
-    this.stageRoot.add(benchBack);
+    this.streetStageGroup.add(benchBack);
 
     for (const lx of [1.7, 3.1]) {
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.44, 0.44), metalMat);
       leg.position.set(lx, 0.24, -3.55);
-      this.stageRoot.add(leg);
+      this.streetStageGroup.add(leg);
     }
 
     // Subtle background Soviet building silhouette wall so actors frame against winter concrete
@@ -988,9 +1039,236 @@ export class BehaviorLabBench {
     const backFacade = new THREE.Mesh(new THREE.BoxGeometry(28, 9.5, 2.2), wallMat);
     backFacade.position.set(0, 4.75, -10.8);
     backFacade.receiveShadow = true;
-    this.stageRoot.add(backFacade);
+    this.streetStageGroup.add(backFacade);
 
     return bulbMat;
+  }
+
+  private buildCellBlockStage(): void {
+    // Layout & palette matched to island2_GridPrisonAndGhettos.ts prison_block
+    const g = new THREE.Group();
+    this.cellBlockGroup = g;
+
+    const concreteWallMat = new THREE.MeshStandardMaterial({
+      map: this.textures.concreteWeatheredMap,
+      bumpMap: this.textures.concreteBump,
+      bumpScale: 0.04,
+      color: '#6e7680',
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: this.textures.concreteWeatheredMap,
+      bumpMap: this.textures.concreteBump,
+      bumpScale: 0.02,
+      color: '#4e545c',
+      roughness: 0.62,
+      metalness: 0.08,
+    });
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: '#2c3540',
+      roughness: 0.42,
+      metalness: 0.72,
+    });
+    const rustSteelMat = new THREE.MeshStandardMaterial({
+      color: '#4f3a31',
+      roughness: 0.68,
+      metalness: 0.55,
+    });
+    const alertRedMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: new THREE.Color('#ff1e2d'),
+      emissiveIntensity: 1.7,
+      roughness: 0.25,
+    });
+    const fixtureMat = new THREE.MeshStandardMaterial({
+      color: '#d9ecff',
+      emissive: new THREE.Color('#9ec5ea'),
+      emissiveIntensity: 1.35,
+      roughness: 0.25,
+    });
+    const floodMat = new THREE.MeshStandardMaterial({
+      color: '#1b313b',
+      roughness: 0.08,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.disposables.push(
+      concreteWallMat,
+      floorMat,
+      steelMat,
+      rustSteelMat,
+      alertRedMat,
+      fixtureMat,
+      floodMat
+    );
+
+    const addBox = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      mat: THREE.Material,
+      cast = true
+    ): THREE.Mesh => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      this.disposables.push(geo);
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = cast;
+      m.receiveShadow = true;
+      g.add(m);
+      return m;
+    };
+
+    // Floors: Cell 3 [-2.5..0.6, -1.85..1.85] + Corridor [0.6..12.4, -1.55..1.55] + alcoves
+    addBox(3.2, 0.08, 3.8, -0.95, -0.02, 0, floorMat, false);
+    addBox(11.9, 0.08, 3.2, 6.55, -0.02, 0, floorMat, false);
+    addBox(1.4, 0.08, 0.9, 3.85, -0.02, -1.85, floorMat, false);
+    addBox(1.4, 0.08, 0.9, 7.05, -0.02, 1.85, floorMat, false);
+
+    // Ceilings / overhead concrete ribs
+    addBox(14.9, 0.14, 3.8, 4.95, 2.95, 0, concreteWallMat, false);
+
+    // Cell 3 back wall (x = -2.48) & north wall (z = -1.85)
+    addBox(0.18, 2.9, 3.86, -2.48, 1.45, 0, concreteWallMat);
+    addBox(3.15, 2.9, 0.18, -0.92, 1.45, -1.85, concreteWallMat);
+
+    // South walls (hidden in 3rd-person camera presets for unobstructed cinematic stage view, visible in FPV!)
+    this.cellSouthWall = addBox(3.15, 2.9, 0.18, -0.92, 1.45, 1.85, concreteWallMat, false);
+    this.corridorSouthWall = addBox(10.3, 2.9, 0.18, 5.75, 1.45, 1.55, concreteWallMat, false);
+
+    // Cell 3 to Corridor bulkhead wall at x = 0.60 with 0.92m doorway (z: -0.46 .. +0.46)
+    addBox(0.18, 2.9, 1.38, 0.60, 1.45, -1.16, concreteWallMat);
+    addBox(0.18, 2.9, 1.38, 0.60, 1.45, 1.16, concreteWallMat);
+    addBox(0.20, 0.78, 0.94, 0.60, 2.51, 0, concreteWallMat);
+
+    // Cell 3 furnishings: steel bunk (-1.78, -1.32) & sink/pipe corner (-1.85, 1.25)
+    addBox(1.15, 0.08, 0.72, -1.78, 0.46, -1.36, steelMat);
+    addBox(0.08, 0.46, 0.68, -2.28, 0.23, -1.36, steelMat);
+    addBox(0.08, 0.46, 0.68, -1.26, 0.23, -1.36, steelMat);
+    addBox(0.46, 0.14, 0.44, -2.14, 0.78, 1.35, steelMat);
+    addBox(0.12, 0.78, 0.12, -2.26, 0.39, 1.35, rustSteelMat);
+
+    // Corridor north wall with Alcove 1 recess (x = 3.2..4.4, z = -2.15)
+    addBox(2.6, 2.9, 0.18, 1.9, 1.45, -1.55, concreteWallMat);
+    addBox(1.3, 2.9, 0.18, 3.85, 1.45, -2.18, concreteWallMat);
+    addBox(0.18, 2.9, 0.78, 3.2, 1.45, -1.86, concreteWallMat);
+    addBox(0.18, 2.9, 0.78, 4.48, 1.45, -1.86, concreteWallMat);
+    addBox(6.4, 2.9, 0.18, 7.65, 1.45, -1.55, concreteWallMat);
+
+    // Steel structural pillars along corridor
+    for (const px of [2.4, 5.4, 8.4]) {
+      addBox(0.24, 2.9, 0.24, px, 1.45, -1.42, steelMat);
+    }
+
+    // East Exit bulkhead wall at x = 10.80 with 1.00m doorway (z: -0.50..0.50)
+    addBox(0.20, 2.9, 1.08, 10.80, 1.45, -1.04, concreteWallMat);
+    addBox(0.20, 2.9, 1.08, 10.80, 1.45, 1.04, concreteWallMat);
+    addBox(0.22, 0.74, 1.02, 10.80, 2.53, 0, concreteWallMat);
+    addBox(0.24, 0.16, 0.42, 10.74, 2.26, 0, alertRedMat, false);
+
+    // Animated Cell 3 Steel Door + Food/Look Hatch at x = 0.60
+    this.cellDoorPivot = new THREE.Group();
+    this.cellDoorPivot.position.set(0.60, 0, -0.46);
+    g.add(this.cellDoorPivot);
+
+    const addDoorPart = (
+      parent: THREE.Object3D,
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      mat: THREE.Material
+    ) => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      this.disposables.push(geo);
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      parent.add(m);
+    };
+
+    // Lower solid steel door panel (y: 0..1.32), upper side stiles around hatch (y: 1.32..1.64), top panel (y: 1.64..2.12)
+    addDoorPart(this.cellDoorPivot, 0.08, 1.32, 0.90, 0, 0.66, 0.46, steelMat);
+    addDoorPart(this.cellDoorPivot, 0.08, 0.48, 0.90, 0, 1.88, 0.46, steelMat);
+    addDoorPart(this.cellDoorPivot, 0.08, 0.32, 0.28, 0, 1.48, 0.15, steelMat);
+    addDoorPart(this.cellDoorPivot, 0.08, 0.32, 0.28, 0, 1.48, 0.77, steelMat);
+    // Riveted steel frame cross-bar & deadbolt handle
+    addDoorPart(this.cellDoorPivot, 0.11, 0.08, 0.88, 0, 1.05, 0.46, rustSteelMat);
+    addDoorPart(this.cellDoorPivot, 0.14, 0.05, 0.16, 0.02, 1.05, 0.78, alertRedMat);
+
+    // Animated Steel Hatch Flap inside the door opening (y = 1.48, width = 0.34)
+    this.cellHatchPivot = new THREE.Group();
+    this.cellHatchPivot.position.set(0.03, 1.33, 0.46);
+    this.cellDoorPivot.add(this.cellHatchPivot);
+    addDoorPart(this.cellHatchPivot, 0.05, 0.30, 0.34, 0, 0.15, 0, rustSteelMat);
+
+    // Animated East Exit Door at x = 10.80
+    this.exitDoorPivot = new THREE.Group();
+    this.exitDoorPivot.position.set(10.80, 0, -0.50);
+    g.add(this.exitDoorPivot);
+    addDoorPart(this.exitDoorPivot, 0.09, 2.16, 0.98, 0, 1.08, 0.50, steelMat);
+    addDoorPart(this.exitDoorPivot, 0.12, 0.10, 0.86, 0, 1.04, 0.50, rustSteelMat);
+
+    // Expanding Cell Flood Water Sheet
+    const floodGeo = new THREE.PlaneGeometry(3.2, 2.8);
+    floodGeo.rotateX(-Math.PI * 0.5);
+    this.disposables.push(floodGeo);
+    this.cellFloodMesh = new THREE.Mesh(floodGeo, floodMat);
+    this.cellFloodMesh.position.set(-0.9, 0.015, 0.35);
+    this.cellFloodMesh.visible = false;
+    g.add(this.cellFloodMesh);
+
+    // Smoke sprite pool inside Cell 3
+    const smokeCanvas = document.createElement('canvas');
+    smokeCanvas.width = 64;
+    smokeCanvas.height = 64;
+    const sctx = smokeCanvas.getContext('2d')!;
+    const sg = sctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+    sg.addColorStop(0, 'rgba(190, 198, 206, 0.62)');
+    sg.addColorStop(0.55, 'rgba(130, 138, 146, 0.32)');
+    sg.addColorStop(1, 'rgba(90, 96, 102, 0)');
+    sctx.fillStyle = sg;
+    sctx.fillRect(0, 0, 64, 64);
+    const smokeTex = new THREE.CanvasTexture(smokeCanvas);
+    smokeTex.colorSpace = THREE.SRGBColorSpace;
+    this.disposables.push(smokeTex);
+
+    for (let i = 0; i < 12; i++) {
+      const smMat = new THREE.SpriteMaterial({
+        map: smokeTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      this.disposables.push(smMat);
+      const sp = new THREE.Sprite(smMat);
+      sp.visible = false;
+      g.add(sp);
+      this.cellSmokeSprites.push({ sprite: sp, seed: i * 0.73 });
+    }
+
+    // Overhead fluorescent ceiling strips & motivated point lights (shadowless for 60fps)
+    for (const fx of [-0.9, 2.8, 6.2, 9.4]) {
+      addBox(0.95, 0.05, 0.22, fx, 2.85, 0, fixtureMat, false);
+    }
+    this.cellLight = new THREE.PointLight('#c6dbf0', 2.4, 7.5, 1.5);
+    this.cellLight.position.set(-0.85, 2.55, 0);
+    this.cellLight.castShadow = false;
+    g.add(this.cellLight);
+
+    this.corridorLight = new THREE.PointLight('#b4cde6', 2.2, 13.0, 1.4);
+    this.corridorLight.position.set(5.4, 2.55, 0);
+    this.corridorLight.castShadow = false;
+    g.add(this.corridorLight);
   }
 
   private buildTailCoverProps(): THREE.Group {
@@ -1207,10 +1485,26 @@ export class BehaviorLabBench {
     }
     ringGeo.dispose();
 
+    const prevVignetteId = this.vignetteId;
+    const isJail = def.id === 'the_jail_escape';
+    this.streetStageGroup.visible = !isJail;
+    this.cellBlockGroup.visible = isJail;
+    this.snowPoints.visible = !isJail;
     this.tailCoverGroup.visible = def.id === 'the_tail';
     this.squareOffCoverGroup.visible = def.id === 'square_off';
+    if (!isJail) {
+      this.shiftChangeNotice = null;
+      this.kitHands.root.visible = false;
+    }
+
     if (this.variantId === 'snatch_player_fpv') {
       this.applyCameraPreset('first_person', true);
+    } else if (isJail) {
+      if (prevVignetteId !== 'the_jail_escape') {
+        this.applyCameraPreset('first_person', true);
+      } else {
+        this.applyCameraPreset(this.cameraPreset, true);
+      }
     } else if (
       def.id === 'the_drive_by' ||
       def.id === 'the_van_snatch' ||
@@ -1227,6 +1521,15 @@ export class BehaviorLabBench {
 
   public setVariant(variantId: string): void {
     this.loadVignette(this.vignetteId, variantId);
+  }
+
+  public triggerShiftChange(): void {
+    if (this.vignetteId !== 'the_jail_escape') return;
+    const { lureId, guardId } = parseJailVariantId(this.variantId);
+    const nextGuard = getNextJailGuard(guardId);
+    this.shiftChangeNotice = `Shift Change → ${nextGuard.label} takes the shift (read reset)`;
+    this.shiftChangeNoticeUntil = performance.now() + 4200;
+    this.loadVignette('the_jail_escape', makeJailVariantId(lureId, nextGuard.id));
   }
 
   public replay(): void {
@@ -1280,7 +1583,11 @@ export class BehaviorLabBench {
   public applyCameraPreset(preset: BenchCameraPreset, immediate = false): void {
     this.cameraPreset = preset;
     if (preset === 'wide') {
-      if (this.vignetteId === 'square_off') {
+      if (this.vignetteId === 'the_jail_escape') {
+        this.targetOrbitYaw = 0.06;
+        this.targetOrbitPitch = 0.38;
+        this.targetOrbitDist = 11.4;
+      } else if (this.vignetteId === 'square_off') {
         this.targetOrbitYaw = 0.08;
         this.targetOrbitPitch = 0.24;
         this.targetOrbitDist = 11.8;
@@ -1290,12 +1597,18 @@ export class BehaviorLabBench {
         this.targetOrbitDist = 9.2;
       }
     } else if (preset === 'two_shot') {
-      this.targetOrbitYaw = 0.24;
-      this.targetOrbitPitch = 0.21;
-      this.targetOrbitDist = 5.6;
+      if (this.vignetteId === 'the_jail_escape') {
+        this.targetOrbitYaw = 0.20;
+        this.targetOrbitPitch = 0.26;
+        this.targetOrbitDist = 5.4;
+      } else {
+        this.targetOrbitYaw = 0.24;
+        this.targetOrbitPitch = 0.21;
+        this.targetOrbitDist = 5.6;
+      }
     } else if (preset === 'close') {
-      this.targetOrbitYaw = 0.42;
-      this.targetOrbitPitch = 0.15;
+      this.targetOrbitYaw = this.vignetteId === 'the_jail_escape' ? 0.34 : 0.42;
+      this.targetOrbitPitch = 0.18;
       this.targetOrbitDist = 3.15;
     }
     if (immediate) {
@@ -1439,15 +1752,58 @@ export class BehaviorLabBench {
     const centerSumX = focusActors.reduce((acc, a) => acc + a.x, 0);
     const centerSumZ = focusActors.reduce((acc, a) => acc + a.z, 0);
     const count = Math.max(1, focusActors.length);
-    this._focusTarget.set(
-      centerSumX / count,
-      1.02,
-      res.vehicles && res.vehicles.length > 0
-        ? -0.6
-        : def.id === 'the_tail'
-        ? -2.9
-        : centerSumZ / count
-    );
+    const jail = res.beat.jailStage;
+    if (jail) {
+      const inm = frameById.get('inmate');
+      this._focusTarget.set(
+        inm && inm.x > 1.2 ? THREE.MathUtils.clamp(inm.x, 0, 8.5) : 0.65,
+        1.1,
+        0
+      );
+      this.cellDoorPivot.rotation.y = jail.doorOpen * (Math.PI * 0.56);
+      this.cellHatchPivot.rotation.z = -jail.hatchOpen * 1.12;
+      this.exitDoorPivot.rotation.y = jail.exitDoorOpen * (Math.PI * 0.54);
+      if (jail.floodProgress > 0.01) {
+        this.cellFloodMesh.visible = true;
+        const sc = 0.18 + jail.floodProgress * 0.92;
+        this.cellFloodMesh.scale.set(sc, 1, sc);
+        this.cellFloodMesh.position.set(
+          THREE.MathUtils.lerp(-1.95, -0.35, jail.floodProgress),
+          0.015,
+          THREE.MathUtils.lerp(1.2, 0.1, jail.floodProgress)
+        );
+      } else {
+        this.cellFloodMesh.visible = false;
+      }
+      for (let s = 0; s < this.cellSmokeSprites.length; s++) {
+        const item = this.cellSmokeSprites[s];
+        if (jail.smokeProgress > 0.02) {
+          item.sprite.visible = true;
+          const phase = (t * 0.45 + item.seed) % 1;
+          item.sprite.position.set(
+            -1.45 + Math.sin(item.seed * 6 + t * 1.2) * 0.65 + phase * 0.85,
+            0.25 + phase * 2.25,
+            0.95 + Math.cos(item.seed * 5 + t * 0.9) * 0.65 - phase * 0.7
+          );
+          const sc = (0.45 + phase * 1.35) * jail.smokeProgress;
+          item.sprite.scale.set(sc, sc, 1);
+          (item.sprite.material as THREE.SpriteMaterial).opacity =
+            Math.sin(phase * Math.PI) * 0.55 * jail.smokeProgress;
+        } else {
+          item.sprite.visible = false;
+        }
+      }
+    } else {
+      this._focusTarget.set(
+        centerSumX / count,
+        1.02,
+        res.vehicles && res.vehicles.length > 0
+          ? -0.6
+          : def.id === 'the_tail'
+          ? -2.9
+          : centerSumZ / count
+      );
+    }
     this.camFocus.lerp(this._focusTarget, 0.16);
 
     // Update Drive-By sedan or Large Black Van if active in this vignette
@@ -1640,54 +1996,64 @@ export class BehaviorLabBench {
     const r = 0.26;
     const minPair = 0.54;
 
-    // 1. Static Kaluga street props & Tail cover obstacles
-    for (let i = 0; i < count; i++) {
-      if (this._colHidden[i]) continue;
-      if (this._colZ[i] < -9.45) this._colZ[i] = -9.45;
-      // Bollards & streetlamp pole
-      this.pushOutCircle(i, -5.2, -2.95, 0.14 + r);
-      this.pushOutCircle(i, 0.4, -2.95, 0.14 + r);
-      this.pushOutCircle(i, 5.4, -2.95, 0.14 + r);
-      this.pushOutCircle(i, -2.6, -3.2, 0.11 + r);
-      // Park bench AABB
-      this.pushOutAABB(i, 1.52, 3.28, -3.80, -3.30, r);
-
-      if (this.vignetteId === 'the_tail') {
-        // Kiosk body (-4.4, -3.95, size 1.80 x 1.20)
-        this.pushOutAABB(i, -5.30, -3.50, -4.55, -3.35, r);
-        // Cylindrical Poster Pillar (-0.35, -3.55, radius 0.46)
-        this.pushOutCircle(i, -0.35, -3.55, 0.46 + r);
-        // Bus Shelter Back wall & Stop Sign
-        this.pushOutAABB(i, 0.80, 4.00, -4.92, -4.76, r);
-        this.pushOutCircle(i, 4.15, -3.75, 0.09 + r);
-      } else if (this.vignetteId === 'square_off') {
-        // West Flank Cover Barriers
-        this.pushOutAABB(i, -5.96, -5.34, -1.38, 0.48, r);
-        this.pushOutAABB(i, -5.68, -5.02, 1.00, 2.50, r);
-        // East Flank Cover Barriers
-        this.pushOutAABB(i, 5.34, 5.96, -1.28, 0.58, r);
-        this.pushOutAABB(i, 5.02, 5.68, 1.00, 2.50, r);
+    if (this.vignetteId === 'the_jail_escape') {
+      for (let i = 0; i < count; i++) {
+        if (this._colHidden[i]) continue;
+        if (this._colX[i] < -2.2) this._colX[i] = -2.2;
+        if (this._colX[i] > 12.2) this._colX[i] = 12.2;
+        if (this._colZ[i] < -1.85) this._colZ[i] = -1.85;
+        if (this._colZ[i] > 1.52) this._colZ[i] = 1.52;
       }
+    } else {
+      // 1. Static Kaluga street props & Tail cover obstacles
+      for (let i = 0; i < count; i++) {
+        if (this._colHidden[i]) continue;
+        if (this._colZ[i] < -9.45) this._colZ[i] = -9.45;
+        // Bollards & streetlamp pole
+        this.pushOutCircle(i, -5.2, -2.95, 0.14 + r);
+        this.pushOutCircle(i, 0.4, -2.95, 0.14 + r);
+        this.pushOutCircle(i, 5.4, -2.95, 0.14 + r);
+        this.pushOutCircle(i, -2.6, -3.2, 0.11 + r);
+        // Park bench AABB
+        this.pushOutAABB(i, 1.52, 3.28, -3.80, -3.30, r);
 
-      // Active vehicle hull collision (respecting open sliding doorway corridor for cargo bay)
-      if (carFrame) {
-        const isVan = carFrame.vehicleType === 'van';
-        if (isVan) {
-          const doorOpen = (carFrame.vanDoorOpen ?? 0) > 0.35;
-          const inDoorCorridor =
-            doorOpen &&
-            this._colX[i] >= carFrame.x - 1.02 &&
-            this._colX[i] <= carFrame.x + 0.32 &&
-            this._colZ[i] >= carFrame.z - 1.35 &&
-            this._colZ[i] <= carFrame.z + 0.85;
-          if (!inDoorCorridor) {
-            this.pushOutAABB(i, carFrame.x - 2.50, carFrame.x + 2.40, carFrame.z - 1.04, carFrame.z + 1.04, r);
+        if (this.vignetteId === 'the_tail') {
+          // Kiosk body (-4.4, -3.95, size 1.80 x 1.20)
+          this.pushOutAABB(i, -5.30, -3.50, -4.55, -3.35, r);
+          // Cylindrical Poster Pillar (-0.35, -3.55, radius 0.46)
+          this.pushOutCircle(i, -0.35, -3.55, 0.46 + r);
+          // Bus Shelter Back wall & Stop Sign
+          this.pushOutAABB(i, 0.80, 4.00, -4.92, -4.76, r);
+          this.pushOutCircle(i, 4.15, -3.75, 0.09 + r);
+        } else if (this.vignetteId === 'square_off') {
+          // West Flank Cover Barriers
+          this.pushOutAABB(i, -5.96, -5.34, -1.38, 0.48, r);
+          this.pushOutAABB(i, -5.68, -5.02, 1.00, 2.50, r);
+          // East Flank Cover Barriers
+          this.pushOutAABB(i, 5.34, 5.96, -1.28, 0.58, r);
+          this.pushOutAABB(i, 5.02, 5.68, 1.00, 2.50, r);
+        }
+
+        // Active vehicle hull collision (respecting open sliding doorway corridor for cargo bay)
+        if (carFrame) {
+          const isVan = carFrame.vehicleType === 'van';
+          if (isVan) {
+            const doorOpen = (carFrame.vanDoorOpen ?? 0) > 0.35;
+            const inDoorCorridor =
+              doorOpen &&
+              this._colX[i] >= carFrame.x - 1.02 &&
+              this._colX[i] <= carFrame.x + 0.32 &&
+              this._colZ[i] >= carFrame.z - 1.35 &&
+              this._colZ[i] <= carFrame.z + 0.85;
+            if (!inDoorCorridor) {
+              this.pushOutAABB(i, carFrame.x - 2.50, carFrame.x + 2.40, carFrame.z - 1.04, carFrame.z + 1.04, r);
+            } else {
+              // Clamp safely inside hollow cargo bay bulkhead & rear wall
+              if (this._colZ[i] > carFrame.z + 0.72) this._colZ[i] = carFrame.z + 0.72;
+            }
           } else {
-            // Clamp safely inside hollow cargo bay bulkhead & rear wall
-            if (this._colZ[i] > carFrame.z + 0.72) this._colZ[i] = carFrame.z + 0.72;
+            this.pushOutAABB(i, carFrame.x - 2.35, carFrame.x + 2.35, carFrame.z - 0.96, carFrame.z + 0.96, r);
           }
-        } else {
-          this.pushOutAABB(i, carFrame.x - 2.35, carFrame.x + 2.35, carFrame.z - 0.96, carFrame.z + 0.96, r);
         }
       }
     }
@@ -1731,11 +2097,26 @@ export class BehaviorLabBench {
       this._projVec.project(this.camera);
       const visible = this._projVec.z > -1 && this._projVec.z < 1;
       const classWeapon = resolveClassWeapon(staged.spec.npcClass);
+      const jail = res.beat.jailStage;
+      let roleLabel = staged.spec.role;
+      let archLabel = ARCHETYPE_PROFILES[staged.spec.archetype].label;
+      if (jail) {
+        if (staged.spec.id === 'guard') {
+          roleLabel = `State: ${jail.guardPatrolState}`;
+          archLabel = jail.guardPatrolState.toUpperCase();
+        } else if (staged.spec.id === 'patrol_mid') {
+          roleLabel = `State: ${jail.patrolMidState}`;
+          archLabel = jail.patrolMidState.toUpperCase();
+        } else if (staged.spec.id === 'patrol_exit') {
+          roleLabel = `State: ${jail.patrolExitState}`;
+          archLabel = jail.patrolExitState.toUpperCase();
+        }
+      }
       tags.push({
         id: staged.spec.id,
         label: staged.spec.label,
-        role: staged.spec.role,
-        archetypeLabel: ARCHETYPE_PROFILES[staged.spec.archetype].label,
+        role: roleLabel,
+        archetypeLabel: archLabel,
         weaponLabel: getWeaponDisplayLabel(classWeapon.weaponKind),
         gripLabel: getGripDisplayLabel(staged.spec.archetype, classWeapon.weaponKind),
         gunState: frame?.gunState ?? 'unarmed',
@@ -1865,10 +2246,21 @@ export class BehaviorLabBench {
 
     // Restore head visibility across cast before checking 1st-person POV
     const fpvActor = this.cameraPreset === 'first_person' ? this.getFpvSubjectActor() : undefined;
+    const isJailFpv = this.vignetteId === 'the_jail_escape' && !!fpvActor;
+    if (this.cellBlockGroup.visible) {
+      this.cellSouthWall.visible = isJailFpv;
+      this.corridorSouthWall.visible = isJailFpv;
+    }
+
     for (const actor of this.stagedActors) {
       const isFpvSubject = actor === fpvActor && actor.rig.root.visible;
-      actor.rig.head.visible = !isFpvSubject;
-      if (isFpvSubject) actor.ringMesh.visible = false;
+      if (isJailFpv && actor === fpvActor) {
+        actor.rig.root.visible = false;
+        actor.ringMesh.visible = false;
+      } else {
+        actor.rig.head.visible = !isFpvSubject;
+        if (isFpvSubject) actor.ringMesh.visible = false;
+      }
     }
 
     const desiredNear = fpvActor ? 0.05 : 0.1;
@@ -1878,18 +2270,67 @@ export class BehaviorLabBench {
     }
 
     if (fpvActor) {
-      if (fpvActor.rig.root.visible) {
-        fpvActor.rig.root.updateMatrixWorld(true);
-        this._fpvEyeWorld.copy(this._fpvEyeLocal).applyMatrix4(fpvActor.rig.head.matrixWorld);
-        this._fpvLookWorld.copy(this._fpvLookLocal).applyMatrix4(fpvActor.rig.head.matrixWorld);
-      } else if (this.vanRoot.visible) {
-        // Victim already sealed inside van bay: keep camera inside the moving van bay looking toward closed door
-        this._fpvEyeWorld.set(this.vanRoot.position.x - 0.15, 0.92, this.vanRoot.position.z + 0.12);
-        this._fpvLookWorld.set(this.vanRoot.position.x - 0.35, 0.96, this.vanRoot.position.z - 0.85);
+      if (isJailFpv && this.latestBeat.jailStage) {
+        const j = this.latestBeat.jailStage;
+        const guardActor = this.actorMap.get('guard');
+        let eyeY = 1.60;
+        let lookY = 1.48;
+        let lookX = guardActor ? guardActor.x : 0.6;
+        let lookZ = guardActor ? guardActor.z : 0.0;
+
+        if (
+          j.inmateFpvAction === 'retching_curled' ||
+          j.inmateFpvAction === 'clutching_chest' ||
+          j.inmateFpvAction === 'seizure_floor' ||
+          j.inmateFpvAction === 'playing_dead'
+        ) {
+          eyeY = j.inmateFpvAction === 'playing_dead' ? 0.34 : 0.62;
+          lookY = j.inmateFpvAction === 'playing_dead' ? 0.92 : 1.18;
+        } else if (j.inmateFpvAction === 'flood_prep' || j.inmateFpvAction === 'smoke_prep') {
+          eyeY = 0.95;
+          lookY = 0.85;
+        } else if (j.inmateFpvAction === 'drag_body') {
+          eyeY = 1.18;
+          lookY = 0.45;
+        } else if (j.inmateFpvAction === 'sneak') {
+          eyeY = 1.12;
+          lookY = 1.16;
+          lookX = fpvActor.x + Math.sin(fpvActor.yaw) * 3.5;
+          lookZ = fpvActor.z + Math.cos(fpvActor.yaw) * 3.5;
+        } else if (j.inmateFpvAction === 'silent_kill' || j.inmateFpvAction === 'hard_fight') {
+          eyeY = 1.54;
+          lookY = 1.46;
+        } else if (j.inmateFpvAction === 'banging_door' || j.inmateFpvAction === 'snitch_hatch_lean' || j.inmateFpvAction === 'small_ask') {
+          eyeY = 1.56;
+          lookY = 1.46;
+          lookX = 0.65;
+          lookZ = 0;
+        }
+
+        const driftX = Math.sin(this.timeSec * 1.45) * 0.014;
+        const driftY = Math.cos(this.timeSec * 1.1) * 0.012;
+        this._fpvEyeWorld.set(fpvActor.x + driftX, eyeY + driftY, fpvActor.z);
+        this._fpvLookWorld.set(lookX, lookY, lookZ);
+        this.camera.position.copy(this._fpvEyeWorld);
+        this.camera.lookAt(this._fpvLookWorld);
+        this.kitHands.root.visible = true;
+        this.updateJailFpvHands(dt, j.inmateFpvAction, j.inmateFpvProgress);
+      } else {
+        this.kitHands.root.visible = false;
+        if (fpvActor.rig.root.visible) {
+          fpvActor.rig.root.updateMatrixWorld(true);
+          this._fpvEyeWorld.copy(this._fpvEyeLocal).applyMatrix4(fpvActor.rig.head.matrixWorld);
+          this._fpvLookWorld.copy(this._fpvLookLocal).applyMatrix4(fpvActor.rig.head.matrixWorld);
+        } else if (this.vanRoot.visible) {
+          // Victim already sealed inside van bay: keep camera inside the moving van bay looking toward closed door
+          this._fpvEyeWorld.set(this.vanRoot.position.x - 0.15, 0.92, this.vanRoot.position.z + 0.12);
+          this._fpvLookWorld.set(this.vanRoot.position.x - 0.35, 0.96, this.vanRoot.position.z - 0.85);
+        }
+        this.camera.position.copy(this._fpvEyeWorld);
+        this.camera.lookAt(this._fpvLookWorld);
       }
-      this.camera.position.copy(this._fpvEyeWorld);
-      this.camera.lookAt(this._fpvLookWorld);
     } else {
+      this.kitHands.root.visible = false;
       // Smooth camera orbit damping
       const k = 1 - Math.exp(-10 * dt);
       this.orbitYaw += (this.targetOrbitYaw - this.orbitYaw) * k;
@@ -1912,8 +2353,111 @@ export class BehaviorLabBench {
     }
   };
 
+  private updateJailFpvHands(dt: number, action: JailInmateFpvAction, prog: number): void {
+    const t = this.timeSec;
+    this.kitHands.updateAliveMotion(dt, t, 0, 0, action !== 'idle', 0, action === 'sneak' ? 0.7 : 0.15);
+
+    this.kitHands.leftHandGroup.position.copy(this.kitLeftRestPos);
+    this.kitHands.leftHandGroup.quaternion.copy(this.kitLeftRestQuat);
+    this.kitHands.rightHandGroup.position.copy(this.kitRightRestPos);
+    this.kitHands.rightHandGroup.quaternion.copy(this.kitRightRestQuat);
+    this.kitHands.resetLeftElbowPose(0);
+    this.kitHands.resetRightElbowPose(0);
+    this.kitHands.setPickupHandPose(0, 0);
+
+    if (action === 'retching_curled') {
+      const heave = Math.sin(t * 5.2) * 0.018;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.06, 0.05 + heave, -0.18));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.07, 0.04 + heave, -0.18));
+      this.kitHands.leftHandGroup.quaternion.slerp(this.kitOverhandQuat, 0.65);
+      this.kitHands.setPickupHandPose(0.35, 0.65);
+      this.kitHands.setLeftElbowPose(-0.42, 0.18, -0.24);
+      this.kitHands.setRightElbowPose(0.42, -0.18, 0.24);
+    } else if (action === 'clutching_chest') {
+      const gasp = Math.sin(t * 7.5) * 0.012;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.09, 0.09 + gasp, -0.15));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.08, 0.08 + gasp, -0.15));
+      this.kitHands.leftHandGroup.quaternion.slerp(this.kitOverhandQuat, 0.75);
+      this.kitHands.setPickupHandPose(0.25, 0.85);
+      this.kitHands.setLeftElbowPose(-0.5, 0.25, -0.32);
+      this.kitHands.setRightElbowPose(0.5, -0.25, 0.32);
+    } else if (action === 'seizure_floor') {
+      const shake = prog < 0.68 ? Math.sin(t * 24) * 0.032 : 0;
+      const shake2 = prog < 0.68 ? Math.cos(t * 20) * 0.024 : 0;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(-0.02 + shake, 0.02 + shake2, -0.22));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(0.02 - shake, 0.02 - shake2, -0.22));
+      this.kitHands.setPickupHandPose(0.6, 0.45);
+    } else if (action === 'playing_dead') {
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(-0.05, -0.06, -0.16));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(0.05, -0.06, -0.16));
+      this.kitHands.setPickupHandPose(0.75, 0.1);
+    } else if (action === 'banging_door') {
+      const bangL = Math.max(0, Math.sin(t * 9.0));
+      const bangR = Math.max(0, -Math.sin(t * 9.0));
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.04, 0.14 + bangL * 0.04, -0.26 - bangL * 0.14));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.04, 0.14 + bangR * 0.04, -0.26 - bangR * 0.14));
+      this.kitHands.setPickupHandPose(0, 0.95);
+      this.kitHands.setLeftElbowPose(-0.46, 0.14, -0.22);
+      this.kitHands.setRightElbowPose(0.46, -0.14, 0.22);
+    } else if (action === 'crazy_shadowbox') {
+      const jabL = Math.max(0, Math.sin(t * 11.5));
+      const jabR = Math.max(0, Math.sin(t * 11.5 + 2.1));
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.05, 0.16, -0.22 - jabL * 0.18));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.05, 0.15, -0.22 - jabR * 0.18));
+      this.kitHands.setPickupHandPose(0, 0.96);
+    } else if (action === 'snitch_hatch_lean' || action === 'small_ask') {
+      const tap = action === 'small_ask' ? Math.max(0, Math.sin(t * 5.2)) * 0.06 : 0;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.02, 0.12, -0.22 - tap));
+      this.kitHands.leftHandGroup.quaternion.slerp(this.kitMagQuat, 0.72);
+      this.kitHands.setPickupHandPose(0.75, 0.25);
+    } else if (action === 'flood_prep' || action === 'smoke_prep') {
+      const fan = Math.sin(t * 6.0) * 0.04;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.04 + fan, 0.05, -0.24));
+      this.kitHands.setPickupHandPose(0.65, 0.35);
+    } else if (action === 'hands_up') {
+      // Surrender / abort hands up high in camera view with open splayed palms
+      const blend = Math.min(1, prog * 2.2);
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(-0.03 * blend, 0.26 * blend, -0.22 * blend));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(0.03 * blend, 0.26 * blend, -0.22 * blend));
+      this.kitHands.leftHandGroup.quaternion.slerp(this.kitMagQuat, 0.8 * blend);
+      this.kitHands.setDashBracePose(blend * 0.7, 0);
+      this.kitHands.setLeftElbowPose(-0.55 * blend, -0.2 * blend, -0.35 * blend);
+      this.kitHands.setRightElbowPose(0.55 * blend, 0.2 * blend, 0.35 * blend);
+    } else if (action === 'silent_kill') {
+      // Mirrors stealth_choke in fpsWeaponView.ts, slowed down & gone quiet
+      const drive = Math.sin(Math.min(1, prog * 1.15) * Math.PI * 0.85);
+      const clampPulse = 0.85 + Math.sin(prog * Math.PI * 3.5) * 0.12;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.03 * drive, 0.14 * drive, -0.32 * drive));
+      this.kitHands.leftHandGroup.quaternion.slerp(this.kitOverhandQuat, 0.82 * drive);
+      this.kitHands.setPickupHandPose(0.15, clampPulse * drive);
+      this.kitHands.setLeftElbowPose(-0.48 * drive, 0.20 * drive, -0.35 * drive);
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.08 * drive, 0.14 * drive, -0.30 * drive));
+      this.kitHands.setRightElbowPose(-0.48 * drive, -0.20 * drive, 0.35 * drive);
+    } else if (action === 'hard_fight') {
+      const punchL = Math.max(0, Math.sin(prog * Math.PI * 5.0));
+      const punchR = Math.max(0, Math.sin(prog * Math.PI * 5.0 - 1.4));
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.04, 0.15, -0.22 - punchL * 0.22));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.05, 0.14, -0.22 - punchR * 0.25));
+      this.kitHands.setPickupHandPose(0, 0.98);
+      this.kitHands.setLeftElbowPose(-0.45, 0.22, -0.28);
+      this.kitHands.setRightElbowPose(0.45, -0.22, 0.28);
+    } else if (action === 'drag_body') {
+      const pull = Math.sin(t * 4.5) * 0.03;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.05, 0.02, -0.28 + pull));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.05, 0.02, -0.28 + pull));
+      this.kitHands.leftHandGroup.quaternion.slerp(this.kitOverhandQuat, 0.8);
+      this.kitHands.setPickupHandPose(0.2, 0.92);
+    } else if (action === 'sneak') {
+      const sway = Math.sin(t * 4.0) * 0.016;
+      this.kitHands.leftHandGroup.position.add(this.kitTmpOffset.set(0.03, 0.06 + sway, -0.12));
+      this.kitHands.rightHandGroup.position.add(this.kitTmpOffset.set(-0.03, 0.06 - sway, -0.12));
+      this.kitHands.setPickupHandPose(0.55, 0.2);
+    }
+  }
+
   private getFpvSubjectActor(): StagedActor | undefined {
     return (
+      this.actorMap.get('inmate') ??
       this.actorMap.get('player') ??
       this.actorMap.get('victim') ??
       this.actorMap.get('mark') ??
@@ -1928,6 +2472,9 @@ export class BehaviorLabBench {
     if (force) {
       this.updateProjectedTags();
     }
+    if (this.shiftChangeNotice && performance.now() > this.shiftChangeNoticeUntil) {
+      this.shiftChangeNotice = null;
+    }
     this.onSnapshot({
       vignetteId: this.vignetteId,
       variantId: this.variantId,
@@ -1940,6 +2487,7 @@ export class BehaviorLabBench {
       beat: this.latestBeat,
       actors: this.latestActorTags,
       contextLost: this.contextLost,
+      shiftChangeNotice: this.shiftChangeNotice,
     });
   }
 
@@ -2008,6 +2556,7 @@ export class BehaviorLabBench {
     this.stagedActors = [];
     this.actorMap.clear();
 
+    this.kitHands.dispose();
     for (const d of this.disposables) {
       d.dispose();
     }

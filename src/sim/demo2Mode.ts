@@ -23,6 +23,7 @@ import { CIGARETTES_PER_PACK, type CigarettePickupManager } from './cigarettePic
 import type { EnemyShooterSystemHandles } from './enemyShooters';
 import type { AcousticSpace } from './arenaAudio';
 import type { CityscapeEconomySnapshot } from './cityscapeEconomy';
+import { subtitleBus } from './subtitles';
 import type {
   MeleeHandsAnimState,
   ReloadCameraJolt,
@@ -74,6 +75,11 @@ export interface DemoHudState {
   banner: string | null;
   quipRu: string | null;
   quipEn: string | null;
+  subtitleEn: string | null;
+  radioStation: string | null;
+  radioFreq: string | null;
+  radioTrack: string | null;
+  radioHudAlpha: number;
 }
 
 export interface SmokeRenderState {
@@ -182,6 +188,7 @@ export class RareDemoQuips {
     const showMs = Math.max(3000, (line.durationSec ?? 2.6) * 1000);
     const subtitleEndMs = now + showMs;
     this.current = { ru: line.ru, en: line.en, untilMs: subtitleEndMs };
+    subtitleBus.showDirect(line.en, 'player', line.durationSec ?? 3.0);
 
     // Lock out at least 2–3 full minutes AFTER this line finishes showing
     this.nextEligibleAtMs = subtitleEndMs + this.rollSilenceGapMs();
@@ -245,7 +252,8 @@ export interface Demo2DirectorHost extends DemoWeaponsHost {
   getEnemyShooters?: () => EnemyShooterSystemHandles | null;
   getCigarettePickups?: () => CigarettePickupManager | null;
   getMapId?: () => DemoMapId;
-  onUseStash?: () => void;
+  onUseStash?: () => boolean | void;
+  onRespawn?: () => void;
   onKitSoundEvent?: (payload: PlayerSoundEventPayload) => void;
   onDamageTaken?: (amount: number, remainingHealth: number) => void;
 }
@@ -383,6 +391,13 @@ export class Demo2Director {
   private overdriveActive = false;
   private comedownActive = false;
   private snipersSpawned = false;
+  private sniffActive = false;
+  private sniffTimer = 0;
+  private radioStation: string | null = null;
+  private radioFreq: string | null = null;
+  private radioTrack: string | null = null;
+  private radioHudTimer = 0;
+  private radioHudAlpha = 0;
 
   // ADS state
   private adsBlend = 0;
@@ -488,16 +503,18 @@ export class Demo2Director {
 
   private handleKeyDown = (e: KeyboardEvent) => {
     if (!this.started || this.phase === 'gameover') return;
-    if (this.inVehicle || this.hijacking) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-    if (e.code === 'KeyT' && !e.repeat) {
-      this.tryStartSmoke();
+    if (e.code === 'KeyG' && !e.repeat) {
+      this.triggerSniff();
       return;
     }
-    if (e.code === 'KeyG' && !e.repeat) {
-      this.host.onUseStash?.();
+
+    if (this.inVehicle || this.hijacking) return;
+
+    if (e.code === 'KeyT' && !e.repeat) {
+      this.tryStartSmoke();
       return;
     }
 
@@ -520,6 +537,37 @@ export class Demo2Director {
     }
   };
 
+  /** Sniff 1 stash unit [G] — works on foot and inside a vehicle. */
+  triggerSniff(): boolean {
+    const canFight = this.phase === 'combat' || this.phase === 'breather';
+    if (!this.started || !canFight || this.hijacking) return false;
+    const used = this.host.onUseStash?.();
+    if (used === false) return false;
+    this.sniffActive = true;
+    this.sniffTimer = 0;
+    this.lastActionAt = this.elapsed;
+    return true;
+  }
+
+  isSniffing(): boolean {
+    return this.sniffActive;
+  }
+
+  setRadioHudState(
+    station: string | null,
+    freq: string | null,
+    track: string | null,
+    fadeDurationSec = 3.8,
+  ): void {
+    this.radioStation = station;
+    this.radioFreq = freq;
+    this.radioTrack = track;
+    if (fadeDurationSec > 0) {
+      this.radioHudTimer = fadeDurationSec;
+      this.radioHudAlpha = 1;
+    }
+  }
+
   /** Smoke 1 cigarette from the current 7-pack for a dopamine boost (RB / T). */
   tryStartSmoke(): boolean {
     const canFight = this.phase === 'combat' || this.phase === 'breather';
@@ -534,7 +582,8 @@ export class Demo2Director {
   }
 
   addCigarettePack(packCount = 1): void {
-    this.cigarettes = Math.min(35, this.cigarettes + packCount * CIGARETTES_PER_PACK);
+    const add = Math.max(0, Math.round(packCount)) * CIGARETTES_PER_PACK;
+    this.cigarettes = Math.min(35, Math.max(0, Math.round(this.cigarettes || 0)) + add);
   }
 
   applyDopamineDelta(delta: number, maxCap = 100): void {
@@ -647,6 +696,8 @@ export class Demo2Director {
     this.vehicleMaxHp = opts.vehicleMaxHp;
     this.vehicleSpeedKmh = opts.vehicleSpeedKmh;
     this.vehiclePrompt = opts.vehiclePrompt;
+    this.host.getFpsWeaponView().setInVehicleMode(opts.inVehicle);
+    this.weapons.setInVehicleMode(opts.inVehicle);
     if (opts.inVehicle || opts.hijacking) {
       this.lmbHeld = false;
       this.rmbHeld = false;
@@ -751,6 +802,7 @@ export class Demo2Director {
   }
 
   selectSlot(n: number) {
+    if (this.inVehicle || this.hijacking) return;
     if (n === this.slot || n < 0 || n >= SLOT_COUNT) return;
     const prevKitId = SLOT_KIT_WEAPON_IDS[this.slot] ?? 'retroSmg';
     const nextKitId = SLOT_KIT_WEAPON_IDS[n] ?? 'retroSmg';
@@ -1137,6 +1189,25 @@ export class Demo2Director {
       this.padRestartWas = false;
     }
 
+    // Update radio HUD fade-out & [G] sniff left-hand animation
+    if (this.radioHudTimer > 0) {
+      this.radioHudTimer = Math.max(0, this.radioHudTimer - dt);
+      this.radioHudAlpha = THREE.MathUtils.clamp(this.radioHudTimer / 1.1, 0, 1);
+    } else {
+      this.radioHudAlpha = 0;
+    }
+
+    if (this.sniffActive) {
+      this.sniffTimer += dt;
+      const u = THREE.MathUtils.clamp(this.sniffTimer / 1.05, 0, 1);
+      this.setVehicleAnimState({ mode: 'sniff', progress01: u });
+      if (u >= 1) {
+        this.sniffActive = false;
+        this.sniffTimer = 0;
+        this.setVehicleAnimState({ mode: 'none', progress01: 0 });
+      }
+    }
+
     // Update smoking & dopamine before weapons so damageMultiplier & smokeLower apply immediately
     this.updateSmokingAndDopamine(dt, canFight);
 
@@ -1330,18 +1401,33 @@ export class Demo2Director {
     }
 
     if (this.health <= 0 && this.phase !== 'gameover') {
-      this.phase = 'gameover';
-      this.lmbHeld = false;
-      this.rmbHeld = false;
-      this.adsBlend = 0;
-      this.isSmoking = false;
-      this.weapons.setEnabled(false);
-      this.showBanner('');
-      if (document.pointerLockElement) {
-        try {
-          document.exitPointerLock();
-        } catch {
-          // ignore
+      if (this.host.getMapId?.() === 'cityscape') {
+        this.health = MAX_HEALTH;
+        this.lastHealth = MAX_HEALTH;
+        this.lowHealthQuipped = false;
+        this.isSmoking = false;
+        this.sniffActive = false;
+        this.adsBlend = 0;
+        this.lmbHeld = false;
+        this.rmbHeld = false;
+        this.dopamine = Math.max(58, this.dopamine);
+        this.recomputeDopamineModifiers();
+        this.showBanner('ВОЗВРАТ В РАЙОН');
+        this.host.onRespawn?.();
+      } else {
+        this.phase = 'gameover';
+        this.lmbHeld = false;
+        this.rmbHeld = false;
+        this.adsBlend = 0;
+        this.isSmoking = false;
+        this.weapons.setEnabled(false);
+        this.showBanner('');
+        if (document.pointerLockElement) {
+          try {
+            document.exitPointerLock();
+          } catch {
+            // ignore
+          }
         }
       }
     }
@@ -1378,11 +1464,14 @@ export class Demo2Director {
     }
 
     const quip = this.quips.active;
+    const activeSub = subtitleBus.getActive();
     const toSpawn =
       this.phase === 'combat' ? Math.max(0, this.waveTotal - this.waveSpawned) : 0;
     const alive =
       this.phase === 'combat' ? this.aliveThisWave + this.aliveShootersThisWave : 0;
-    const packLeft = this.cigarettes > 0 ? ((this.cigarettes - 1) % CIGARETTES_PER_PACK) + 1 : 0;
+    const safeCigs = Number.isFinite(this.cigarettes) ? Math.max(0, Math.round(this.cigarettes)) : 0;
+    const packSize = Number.isFinite(CIGARETTES_PER_PACK) && CIGARETTES_PER_PACK > 0 ? CIGARETTES_PER_PACK : 7;
+    const packLeft = safeCigs > 0 ? ((safeCigs - 1) % packSize) + 1 : 0;
     const econ = this.econSnap;
     return {
       phase: this.phase,
@@ -1397,9 +1486,9 @@ export class Demo2Director {
       dopamine: Math.round(this.dopamine),
       overdriveSec: econ?.overdriveSec ?? 0,
       comedownSec: econ?.comedownSec ?? 0,
-      cigarettes: this.cigarettes,
+      cigarettes: safeCigs,
       cigarettePackLeft: packLeft,
-      cigarettePackSize: CIGARETTES_PER_PACK,
+      cigarettePackSize: packSize,
       isSmoking: this.isSmoking,
       adsBlend: this.adsBlend,
       jumpCharge01: this.jumpCharge01,
@@ -1429,6 +1518,11 @@ export class Demo2Director {
         null,
       quipRu: quip?.ru ?? null,
       quipEn: quip?.en ?? null,
+      subtitleEn: activeSub?.en ?? quip?.en ?? null,
+      radioStation: this.radioStation,
+      radioFreq: this.radioFreq,
+      radioTrack: this.radioTrack,
+      radioHudAlpha: this.radioHudAlpha,
     };
   }
 

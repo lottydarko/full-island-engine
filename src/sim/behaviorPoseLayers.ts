@@ -62,7 +62,18 @@ export type InteractionPoseAction =
   | 'cover_crouch'
   | 'mid_blend_catch'
   | 'slow_glance_back'
-  | 'downed';
+  | 'downed'
+  | 'retching_curled'
+  | 'clutching_chest'
+  | 'seizure_floor'
+  | 'playing_dead'
+  | 'banging_door'
+  | 'crazy_shadowbox'
+  | 'snitch_hatch_lean'
+  | 'kneel_inspect'
+  | 'hatch_peer'
+  | 'radio_call'
+  | 'drag_body';
 
 export type BenchWeaponKind = SharedWeaponId | 'pistol' | 'none';
 
@@ -1471,6 +1482,9 @@ export function applyBehaviorPose(
       break;
     }
     case 'hands_up': {
+      // Shared open-palm surrender/check layer (Jail Escape, Police Stop, Car Discovery)
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, false, false);
       const tremble = Math.sin(elapsed * 22 + phase) * 0.025;
       rig.spine.rotation.x -= 0.05;
       rig.leftShoulder.rotation.set(-1.85 + tremble, 0.12, 0.32);
@@ -1723,6 +1737,189 @@ export function applyBehaviorPose(
       rig.rightKnee.rotation.set(0.18, 0, 0);
       rig.leftShoulder.rotation.set(-0.24, 0.1, 0.55);
       rig.rightShoulder.rotation.set(0.12, -0.15, -0.48);
+      break;
+    }
+    case 'retching_curled': {
+      // Curled on knees on floor clutching stomach and retching
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, false, false);
+      const retch = Math.max(0, Math.sin(elapsed * 4.4 + phase)) * 0.14;
+      rig.pelvis.position.set(0, 0.34, 0.05);
+      rig.pelvis.rotation.set(0.28, 0, 0.12);
+      rig.spine.rotation.set(0.74 + retch, 0.06, 0.1);
+      rig.chest.rotation.set(0.32 + retch * 0.6, 0, 0);
+      rig.neck.rotation.set(0.24 + retch, 0, 0);
+      rig.head.rotation.set(0.28 + retch, 0, 0);
+      rig.leftHip.rotation.set(-1.42, 0.16, -0.08);
+      rig.leftKnee.rotation.set(1.78, 0, 0);
+      rig.rightHip.rotation.set(-1.34, -0.16, 0.08);
+      rig.rightKnee.rotation.set(1.78, 0, 0);
+      // Right arm clutches stomach, left hand braces concrete floor
+      rig.rightShoulder.rotation.set(-0.92, -0.32, -0.38);
+      rig.rightElbow.rotation.set(-1.45, 0, 0.2);
+      rig.leftShoulder.rotation.set(-1.26, 0.12, 0.14);
+      rig.leftElbow.rotation.set(-0.24, 0, 0);
+      break;
+    }
+    case 'clutching_chest': {
+      // Gasping, clutching chest with both hands while sinking to knees
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, true, true);
+      const sink = smoothstep(0.25, 0.9, iProg);
+      const gasp = Math.sin(elapsed * 7.2 + phase) * 0.06;
+      rig.pelvis.position.set(0, THREE.MathUtils.lerp(rig.standingPelvisY - 0.06, 0.42, sink), 0);
+      rig.pelvis.rotation.set(0.18 * sink, 0, 0);
+      rig.spine.rotation.set(0.26 + 0.32 * sink + gasp, 0, 0);
+      rig.chest.rotation.set(0.16 + gasp, 0, 0);
+      rig.head.rotation.set(-0.14 + 0.25 * sink, Math.sin(elapsed * 2.1) * 0.12, 0);
+      rig.leftHip.rotation.set(-1.25 * sink, 0.1, -0.05);
+      rig.leftKnee.rotation.set(1.55 * sink, 0, 0);
+      rig.rightHip.rotation.set(-0.92 * sink, -0.1, 0.05);
+      rig.rightKnee.rotation.set(1.42 * sink, 0, 0);
+      _wSupportChest.set(-0.04, 0.09, 0.18);
+      solveChestArmIK(rig, -1, _wSupportChest, 0.252, 0.48);
+      _wSupportChest.set(0.04, 0.11, 0.18);
+      solveChestArmIK(rig, 1, _wSupportChest, 0.252, 0.48);
+      break;
+    }
+    case 'seizure_floor': {
+      // Shaking on concrete floor (iProg < 0.65), then suddenly motionless
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, true, true);
+      const convulseAmt = iProg < 0.65 ? Math.sin((iProg / 0.65) * Math.PI * 0.85) : 0;
+      const shake = Math.sin(elapsed * 26 + phase) * 0.18 * convulseAmt;
+      const shakeB = Math.cos(elapsed * 29 + phase) * 0.16 * convulseAmt;
+      rig.pelvis.position.set(0, 0.22, 0);
+      rig.pelvis.rotation.set(Math.PI * 0.46, 0.15 + shake * 0.2, 0.42 + shake * 0.35);
+      rig.spine.rotation.set(0.14 + shake * 0.4, shakeB * 0.35, 0);
+      rig.head.rotation.set(-0.18 + shakeB * 0.5, shake * 0.4, 0);
+      rig.leftHip.rotation.set(-0.34 + shake, 0.12, -0.14);
+      rig.leftKnee.rotation.set(0.55 + Math.abs(shakeB) * 0.7, 0, 0);
+      rig.rightHip.rotation.set(-0.2 + shakeB, -0.12, 0.14);
+      rig.rightKnee.rotation.set(0.42 + Math.abs(shake) * 0.7, 0, 0);
+      rig.leftShoulder.rotation.set(-0.75 + shake, 0.2, 0.42);
+      rig.leftElbow.rotation.set(-1.1 + shakeB, 0, 0);
+      rig.rightShoulder.rotation.set(-0.65 - shakeB, -0.2, -0.42);
+      rig.rightElbow.rotation.set(-1.15 - shake, 0, 0);
+      break;
+    }
+    case 'playing_dead': {
+      // Completely flat, limp, and motionless for welfare check
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, false, false);
+      rig.pelvis.position.set(0, 0.19, 0);
+      rig.pelvis.rotation.set(Math.PI * 0.495, 0.08, 0.05);
+      rig.spine.rotation.set(0.03, 0.02, 0);
+      rig.chest.rotation.set(0.02, 0, 0);
+      rig.neck.rotation.set(0.04, 0.12, 0);
+      rig.head.rotation.set(0.04, 0.16, 0.08);
+      rig.leftHip.rotation.set(-0.05, 0.08, -0.12);
+      rig.leftKnee.rotation.set(0.12, 0, 0);
+      rig.rightHip.rotation.set(-0.04, -0.1, 0.1);
+      rig.rightKnee.rotation.set(0.08, 0, 0);
+      rig.leftShoulder.rotation.set(-0.12, 0.06, 0.36);
+      rig.leftElbow.rotation.set(-0.24, 0, 0);
+      rig.rightShoulder.rotation.set(0.06, -0.06, -0.44);
+      rig.rightElbow.rotation.set(-0.18, 0, 0);
+      rig.eyelidLeft.rotation.x = 0.42;
+      rig.eyelidRight.rotation.x = 0.42;
+      break;
+    }
+    case 'banging_door': {
+      // Rhythmic pounding against steel cell door
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, true, true);
+      const poundL = Math.max(0, Math.sin(elapsed * 9.5 + phase));
+      const poundR = Math.max(0, Math.sin(elapsed * 9.5 + phase + Math.PI));
+      rig.spine.rotation.set(0.1, (poundL - poundR) * 0.08, 0);
+      rig.chest.rotation.set(0.08, (poundL - poundR) * 0.08, 0);
+      rig.leftShoulder.rotation.set(-1.28 - poundL * 0.35, 0.14, 0.12);
+      rig.leftElbow.rotation.set(-1.15 + poundL * 0.72, 0, -0.12);
+      rig.rightShoulder.rotation.set(-1.28 - poundR * 0.35, -0.14, -0.12);
+      rig.rightElbow.rotation.set(-1.15 + poundR * 0.72, 0, 0.12);
+      break;
+    }
+    case 'crazy_shadowbox': {
+      // Fighting an invisible cellmate in empty air
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, true, true);
+      const swL = Math.sin(elapsed * 11.2 + phase);
+      const swR = Math.cos(elapsed * 10.6 + phase);
+      rig.pelvis.position.y -= 0.05;
+      rig.spine.rotation.set(0.18, swL * 0.28, swR * 0.08);
+      rig.chest.rotation.y += swL * 0.24;
+      rig.head.rotation.set(-0.06, -swL * 0.22, 0.06 * swR);
+      rig.leftShoulder.rotation.set(-1.18 - Math.max(0, swL) * 0.48, 0.18, 0.2);
+      rig.leftElbow.rotation.set(-1.35 + Math.max(0, swL) * 1.05, 0, -0.16);
+      rig.rightShoulder.rotation.set(-1.14 - Math.max(0, swR) * 0.52, -0.18, -0.2);
+      rig.rightElbow.rotation.set(-1.38 + Math.max(0, swR) * 1.1, 0, 0.16);
+      break;
+    }
+    case 'snitch_hatch_lean': {
+      // Leaning quietly close to the eye-level cell door hatch
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, false, false);
+      rig.spine.rotation.set(0.16, -0.12, 0);
+      rig.neck.rotation.set(-0.08, 0.08, 0);
+      rig.head.rotation.set(-0.08, 0.1, 0);
+      rig.rightShoulder.rotation.set(-0.96, -0.18, -0.14);
+      rig.rightElbow.rotation.set(-1.32, 0, 0.16);
+      rig.leftShoulder.rotation.set(-0.42, 0.14, 0.08);
+      rig.leftElbow.rotation.set(-0.85, 0, -0.1);
+      break;
+    }
+    case 'kneel_inspect': {
+      // Guard cautiously kneels to inspect collapsed inmate (Soft / Rookie / Scared)
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, false, false);
+      const reach = Math.sin(Math.min(1, iProg) * Math.PI * 0.7) * 0.16;
+      rig.pelvis.position.set(0, 0.48, 0.04);
+      rig.pelvis.rotation.set(0.12, 0, 0);
+      rig.spine.rotation.set(0.46, 0, 0);
+      rig.chest.rotation.set(0.22, 0, 0);
+      rig.head.rotation.set(0.28, 0, 0);
+      rig.leftHip.rotation.set(-1.26, 0.12, -0.05);
+      rig.leftKnee.rotation.set(1.48, 0, 0);
+      rig.rightHip.rotation.set(0.12, -0.08, 0.05);
+      rig.rightKnee.rotation.set(1.52, 0, 0);
+      rig.rightShoulder.rotation.set(-1.24 - reach, -0.14, -0.1);
+      rig.rightElbow.rotation.set(-0.42, 0, 0.1);
+      rig.leftShoulder.rotation.set(-0.72, 0.18, 0.12);
+      rig.leftElbow.rotation.set(-0.96, 0, -0.1);
+      break;
+    }
+    case 'hatch_peer': {
+      // Guard steps close to door hatch, leans forward squinting through the slit
+      rig.spine.rotation.set(0.18, 0, 0);
+      rig.chest.rotation.set(0.1, 0, 0);
+      rig.neck.rotation.set(-0.08, 0, 0);
+      rig.head.rotation.set(-0.06, Math.sin(elapsed * 1.9 + phase) * 0.12, 0);
+      rig.leftShoulder.rotation.set(-0.86, 0.24, 0.18);
+      rig.leftElbow.rotation.set(-1.42, 0, -0.2);
+      break;
+    }
+    case 'radio_call': {
+      // Guard keys shoulder radio mic on left collar while keeping right hand near weapon/belt
+      rig.spine.rotation.set(0.03, -0.08, 0);
+      rig.head.rotation.set(0.1, -0.16, 0.06);
+      rig.leftShoulder.rotation.set(-0.98, 0.34, 0.18);
+      rig.leftElbow.rotation.set(-1.72, 0, -0.22);
+      rig.leftHandGrp.rotation.set(0.1, 0.24, 0);
+      setHandGripMeshes(rig, gear?.weaponMesh ? true : false, true);
+      break;
+    }
+    case 'drag_body': {
+      // Crouched backward two-hand collar drag clearing body out of cell threshold
+      setWeaponParent(gear, false);
+      setHandGripMeshes(rig, true, true);
+      const pull = Math.sin(elapsed * 5.2 + phase) * 0.05;
+      rig.pelvis.position.y -= 0.12;
+      rig.spine.rotation.set(-0.18, 0, 0);
+      rig.chest.rotation.set(-0.1, 0, 0);
+      _wSupportChest.set(-0.17, -0.02 + pull, 0.44);
+      solveChestArmIK(rig, -1, _wSupportChest, 0.326, 0.44);
+      _wSupportChest.set(0.17, -0.02 - pull, 0.44);
+      solveChestArmIK(rig, 1, _wSupportChest, 0.326, 0.44);
       break;
     }
     case 'none':

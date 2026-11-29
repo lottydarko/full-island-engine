@@ -9,6 +9,11 @@ import {
   resolveClassWeapon,
 } from './behaviorPoseLayers';
 
+import {
+  THE_JAIL_ESCAPE,
+  type JailEscapeStageFrame,
+} from './jailEscapeVignette';
+
 export type VignetteId =
   | 'hold_up'
   | 'surround'
@@ -18,7 +23,8 @@ export type VignetteId =
   | 'the_scavenge'
   | 'the_drive_by'
   | 'the_van_snatch'
-  | 'the_tail';
+  | 'the_tail'
+  | 'the_jail_escape';
 
 export interface VignetteVariant {
   id: string;
@@ -103,6 +109,7 @@ export interface VignetteBeatInfo {
   hoodOverlayOpacity?: number;
   blackoutOpacity?: number;
   kidnapHookActive?: boolean;
+  jailStage?: JailEscapeStageFrame;
 }
 
 export interface VignetteVehicleFrame {
@@ -3235,6 +3242,7 @@ export const PHASE1_VIGNETTES: readonly VignetteDefinition[] = [
   THE_VAN_SNATCH,
   THE_TAIL,
   SQUARE_OFF,
+  THE_JAIL_ESCAPE,
 ];
 
 export function getVignetteById(id: VignetteId): VignetteDefinition {

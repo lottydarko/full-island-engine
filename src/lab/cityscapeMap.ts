@@ -9,7 +9,9 @@
 
 import * as THREE from 'three';
 import type { AcousticSpace } from '../sim/arenaAudio';
+import { createAdBillboardMaterials } from '../sim/adAssets';
 import { CollisionWorld } from '../sim/collisionWorld';
+import type { DestructibleLedgeRef } from '../sim/cityscapeDestruction';
 import type { FpsRayTarget } from '../sim/fpsBridge';
 import type { CourseBox, WallMaterialKind, WallRunCourseSpec } from './courseData';
 import { createCourseTextures } from './courseTextures';
@@ -80,6 +82,15 @@ export interface CityscapeVehicleSlot extends VehicleSpawnSlot {
   patrolLaneId?: string;
 }
 
+export interface CityscapeBombSiteSpec {
+  id: string;
+  districtLabel: string;
+  enDistrictLabel: string;
+  x: number;
+  z: number;
+  ledgeRefs: DestructibleLedgeRef[];
+}
+
 export interface CityscapeMapResult {
   courseSpec: WallRunCourseSpec;
   courseScene: CourseBuildResult;
@@ -93,6 +104,7 @@ export interface CityscapeMapResult {
   trafficLanes: readonly CityscapeTrafficLane[];
   interiors: readonly CityscapeInteriorZone[];
   friendlyAssociatePos: { x: number; y: number; z: number; yaw: number };
+  safehouseFloorPos: ReadonlyArray<{ x: number; y: number; z: number; yaw: number }>;
   supermarketCounterPos: { x: number; y: number; z: number };
   trunkDropZones: ReadonlyArray<{ id: string; label: string; x: number; y: number; z: number; family: 'voronov' | 'korsakov' | 'sokolov' }>;
   dealerSpots: readonly CityscapeNpcSlot[];
@@ -101,6 +113,7 @@ export interface CityscapeMapResult {
   vanSpawnPoints: ReadonlyArray<{ x: number; y: number; z: number; yaw: number; underground?: boolean }>;
   lootSpots: ReadonlyArray<{ x: number; y: number; z: number }>;
   skyscraperRoutes: ReadonlyArray<{ name: string; steps: ReadonlyArray<{ x: number; y: number; z: number }> }>;
+  bombSiteSpecs: readonly CityscapeBombSiteSpec[];
   bounds: typeof CITYSCAPE_BOUNDS;
 }
 
@@ -766,13 +779,18 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
   });
   addSolid(makeBox('club_bar', 34.5, 0.54, 26.5, 1.3, 1.08, 5.2, { material: 'concrete' }));
 
-  // Climbable Fire-Escape / Utility Buildings (Mid-rise rooftops you can climb OR jump onto)
+  // Climbable Fire-Escape / Utility Buildings + SAFE HOUSE 2ND FLOOR & HOSTILE FLOORS (Item 9)
   // NW Warehouse (X: -31.5, Z: -24.5, roof Y = 4.8 m)
   addSolid(makeBox('warehouse_nw', -31.5, 2.4, -24.5, 14.0, 4.8, 10.0, { material: 'brick', runnable: true, mountBandY: 1.85 }), { addTo2DCol: false });
   addSolid(makeBox('warehouse_ladder', -24.1, 2.4, -24.5, 0.9, 4.8, 2.6, { material: 'steel', climbable: true }));
-  // East-Mid Roof Annex (X: +31.5, Z: +8.0, roof Y = 4.4 m)
+  // East-Mid Roof Annex (X: +31.5, Z: +8.0, roof Y = 4.4 m) — Hostile Gang 2nd Floor
   addSolid(makeBox('annex_e', 31.5, 2.2, 8.0, 14.0, 4.4, 8.5, { material: 'concrete', runnable: true, mountBandY: 1.85 }));
   addSolid(makeBox('annex_ladder', 24.1, 2.2, 8.0, 0.9, 4.4, 2.4, { material: 'steel', climbable: true }));
+
+  // Safe House 2nd Floor Loft over SW Safe House (Y = 4.2m floor + exterior fire escape stairs/balconies)
+  addSolid(makeBox('safehouse_2f_deck', -32.0, 4.5, 26.2, 13.6, 0.6, 10.2, { material: 'concrete', zoneLabel: 'ШТАБ · 2 ЭТАЖ' }));
+  addSolid(makeBox('safehouse_2f_balcony_e', -23.8, 4.35, 26.2, 2.2, 0.35, 6.2, { material: 'steel' }));
+  addSolid(makeBox('safehouse_2f_canopy', -23.6, 2.2, 22.0, 2.4, 0.35, 2.8, { material: 'steel' }));
 
   // Street cover props (waist Jersey barriers & low-clearance crawl overhangs)
   addSolid(makeBox('street_bar_nw', -21.0, 0.44, -18.5, 3.6, 0.88, 0.75, { material: 'concrete' }), { blocksLos: false });
@@ -780,7 +798,7 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
   addSolid(makeBox('street_bar_sw', -21.0, 0.44, 18.5, 3.6, 0.88, 0.75, { material: 'concrete' }), { blocksLos: false });
   addSolid(makeBox('street_bar_se', 21.0, 0.44, 18.5, 3.6, 0.88, 0.75, { material: 'concrete' }), { blocksLos: false });
 
-  // Low-clearance crawlways (bottom Y = 0.78 m -> stand 1.78 m & crouch 1.15 m blocked, crawl 0.56 m passes cleanly & blocks overhead sniper LOS)
+  // Low-clearance crawlways
   const addCrawlOverhang = (id: string, cx: number, cz: number) => {
     addSolid(makeBox(`${id}_deck`, cx, 1.68, cz, 4.8, 1.8, 3.4, { material: 'steel' }), { blocksLos: true });
     addSolid(makeBox(`${id}_post_l`, cx - 2.2, 0.39, cz, 0.4, 0.78, 3.4, { material: 'steel' }), { blocksLos: true });
@@ -792,18 +810,77 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
   addCrawlOverhang('crawl_se', 20.5, 27.0);
 
   // =========================================================================
-  // 4. THREE TALL SKYSCRAPERS (22.6 - 25.0m) WITH PURE SKILL PARKOUR ROUTES
-  //    Main vertical skyscraper cores are NON-CLIMBABLE (runnable: false, climbable: false)
-  //    so you MUST execute the platforming/wall-run route to reach Sniper perches 4..6!
+  // 4. WALL-TO-WALL DENSE CITY BLOCKS & ARCHITECTURAL CLIMBS (ITEMS 1, 9, 30)
   // =========================================================================
+  // Perimeter & Infill City Towers filling every outer avenue & block gap so
+  // no street feels empty — textured with real facades/*.webp!
+  const infillBlocks: Array<{
+    id: string;
+    x: number;
+    z: number;
+    w: number;
+    h: number;
+    d: number;
+    facadeFile: string;
+  }> = [
+    { id: 'block_n_w1', x: -33, z: -43.5, w: 15, h: 16, d: 6.5, facadeFile: 'tex_facade_stalinka.webp' },
+    { id: 'block_n_w2', x: -13, z: -44.0, w: 12, h: 14, d: 6.0, facadeFile: 'tex_facade_panel_block.webp' },
+    { id: 'block_n_e1', x: 13, z: -44.0, w: 12, h: 18, d: 6.0, facadeFile: 'tex_facade_glass_office.webp' },
+    { id: 'block_n_e2', x: 34, z: -43.5, w: 15, h: 21, d: 6.5, facadeFile: 'tex_facade_luxury_apartments.webp' },
+    { id: 'block_s_w1', x: -34, z: 43.5, w: 14, h: 15, d: 6.5, facadeFile: 'tex_facade_ghetto_apartments.webp' },
+    { id: 'block_s_w2', x: -11, z: 44.0, w: 10, h: 12, d: 6.0, facadeFile: 'shop_arcade_facade.webp' },
+    { id: 'block_s_e1', x: 13, z: 44.0, w: 13, h: 19, d: 6.0, facadeFile: 'tex_facade_stalinka.webp' },
+    { id: 'block_s_e2', x: 34, z: 43.5, w: 15, h: 16, d: 6.5, facadeFile: 'shop_casino_elysia.webp' },
+    { id: 'block_w_1', x: -51.2, z: -26, w: 6.5, h: 18, d: 15, facadeFile: 'tex_warehouse_railyard.webp' },
+    { id: 'block_w_2', x: -51.2, z: -6, w: 6.5, h: 14, d: 16, facadeFile: 'shop_supermarket_facade.webp' },
+    { id: 'block_w_3', x: -51.2, z: 14, w: 6.5, h: 17, d: 15, facadeFile: 'tex_facade_panel_block.webp' },
+    { id: 'block_w_4', x: -51.2, z: 32, w: 6.5, h: 13, d: 12, facadeFile: 'tex_ghetto_street_level.webp' },
+    { id: 'block_e_1', x: 51.2, z: -26, w: 6.5, h: 20, d: 15, facadeFile: 'tex_facade_glass_office.webp' },
+    { id: 'block_e_2', x: 51.2, z: -6, w: 6.5, h: 16, d: 16, facadeFile: 'shop_cafe_volga.webp' },
+    { id: 'block_e_3', x: 51.2, z: 14, w: 6.5, h: 15, d: 15, facadeFile: 'tex_facade_luxury_apartments.webp' },
+    { id: 'block_e_4', x: 51.2, z: 32, w: 6.5, h: 19, d: 12, facadeFile: 'shop_club_facade_glass.webp' },
+    // Mid-block courtyard apartments connecting interiors into dense city blocks
+    { id: 'mid_nw_apt', x: -33.5, z: -33.0, w: 9.0, h: 11.5, d: 6.0, facadeFile: 'tex_ghetto_khrushchevka_brick.webp' },
+    { id: 'mid_ne_apt', x: 33.5, z: -15.5, w: 10.0, h: 12.0, d: 6.0, facadeFile: 'tex_facade_stalinka.webp' },
+    { id: 'mid_se_apt', x: 33.5, z: 14.8, w: 10.5, h: 10.5, d: 5.8, facadeFile: 'tex_luxury_street_level.webp' },
+  ];
+  const infillBoxRefs = new Map<string, CourseBox>();
+  for (const b of infillBlocks) {
+    const box = makeBox(b.id, b.x, b.h * 0.5, b.z, b.w, b.h, b.d, {
+      material: 'brick',
+      runnable: false,
+      climbable: false,
+    });
+    infillBoxRefs.set(b.id, box);
+    addSolid(box, { addTo2DCol: true, blocksLos: true });
+  }
+
+  // Three Tall Skyscrapers + Disguised Architectural Climb Routes (Balconies, Fire Escapes, AC Units, Cornices)
+  // Each ledge belongs to a building & is tracked for bomb-site destruction!
   const skyscraperRoutes: Array<{ name: string; steps: Array<{ x: number; y: number; z: number }> }> = [];
+  const destructibleLedgeBoxIdsByZone: Record<string, string[]> = {
+    site_market: ['nw_step_1_canopy', 'nw_step_2_fire', 'nw_step_4_scaf'],
+    site_club: ['annex_ladder', 'se_balcony_1', 'se_balcony_2'],
+    site_garage: ['ne_step_1_bay', 'ne_step_2_bridge', 'ne_step_3_balcony'],
+    site_station: ['sw_step_1_awning', 'sw_step_2_ledge', 'sw_step_4_ac'],
+  };
+
+  // Additional disguised multi-level building balconies (Hostile & Safe House stepped climbs!)
+  const extraArchLedges: Array<[string, number, number, number, number, number, number, WallMaterialKind]> = [
+    ['se_balcony_1', 26.5, 2.4, 15.0, 3.8, 0.45, 2.8, 'steel'],
+    ['se_balcony_2', 27.5, 5.2, 18.5, 4.2, 0.45, 3.2, 'concrete'],
+    ['se_balcony_3', 32.5, 8.0, 15.2, 4.8, 0.5, 3.8, 'concrete'],
+  ];
+  for (const [id, x, topY, z, w, h, d, mat] of extraArchLedges) {
+    addSolid(makeBox(id, x, topY - h * 0.5, z, w, h, d, { material: mat }));
+  }
 
   // --- SKYSCRAPER 1: NW TOWER (core X:-33.5, Z:-26.5, top Y=23.2m) ---
   addSolid(makeBox('sky_nw_core', -33.5, 14.0, -26.5, 8.5, 18.4, 8.5, { material: 'glass', runnable: false, climbable: false }), { addTo2DCol: false });
   const nwSteps: Array<[string, number, number, number, number, number, number, WallMaterialKind, boolean, boolean]> = [
     ['nw_step_1_canopy', -26.0, 6.8, -14.0, 4.5, 0.5, 4.2, 'steel', false, false],
     ['nw_step_2_fire', -28.0, 9.2, -19.5, 4.2, 0.5, 3.8, 'steel', false, false],
-    ['nw_step_3_wallrun', -29.2, 11.4, -22.2, 0.8, 4.0, 8.5, 'concrete', true, false], // runnable wall!
+    ['nw_step_3_wallrun', -29.2, 11.4, -22.2, 0.8, 4.0, 8.5, 'concrete', true, false],
     ['nw_step_4_scaf', -27.5, 13.0, -27.0, 3.8, 0.5, 4.2, 'steel', false, false],
     ['nw_step_5_hvac', -31.0, 15.6, -32.2, 4.2, 0.6, 3.8, 'concrete', false, false],
     ['nw_step_6_catwalk', -38.8, 18.2, -29.5, 3.6, 0.5, 5.2, 'steel', false, false],
@@ -835,7 +912,7 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     ['ne_step_4_wallrun', 33.5, 14.8, -31.2, 9.0, 4.2, 0.8, 'concrete', true, false],
     ['ne_step_5_scaf', 39.2, 16.8, -28.5, 3.6, 0.5, 4.4, 'steel', false, false],
     ['ne_step_6_bill', 39.2, 19.4, -22.2, 3.6, 0.5, 4.4, 'steel', false, false],
-    ['ne_step_7_ladder', 38.4, 22.8, -25.8, 0.9, 4.6, 2.6, 'steel', false, true], // climbable final utility rack!
+    ['ne_step_7_ladder', 38.4, 22.8, -25.8, 0.9, 4.6, 2.6, 'steel', false, true],
   ];
   for (const [id, x, topY, z, w, h, d, mat, run, clmb] of neSteps) {
     addSolid(makeBox(id, x, topY - h * 0.5, z, w, h, d, { material: mat, runnable: run, climbable: clmb, mountBandY: run ? topY - 1.5 : undefined }));
@@ -959,16 +1036,42 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
 
   // Visual street markings & road asphalt are rendered directly by ug_ceil_* street slabs (top flush at Y=0)
   const hitMeshes: THREE.Object3D[] = [];
+  const meshByBoxId = new Map<string, THREE.Mesh>();
 
-  // Render every CourseBox & track rungs
+  // Load real district facade textures from /public/assets/ads/facades/ (zero flat-color infill blocks!)
+  const texLoader = new THREE.TextureLoader();
+  const facadeMatCache = new Map<string, THREE.MeshStandardMaterial>();
+  const getFacadeMat = (file: string): THREE.MeshStandardMaterial => {
+    const existing = facadeMatCache.get(file);
+    if (existing) return existing;
+    const fTex = texLoader.load(`/assets/ads/facades/${file}`);
+    fTex.wrapS = THREE.RepeatWrapping;
+    fTex.wrapT = THREE.RepeatWrapping;
+    fTex.repeat.set(2, 3);
+    fTex.colorSpace = THREE.SRGBColorSpace;
+    fTex.anisotropy = maxAnisotropy;
+    disposables.push(fTex);
+    const mat = trackMat(new THREE.MeshStandardMaterial({
+      map: fTex,
+      roughness: 0.78,
+      metalness: 0.12,
+    }));
+    facadeMatCache.set(file, mat);
+    return mat;
+  };
+  const infillFacadeById = new Map(infillBlocks.map((b) => [b.id, b.facadeFile]));
+
+  // Render every CourseBox & track rungs + architectural details
   const rungTransforms: Array<{ x: number; y: number; z: number; rotY: number; len: number }> = [];
   for (let i = 0; i < boxes.length; i++) {
     const box = boxes[i];
     const w = box.halfExtents.x * 2;
     const h = box.halfExtents.y * 2;
     const d = box.halfExtents.z * 2;
-    const mat =
-      box.id.startsWith('ug_ceil_') || box.id.startsWith('ug_floor') || box.id.startsWith('ramp_tunnel')
+    const facadeFile = infillFacadeById.get(box.id);
+    const mat = facadeFile
+      ? getFacadeMat(facadeFile)
+      : box.id.startsWith('ug_ceil_') || box.id.startsWith('ug_floor') || box.id.startsWith('ramp_tunnel')
         ? asphaltMat
         : box.climbable ? climbMat
           : box.materialKind === 'glass' ? glassMat
@@ -986,6 +1089,7 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     mesh.name = box.id;
     group.add(mesh);
     hitMeshes.push(mesh);
+    meshByBoxId.set(box.id, mesh);
 
     if (box.runnable && box.mountBandY !== undefined) {
       const bandGeo = trackGeo(new THREE.BoxGeometry(w + 0.05, 0.3, Math.max(0.4, d - 0.8)));
@@ -1030,6 +1134,137 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     rungInst.computeBoundingSphere();
     group.add(rungInst);
   }
+
+  // =========================================================================
+  // 5B. REAL INTERIORS FURNISHING (ITEMS 4 & 25 — ZERO EMPTY SHELLS)
+  // =========================================================================
+  const shelfBoxGeo = trackGeo(new THREE.BoxGeometry(1.1, 0.32, 0.42));
+  const shelfStockMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.65 }));
+  const warmPropMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.72 }));
+  const darkMetalPropMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.65 }));
+  const neonStripMat = trackMat(new THREE.MeshStandardMaterial({
+    color: 0xe879f9,
+    emissive: new THREE.Color(0xd946ef),
+    emissiveIntensity: 2.2,
+  }));
+  const superStockPlacements: Array<[number, number, number]> = [
+    [-32.2, 1.35, -8.5], [-30.6, 1.35, -8.5], [-29.0, 1.35, -8.5],
+    [-32.2, 1.35, -3.5], [-30.6, 1.35, -3.5], [-29.0, 1.35, -3.5],
+    [-35.8, 1.25, -5.2], [-35.8, 1.25, -7.0], // cash register & cig display on counter
+  ];
+  const stockInst = new THREE.InstancedMesh(shelfBoxGeo, shelfStockMat, superStockPlacements.length);
+  const propDummy = new THREE.Object3D();
+  for (let i = 0; i < superStockPlacements.length; i++) {
+    propDummy.position.set(superStockPlacements[i][0], superStockPlacements[i][1], superStockPlacements[i][2]);
+    propDummy.rotation.set(0, 0, 0);
+    propDummy.scale.set(1, 1, 1);
+    propDummy.updateMatrix();
+    stockInst.setMatrixAt(i, propDummy.matrix);
+  }
+  stockInst.instanceMatrix.needsUpdate = true;
+  group.add(stockInst);
+
+  // Safe House bunks, gun crate, Diner stools, Garage chassis lift, Club bottles + neon tube
+  const furnitureSpecs: Array<[number, number, number, number, number, number, THREE.Material]> = [
+    [-36.5, 0.45, 29.8, 2.2, 0.9, 1.0, warmPropMat],   // Safe house bunk 1
+    [-36.5, 0.45, 22.8, 2.2, 0.9, 1.0, warmPropMat],   // Safe house bunk 2
+    [-33.2, 1.10, 25.0, 1.4, 0.25, 0.8, darkMetalPropMat], // Safe house weapon case on table
+    [-33.5, 2.95, 26.2, 3.2, 0.08, 0.14, sodiumGlowMat], // Cozy warm safe house ceiling strip
+    [-29.0, 0.55, 9.6, 0.55, 0.55, 0.55, warmPropMat], // Diner stool 1
+    [-32.0, 0.55, 9.6, 0.55, 0.55, 0.55, warmPropMat], // Diner stool 2
+    [-38.2, 0.95, 4.2, 0.9, 1.9, 0.7, neonStripMat],   // Diner jukebox
+    [33.5, 1.25, -7.8, 3.6, 0.85, 1.6, darkMetalPropMat], // Garage raised car frame on lift
+    [34.5, 1.50, 26.5, 0.5, 0.9, 4.2, neonStripMat],   // Club bar backlight
+    [37.8, 0.75, 23.0, 1.2, 1.5, 2.2, darkMetalPropMat], // Club stage speaker stack
+    [0, 1.45, -1.8, 1.8, 0.45, 0.25, darkMetalPropMat], // Lobby reception monitor bank
+  ];
+  for (const [fx, fy, fz, fw, fh, fd, fmat] of furnitureSpecs) {
+    const fm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(fw, fh, fd)), fmat);
+    fm.position.set(fx, fy, fz);
+    group.add(fm);
+  }
+
+  // =========================================================================
+  // 5C. 34 REAL BILLBOARDS DISTRIBUTED ACROSS ROOFTOPS, WALLS & STREETS (ITEM 8)
+  // =========================================================================
+  const adMats = createAdBillboardMaterials();
+  for (const am of adMats) disposables.push(am);
+  const bbGeo = trackGeo(new THREE.PlaneGeometry(7.2, 3.4));
+  const bbBackGeo = trackGeo(new THREE.BoxGeometry(7.4, 3.6, 0.18));
+  const bbSpots: Array<[number, number, number, number]> = [
+    [-33, 17.8, -40.1, 0], [-13, 15.8, -40.8, 0], [13, 19.8, -40.8, 0], [34, 22.8, -40.1, 0],
+    [-34, 16.8, 40.1, Math.PI], [-11, 13.8, 40.8, Math.PI], [13, 20.8, 40.8, Math.PI], [34, 17.8, 40.1, Math.PI],
+    [-47.8, 19.5, -26, Math.PI * 0.5], [-47.8, 15.8, -6, Math.PI * 0.5], [-47.8, 18.5, 14, Math.PI * 0.5], [-47.8, 14.5, 32, Math.PI * 0.5],
+    [47.8, 21.5, -26, -Math.PI * 0.5], [47.8, 17.5, -6, -Math.PI * 0.5], [47.8, 16.5, 14, -Math.PI * 0.5], [47.8, 20.5, 32, -Math.PI * 0.5],
+    // Rooftop & street-gantry billboards
+    [-31.5, 6.9, -19.2, 0], [31.5, 6.7, -12.8, Math.PI], [-31.5, 6.9, 12.6, 0], [31.5, 6.8, 20.2, Math.PI],
+    [0, 11.9, -13.1, 0], [0, 11.9, 13.1, Math.PI], [13.1, 11.9, 0, Math.PI * 0.5], [-13.1, 11.9, 0, -Math.PI * 0.5],
+    [-19, 8.2, -31, Math.PI * 0.25], [19, 8.2, -31, -Math.PI * 0.25], [-19, 8.2, 31, Math.PI * 0.75], [19, 8.2, 31, -Math.PI * 0.75],
+    [-33.5, 14.2, -36.1, 0], [33.5, 14.5, -18.6, Math.PI], [33.5, 13.0, 17.8, 0], [-32.0, 6.6, 31.8, Math.PI],
+    [-23.2, 6.5, -6.0, Math.PI * 0.5], [23.2, 6.5, 26.5, -Math.PI * 0.5],
+  ];
+  for (let i = 0; i < Math.min(adMats.length, bbSpots.length); i++) {
+    const [bx, by, bz, ry] = bbSpots[i];
+    const frame = new THREE.Mesh(bbBackGeo, steelMat);
+    frame.position.set(bx, by, bz);
+    frame.rotation.y = ry;
+    const face = new THREE.Mesh(bbGeo, adMats[i]);
+    face.position.set(0, 0, 0.11);
+    frame.add(face);
+    group.add(frame);
+  }
+
+  // =========================================================================
+  // 5D. INSTANCED LIT APARTMENT WINDOWS & CROSSWALKS (ITEMS 1 & 10)
+  // =========================================================================
+  const winGeo = trackGeo(new THREE.PlaneGeometry(1.1, 1.5));
+  const winMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfde68a }));
+  const winMatrices: THREE.Matrix4[] = [];
+  const winQ = new THREE.Quaternion();
+  const winP = new THREE.Vector3();
+  const winS = new THREE.Vector3(1, 1, 1);
+  const upVec = new THREE.Vector3(0, 1, 0);
+  for (let bIdx = 0; bIdx < infillBlocks.length; bIdx++) {
+    const b = infillBlocks[bIdx];
+    const facingZ = b.z < 0 ? 1 : -1;
+    const faceZ = b.z + facingZ * (b.d * 0.5 + 0.06);
+    winQ.setFromAxisAngle(upVec, facingZ > 0 ? 0 : Math.PI);
+    for (let wy = 4.2; wy < b.h - 1.5; wy += 3.1) {
+      for (let wx = -b.w * 0.35; wx <= b.w * 0.35; wx += 2.6) {
+        if (((bIdx * 7 + Math.round(wy + wx)) % 3) === 0) continue; // realistic varied lit apartments
+        winP.set(b.x + wx, wy, faceZ);
+        const m = new THREE.Matrix4().compose(winP, winQ, winS);
+        winMatrices.push(m);
+      }
+    }
+  }
+  if (winMatrices.length > 0) {
+    const winInst = new THREE.InstancedMesh(winGeo, winMat, winMatrices.length);
+    for (let i = 0; i < winMatrices.length; i++) winInst.setMatrixAt(i, winMatrices[i]);
+    winInst.instanceMatrix.needsUpdate = true;
+    group.add(winInst);
+  }
+
+  // Crosswalk stripes on street asphalt intersections
+  const cwGeo = trackGeo(new THREE.BoxGeometry(0.55, 0.015, 2.4));
+  const cwMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.72 }));
+  const cwCoords: Array<[number, number, number]> = [
+    [-18, 19, 0], [18, 19, 0], [-18, -19, 0], [18, -19, 0],
+    [-22, 0, Math.PI * 0.5], [22, 0, Math.PI * 0.5],
+  ];
+  const cwInst = new THREE.InstancedMesh(cwGeo, cwMat, cwCoords.length * 4);
+  let cwIdx = 0;
+  for (const [cx, cz, ry] of cwCoords) {
+    for (let s = -1.5; s <= 1.5; s += 1.0) {
+      propDummy.position.set(cx + (ry === 0 ? s * 1.15 : 0), 0.012, cz + (ry !== 0 ? s * 1.15 : 0));
+      propDummy.rotation.set(0, ry, 0);
+      propDummy.scale.set(1, 1, 1);
+      propDummy.updateMatrix();
+      cwInst.setMatrixAt(cwIdx++, propDummy.matrix);
+    }
+  }
+  cwInst.instanceMatrix.needsUpdate = true;
+  group.add(cwInst);
 
   // Neutral zero-branding procedural building signs (no artist names/logos!)
   const signs: Array<[string, string, string, number, number, number, number]> = [
@@ -1237,18 +1472,26 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
   ];
 
   const vehicleSlots: CityscapeVehicleSlot[] = [
+    // OPENING BEAT (Item 2): Occupied civilian car idling right in front of player spawn (-18, 0, 38) -> immediate usurp!
+    { archetype: 'sedan', paintHex: '#475569', x: -18.0, y: 0, z: 33.8, yaw: Math.PI, occupied: true, kind: 'civilian' },
     // Parked / break-in cars along curbs & Rooftop Parking
-    { archetype: 'coupe', paintHex: '#9f1239', x: -15.2, y: 0, z: 34.5, yaw: 0, occupied: false, kind: 'parked' },
+    { archetype: 'coupe', paintHex: '#9f1239', x: -13.8, y: 0, z: 34.5, yaw: 0, occupied: false, kind: 'parked' },
     { archetype: 'sedan', paintHex: '#334155', x: -25.5, y: 0, z: 16.5, yaw: Math.PI * 0.5, occupied: false, kind: 'parked' },
     { archetype: 'suv', paintHex: '#1e293b', x: 18.0, y: 0, z: 35.0, yaw: Math.PI, occupied: false, kind: 'parked' },
     { archetype: 'pickup', paintHex: '#3f6212', x: 39.0, y: 0, z: -15.5, yaw: -Math.PI * 0.5, occupied: false, kind: 'parked' },
-    { archetype: 'coupe', paintHex: '#ca8a04', x: 3.5, y: 9.6, z: 3.5, yaw: Math.PI * 0.75, occupied: false, kind: 'parked' }, // Rooftop parking muscle car!
+    { archetype: 'coupe', paintHex: '#ca8a04', x: 3.5, y: 9.6, z: 3.5, yaw: Math.PI * 0.75, occupied: false, kind: 'parked' },
     // Slow occupied enemy / turf cars (usurpable with [Y] when <= 4.5 m/s)
     { archetype: 'patrol', paintHex: '#111827', x: -18.0, y: 0, z: -8.0, yaw: 0, occupied: true, kind: 'enemy', patrolLaneId: 'street_inner_loop' },
     { archetype: 'suv', paintHex: '#374151', x: 46.0, y: 0, z: 12.0, yaw: Math.PI, occupied: true, kind: 'enemy', patrolLaneId: 'street_outer_ccw' },
-    // Ambient civilian traffic (street + 2 underground)
+    { archetype: 'patrol', paintHex: '#1f2937', x: 18.0, y: 0, z: 4.0, yaw: Math.PI, occupied: true, kind: 'enemy', patrolLaneId: 'street_inner_loop' },
+    // Higher-volume civilian traffic (Item 19)
     { archetype: 'taxi', paintHex: '#eab308', x: -46.0, y: 0, z: -18.0, yaw: Math.PI, occupied: true, kind: 'civilian', patrolLaneId: 'street_outer_ccw' },
     { archetype: 'sedan', paintHex: '#64748b', x: 12.0, y: 0, z: -38.5, yaw: -Math.PI * 0.5, occupied: true, kind: 'civilian', patrolLaneId: 'street_outer_ccw' },
+    { archetype: 'coupe', paintHex: '#7f1d1d', x: -26.0, y: 0, z: -38.5, yaw: Math.PI * 0.5, occupied: true, kind: 'civilian', patrolLaneId: 'street_outer_ccw' },
+    { archetype: 'suv', paintHex: '#0f172a', x: 38.0, y: 0, z: 38.5, yaw: Math.PI * 0.5, occupied: true, kind: 'civilian', patrolLaneId: 'street_outer_ccw' },
+    { archetype: 'taxi', paintHex: '#ca8a04', x: -46.0, y: 0, z: 12.0, yaw: 0, occupied: true, kind: 'civilian', patrolLaneId: 'street_outer_ccw' },
+    { archetype: 'sedan', paintHex: '#334155', x: 18.0, y: 0, z: -14.0, yaw: Math.PI, occupied: true, kind: 'civilian', patrolLaneId: 'street_inner_loop' },
+    { archetype: 'pickup', paintHex: '#365314', x: -4.0, y: 0, z: 16.5, yaw: -Math.PI * 0.5, occupied: true, kind: 'civilian', patrolLaneId: 'street_inner_loop' },
     { archetype: 'sedan', paintHex: '#475569', x: -33.0, y: -5.2, z: -12.0, yaw: Math.PI, occupied: true, kind: 'civilian', patrolLaneId: 'underground_loop' },
     { archetype: 'taxi', paintHex: '#ca8a04', x: 33.0, y: -5.2, z: 10.0, yaw: 0, occupied: true, kind: 'civilian', patrolLaneId: 'underground_loop' },
     // The unmarked Bratva Snatch Van
@@ -1270,11 +1513,16 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     { x: 0, y: -5.2, z: 14 },
   ];
 
+  // Dense gang turf presence + stationed enemies on upper building floors (Items 1 & 9)
   const shooterSpawnPoints: CityscapeMapResult['shooterSpawnPoints'] = [
     { x: -20, y: 0, z: -18, faction: 'voronov' },
+    { x: -22, y: 0, z: 18, faction: 'voronov' },
     { x: 20, y: 0, z: -18, faction: 'korsakov' },
-    { x: 20, y: 0, z: 18, faction: 'sokolov' },
-    { x: 26, y: -5.2, z: 0, faction: 'rival' }, // Underground shooter nest!
+    { x: 22, y: 0, z: 18, faction: 'sokolov' },
+    { x: 31.5, y: 4.4, z: 8.0, faction: 'korsakov' },   // Stationed on East-Mid 2nd floor
+    { x: -27.5, y: 6.8, z: -14.0, faction: 'rival' },    // Stationed on NW Balcony floor
+    { x: 27.5, y: 9.6, z: -21.5, faction: 'rival' },     // Stationed on NE 3rd floor
+    { x: 26, y: -5.2, z: 0, faction: 'rival' },          // Underground nest
   ];
 
   const trunkDropZones: CityscapeMapResult['trunkDropZones'] = [
@@ -1285,6 +1533,7 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
 
   const dealerSpots: CityscapeNpcSlot[] = [
     { id: 'dealer_w', x: -44.0, y: 0, z: -16.0, yaw: 1.5, label: 'СКУПЩИК (ЗАПАД)' },
+    { id: 'dealer_e', x: 43.0, y: 0, z: -22.0, yaw: -1.5, label: 'СКУПЩИК (ВОСТОК)' },
     { id: 'dealer_ug', x: -34.0, y: -5.2, z: -24.0, yaw: 0.4, label: 'ДИЛЕР (ПОДЗЕМКА)' },
   ];
 
@@ -1292,6 +1541,11 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     { id: 'buyer_1', x: -14.5, y: 0, z: 20.5, yaw: 0, label: 'ПОКУПАТЕЛЬ' },
     { id: 'buyer_2', x: 14.5, y: 0, z: -20.5, yaw: 3.1, label: 'ПОКУПАТЕЛЬ' },
     { id: 'buyer_3', x: 43.0, y: 0, z: 15.0, yaw: -1.5, label: 'ПОКУПАТЕЛЬ' },
+  ];
+
+  const safehouseFloorPos = [
+    { x: -34.5, y: 4.8, z: 25.0, yaw: 0.9 },
+    { x: -29.0, y: 4.8, z: 27.5, yaw: -1.2 },
   ];
 
   const undergroundDumpPoints = [
@@ -1315,6 +1569,65 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     { x: 0, y: -5.2, z: 0 },
   ];
 
+  const bombSiteSpecs: CityscapeBombSiteSpec[] = [
+    {
+      id: 'site_market',
+      districtLabel: 'ПРОДУКТЫ 24 · СЕВЕРО-ЗАПАД',
+      enDistrictLabel: 'Northwest Market Corner',
+      x: -22.5,
+      z: -14.5,
+      ledgeRefs: (destructibleLedgeBoxIdsByZone.site_market ?? [])
+        .map((bid): DestructibleLedgeRef | null => {
+          const b = wallBoxMap.get(bid);
+          if (!b) return null;
+          return { box: b, mesh: meshByBoxId.get(bid) ?? null, origHalfExtents: b.halfExtents.clone() };
+        })
+        .filter((r): r is DestructibleLedgeRef => r !== null),
+    },
+    {
+      id: 'site_club',
+      districtLabel: 'НОЧНОЙ КЛУБ · ЮГО-ВОСТОК',
+      enDistrictLabel: 'Club District Corner',
+      x: 22.5,
+      z: 18.0,
+      ledgeRefs: (destructibleLedgeBoxIdsByZone.site_club ?? [])
+        .map((bid): DestructibleLedgeRef | null => {
+          const b = wallBoxMap.get(bid);
+          if (!b) return null;
+          return { box: b, mesh: meshByBoxId.get(bid) ?? null, origHalfExtents: b.halfExtents.clone() };
+        })
+        .filter((r): r is DestructibleLedgeRef => r !== null),
+    },
+    {
+      id: 'site_garage',
+      districtLabel: 'АВТОСЕРВИС · ВОСТОК',
+      enDistrictLabel: 'Garage Avenue',
+      x: 22.5,
+      z: -15.5,
+      ledgeRefs: (destructibleLedgeBoxIdsByZone.site_garage ?? [])
+        .map((bid): DestructibleLedgeRef | null => {
+          const b = wallBoxMap.get(bid);
+          if (!b) return null;
+          return { box: b, mesh: meshByBoxId.get(bid) ?? null, origHalfExtents: b.halfExtents.clone() };
+        })
+        .filter((r): r is DestructibleLedgeRef => r !== null),
+    },
+    {
+      id: 'site_station',
+      districtLabel: 'ВОКЗАЛЬНАЯ ПЛОЩАДЬ · ЗАПАД',
+      enDistrictLabel: 'Vokzalnaya Crossing',
+      x: -22.5,
+      z: 15.5,
+      ledgeRefs: (destructibleLedgeBoxIdsByZone.site_station ?? [])
+        .map((bid): DestructibleLedgeRef | null => {
+          const b = wallBoxMap.get(bid);
+          if (!b) return null;
+          return { box: b, mesh: meshByBoxId.get(bid) ?? null, origHalfExtents: b.halfExtents.clone() };
+        })
+        .filter((r): r is DestructibleLedgeRef => r !== null),
+    },
+  ];
+
   return {
     courseSpec,
     courseScene,
@@ -1328,6 +1641,7 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     trafficLanes,
     interiors: CITYSCAPE_INTERIORS,
     friendlyAssociatePos: { x: -28.5, y: 0, z: 26.2, yaw: -Math.PI * 0.5 },
+    safehouseFloorPos,
     supermarketCounterPos: { x: -34.2, y: 0, z: -6.0 },
     trunkDropZones,
     dealerSpots,
@@ -1336,6 +1650,7 @@ export function buildCityscapeMap(maxAnisotropy: number): CityscapeMapResult {
     vanSpawnPoints,
     lootSpots,
     skyscraperRoutes,
+    bombSiteSpecs,
     bounds: CITYSCAPE_BOUNDS,
   };
 }

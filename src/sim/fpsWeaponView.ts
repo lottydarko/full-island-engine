@@ -186,7 +186,11 @@ export type VehicleHandsAnimMode =
   | 'break_in'
   | 'throw'
   | 'bag_skim'
-  | 'snatch_struggle';
+  | 'snatch_struggle'
+  | 'sniff'
+  | 'trunk_load'
+  | 'trunk_unload'
+  | 'carry_parcel';
 
 export interface VehicleHandsAnimState {
   mode: VehicleHandsAnimMode;
@@ -208,6 +212,7 @@ export interface FpsWeaponViewHandles {
   setSmokingLower: (lower01: number) => void;
   setHijackPull: (pull01: number) => void;
   setVehicleAnimState: (state: VehicleHandsAnimState) => void;
+  setInVehicleMode: (inCar: boolean) => void;
   setMeleeAnimState: (state: MeleeHandsAnimState) => void;
   setDamageMultiplier: (mult: number) => void;
   setParkourState: (state: Readonly<ParkourAnimState>) => void;
@@ -253,6 +258,7 @@ export function createFpsWeaponView(
 
   const useKitHands = callbacks.useKitHands === true;
   const maxAniso = callbacks.maxAnisotropy ?? 4;
+  let inVehicleMode = false;
 
   const slots: Record<SharedWeaponId, WeaponSlotView> = {} as Record<
     SharedWeaponId,
@@ -746,7 +752,12 @@ export function createFpsWeaponView(
       dt,
     );
 
-    viewRoot.visible = drawFrac > 0.02;
+    const allowInCarHands =
+      vehicleAnimMode === 'sniff' && vehicleAnimProgress > 0.01;
+    viewRoot.visible = inVehicleMode ? allowInCarHands : drawFrac > 0.02;
+    for (const key of SHARED_WEAPON_IDS) {
+      slots[key].mesh.visible = !inVehicleMode && key === currentWeaponId;
+    }
     if (!viewRoot.visible) return;
 
     const walkNorm = mode === 'onFoot' ? Math.min(1, walkSpeedKmh / 18) : 0;
@@ -1322,7 +1333,36 @@ export function createFpsWeaponView(
             .slerp(_reloadOverhandQuat, 0.72);
           kitHands.setPickupHandPose(0.55, 0.85);
           kitHands.setLeftElbowPose(-0.42, -0.18 * thrash, -0.45);
-          lockRightHandOnGrip(kitHands);
+          if (!inVehicleMode) lockRightHandOnGrip(kitHands);
+        } else if (vMode === 'sniff') {
+          const lift = Math.sin(vProg * Math.PI);
+          const inhaleBob = Math.sin(vProg * Math.PI * 3) * 0.012;
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(0.08 * lift, 0.19 * lift + inhaleBob, 0.11 * lift));
+          kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadOverhandQuat, lift * 0.9);
+          kitHands.setPickupHandPose(0.45 * lift, 0.85 * lift);
+          kitHands.setLeftElbowPose(-0.58 * lift, 0.28 * lift, -0.22 * lift);
+          if (!inVehicleMode) lockRightHandOnGrip(kitHands);
+        } else if (vMode === 'trunk_load' || vMode === 'trunk_unload') {
+          const reach = Math.sin(vProg * Math.PI);
+          const sign = vMode === 'trunk_load' ? 1 : -1;
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(-0.04, -0.04 + 0.06 * sign * reach, -0.24 * reach));
+          kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadMagQuat, reach * 0.78);
+          kitHands.setPickupHandPose(0.75 * reach, 0.85 * reach);
+          kitHands.setLeftElbowPose(-0.42 * reach, -0.12, -0.30 * reach);
+          if (!inVehicleMode) lockRightHandOnGrip(kitHands);
+        } else if (vMode === 'carry_parcel') {
+          const walkSw = Math.sin(elapsed * 5.2) * 0.014 * Math.min(1, walkNorm + 0.2);
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(0.05, -0.06 + walkSw, -0.16));
+          kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat).slerp(_reloadMagQuat, 0.55);
+          kitHands.setPickupHandPose(0.5, 0.85);
+          kitHands.setLeftElbowPose(-0.34, 0.16, -0.22);
+          if (!inVehicleMode) lockRightHandOnGrip(kitHands);
         } else if (vMode === 'break_in') {
           const pry = Math.sin(vProg * Math.PI * 6) * 0.035;
           kitHands.leftHandGroup.position
@@ -1554,6 +1594,9 @@ export function createFpsWeaponView(
     setVehicleAnimState: (st: VehicleHandsAnimState) => {
       vehicleAnimMode = st.mode;
       vehicleAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
+    },
+    setInVehicleMode: (inCar: boolean) => {
+      inVehicleMode = inCar;
     },
     setMeleeAnimState: (st: MeleeHandsAnimState) => {
       meleeAnimMode = st.mode;

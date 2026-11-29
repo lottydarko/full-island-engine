@@ -61,7 +61,7 @@ export interface LedgeCandidate {
  *  - > 1.45 m  : ABOVE SHOULDER HEIGHT  -> full PlayerKit 4-beat climb (reach -> load -> pull -> mantle)
  */
 export const TRAVERSAL_THRESHOLDS = {
-  kneeMaxM: 0.50,
+  kneeMaxM: 0.27,
   waistMaxM: 1.10,
   chestMaxM: 1.45,
 } as const;
@@ -219,12 +219,12 @@ function tryStartTieredTraversal(
   if (playerHeight < 1.48) return false;
 
   const horizSpeed = Math.hypot(vel.x, vel.z);
-  if (horizSpeed < 0.85) return false;
+  if (horizSpeed < 0.45) return false;
 
   const moveDirX = vel.x / horizSpeed;
   const moveDirZ = vel.z / horizSpeed;
 
-  const maxApproachDist = playerRadius + 0.34;
+  const maxApproachDist = playerRadius + 0.40;
   let bestDist = Infinity;
   let bestBox: CourseBox | null = null;
   let bestWnx = 0;
@@ -269,9 +269,9 @@ function tryStartTieredTraversal(
     const wnx = snapLnx * b.cosYaw + snapLnz * b.sinYaw;
     const wnz = -snapLnx * b.sinYaw + snapLnz * b.cosYaw;
 
-    // Must be heading squarely into this face (not brushing tangentially alongside it)
+    // Must be heading generally into this face (not strictly perpendicular-only)
     const intoDot = -(moveDirX * wnx + moveDirZ * wnz);
-    if (intoDot < 0.56) continue;
+    if (intoDot < 0.34) continue;
     const inwardSpeed = horizSpeed * intoDot;
 
     // Measure ledge top against player's body height at the supporting floor
@@ -280,14 +280,14 @@ function tryStartTieredTraversal(
       floorBelow > -Infinity && pos.y - floorBelow < 1.25 ? floorBelow : pos.y;
     const relH = boxTop - baseRefY;
 
-    // Strictly knee..waist (0.50..1.10 m) or up to configured maxTraversalRelHeightM
+    // Strictly above curb/step height (> 0.27 m) up to configured maxTraversalRelHeightM
     if (relH <= TRAVERSAL_THRESHOLDS.kneeMaxM || relH > maxTraversalRelHeightM) {
       continue;
     }
 
     const isWaist = relH <= TRAVERSAL_THRESHOLDS.waistMaxM;
-    // Allow running straight into it OR hopping into it
-    const minInward = isWaist ? (vel.y > 0.6 ? 0.6 : 1.55) : (vel.y > 0.4 ? 0.55 : 1.25);
+    // Responsive hoist trigger at walk/jog or hop into any in-reach ledge
+    const minInward = isWaist ? (vel.y > 0.6 ? 0.35 : 0.42) : (vel.y > 0.4 ? 0.35 : 0.42);
     if (inwardSpeed < minInward) continue;
 
     // Require player feet to be reasonably near approach height (not already standing on top)
@@ -827,10 +827,10 @@ export function detectLedgeGrabCandidate(
   let bestScore = Infinity;
   let best: LedgeCandidate | null = null;
 
-  const maxReachHoriz = options?.maxReachHoriz ?? playerRadius + 0.72;
-  const minEdgeY = pos.y + (options?.minEdgeDeltaY ?? 0.45);
-  const maxEdgeY = pos.y + playerHeight + 0.62;
-  const minRelLedgeHeightM = options?.minRelLedgeHeightM ?? TRAVERSAL_THRESHOLDS.chestMaxM;
+  const maxReachHoriz = options?.maxReachHoriz ?? playerRadius + 0.62;
+  const minEdgeY = pos.y + (options?.minEdgeDeltaY ?? 0.28);
+  const maxEdgeY = pos.y + playerHeight + 0.87;
+  const minRelLedgeHeightM = options?.minRelLedgeHeightM ?? TRAVERSAL_THRESHOLDS.kneeMaxM;
 
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
@@ -857,7 +857,7 @@ export function detectLedgeGrabCandidate(
     const dist = Math.hypot(vx, vz);
 
     // Must be just outside the ledge face within arm's reach
-    if (dist < playerRadius * 0.38 || dist > maxReachHoriz) continue;
+    if (dist < playerRadius * 0.30 || dist > maxReachHoriz) continue;
 
     const lnx = vx / dist;
     const lnz = vz / dist;
@@ -872,7 +872,7 @@ export function detectLedgeGrabCandidate(
 
     // Player must be looking generally toward the ledge
     const facingDot = -(lookDirX * wnx + lookDirZ * wnz);
-    if (facingDot < 0.28) continue;
+    if (facingDot < 0.22) continue;
 
     // World contact point right on top of the edge lip
     const localContactX = isXFace ? snapLnx * hx : cx;

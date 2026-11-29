@@ -1838,7 +1838,7 @@ export class WallRunPlayerController {
         !this.isSliding &&
         trav.tier === 'none'
       ) {
-        // 1) Check ledges above slide height (> 1.10 m)
+        // 1) Universal Hand Hoist: catch any in-reach ledge > 0.27m (including chest/shoulder & overhead)
         const ledge =
           this.ledgeCooldown <= 0
             ? detectLedgeGrabCandidate(
@@ -1849,9 +1849,9 @@ export class WallRunPlayerController {
                 1.78,
                 this.boxes,
                 {
-                  minRelLedgeHeightM: TRAVERSAL_THRESHOLDS.waistMaxM,
-                  minEdgeDeltaY: 0.22,
-                  maxReachHoriz: wr.playerRadiusM + 0.48,
+                  minRelLedgeHeightM: TRAVERSAL_THRESHOLDS.kneeMaxM,
+                  minEdgeDeltaY: 0.28,
+                  maxReachHoriz: wr.playerRadiusM + 0.62,
                 },
               )
             : null;
@@ -1862,8 +1862,8 @@ export class WallRunPlayerController {
           const intoDot = -(approachDirX * ledge.normalX + approachDirZ * ledge.normalZ);
           const facingDot = -(_vecA.x * ledge.normalX + _vecA.z * ledge.normalZ);
           const wantsWallEngage =
-            (!this.isGrounded && (intoDot > 0.20 || facingDot > 0.35)) ||
-            (this.isGrounded && moveFwd > 0.25 && preHorizSpeed >= 1.35 && intoDot > 0.38 && facingDot > 0.40);
+            (!this.isGrounded && (intoDot > 0.16 || facingDot > 0.26)) ||
+            (this.isGrounded && moveFwd > 0.15 && preHorizSpeed >= 0.45 && intoDot > 0.24 && facingDot > 0.26);
 
           if (!sameBlocked && wantsWallEngage) {
             this.beginWallContactWindow({
@@ -1934,22 +1934,61 @@ export class WallRunPlayerController {
           }
         }
       } else if (this.wallMode !== 'none') {
-        const wc = col.wallCandidate;
-        if (!wc) {
-          this.moveVel.x = this.wallTangentX * this.wallRunSpeed;
-          this.moveVel.z = this.wallTangentZ * this.wallRunSpeed;
+        const wallLedge =
+          this.ledgeCooldown <= 0
+            ? detectLedgeGrabCandidate(
+                this.feetPos,
+                _vecA.x,
+                _vecA.z,
+                wr.playerRadiusM,
+                1.78,
+                this.boxes,
+                {
+                  minRelLedgeHeightM: TRAVERSAL_THRESHOLDS.kneeMaxM,
+                  minEdgeDeltaY: 0.18,
+                  maxReachHoriz: wr.playerRadiusM + 0.62,
+                },
+              )
+            : null;
+        if (wallLedge && -(_vecA.x * wallLedge.normalX + _vecA.z * wallLedge.normalZ) > 0.22) {
           this.exitWallMode('dismount');
+          this.beginWallContactWindow({
+            faceId: `${wallLedge.boxId}:${Math.round(wallLedge.normalX)}:${Math.round(wallLedge.normalZ)}`,
+            boxId: wallLedge.boxId,
+            boxTop: wallLedge.ledgeY,
+            boxBot: 0,
+            normalX: wallLedge.normalX,
+            normalZ: wallLedge.normalZ,
+            contactX: wallLedge.contactX,
+            contactZ: wallLedge.contactZ,
+            material: wallLedge.materialKind,
+            isRunnable: false,
+            isClimbable: false,
+            incomingSpeed: Math.max(preHorizSpeed, horizSpeed, 2.0),
+            incomingDirX: _vecA.x,
+            incomingDirZ: _vecA.z,
+            ledge: wallLedge,
+            climb: null,
+            src: moveSource,
+          });
         } else {
-          this.wallNormalX = wc.normalX;
-          this.wallNormalZ = wc.normalZ;
-          this.wallMaterial = wc.materialKind;
-          const tAx = -wc.normalZ;
-          const tAz = wc.normalX;
-          const alignA = tAx * this.wallTangentX + tAz * this.wallTangentZ;
-          this.wallTangentX = alignA >= 0 ? tAx : -tAx;
-          this.wallTangentZ = alignA >= 0 ? tAz : -tAz;
-          const rightDot = wc.normalX * _vecB.x + wc.normalZ * _vecB.z;
-          this.wallSide = rightDot >= 0 ? -1 : 1;
+          const wc = col.wallCandidate;
+          if (!wc) {
+            this.moveVel.x = this.wallTangentX * this.wallRunSpeed;
+            this.moveVel.z = this.wallTangentZ * this.wallRunSpeed;
+            this.exitWallMode('dismount');
+          } else {
+            this.wallNormalX = wc.normalX;
+            this.wallNormalZ = wc.normalZ;
+            this.wallMaterial = wc.materialKind;
+            const tAx = -wc.normalZ;
+            const tAz = wc.normalX;
+            const alignA = tAx * this.wallTangentX + tAz * this.wallTangentZ;
+            this.wallTangentX = alignA >= 0 ? tAx : -tAx;
+            this.wallTangentZ = alignA >= 0 ? tAz : -tAz;
+            const rightDot = wc.normalX * _vecB.x + wc.normalZ * _vecB.z;
+            this.wallSide = rightDot >= 0 ? -1 : 1;
+          }
         }
       }
     }

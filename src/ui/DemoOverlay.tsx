@@ -76,6 +76,10 @@ export function DemoOverlay({
   const isCity = hud.mapId === 'cityscape';
   const vehHpPct =
     hud.vehicleMaxHp > 0 ? Math.max(0, Math.min(100, (hud.vehicleHp / hud.vehicleMaxHp) * 100)) : 0;
+  const cigsCount = Number.isFinite(hud.cigarettes) ? hud.cigarettes : 0;
+  const packLeft = Number.isFinite(hud.cigarettePackLeft) ? hud.cigarettePackLeft : 0;
+  const packSize = Number.isFinite(hud.cigarettePackSize) && hud.cigarettePackSize > 0 ? hud.cigarettePackSize : 7;
+  const subtitleLine = hud.subtitleEn ?? hud.quipEn;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-30">
@@ -147,6 +151,29 @@ export function DemoOverlay({
         )}
       </div>
 
+      {/* TOP-RIGHT: Faint auto-fading Radio HUD (Cityscape) */}
+      {isCity && hud.radioStation && hud.radioHudAlpha > 0.02 && (
+        <div
+          className="absolute top-5 right-6 text-right flex flex-col items-end gap-0.5 transition-opacity duration-150"
+          style={{ opacity: hud.radioHudAlpha * 0.85 }}
+        >
+          <div className="bg-slate-950/60 border border-white/10 px-3 py-1.5">
+            <div className="text-[11px] font-mono-hud tracking-[0.2em] text-amber-200/90">
+              {hud.radioFreq ? `${hud.radioFreq} · ` : ''}
+              {hud.radioStation}
+            </div>
+            {hud.radioTrack && (
+              <div className="text-[10px] font-mono-hud tracking-wider text-slate-300/85 max-w-[260px] truncate">
+                {hud.radioTrack}
+              </div>
+            )}
+            <div className="text-[9px] font-mono-hud tracking-[0.18em] text-slate-500 mt-0.5">
+              N / B · P
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* CENTER-LOWER: Context interact & skim prompts with inline Xbox icons */}
       {(hud.contextPrompt || hud.vehiclePrompt || hud.skimProgress01 > 0.02) &&
         hud.phase !== 'gameover' && (
@@ -216,12 +243,12 @@ export function DemoOverlay({
             )}
           </div>
           <div className="flex items-center justify-between mt-1.5 text-[10px] font-mono-hud tracking-wider">
-            <span className="text-slate-300">СИГАРЕТЫ ×{hud.cigarettes}</span>
+            <span className="text-slate-300">СИГАРЕТЫ ×{cigsCount}</span>
             <span className={hud.isSmoking ? 'text-amber-300' : 'text-slate-400'}>
               {hud.isSmoking
                 ? 'ЗАТЯЖКА…'
-                : hud.cigarettes > 0
-                  ? `${hud.cigarettePackLeft}/${hud.cigarettePackSize} · T / RB`
+                : cigsCount > 0
+                  ? `${packLeft}/${packSize} · T / RB`
                   : 'ПУСТО'}
             </span>
           </div>
@@ -298,20 +325,17 @@ export function DemoOverlay({
         )}
       </div>
 
-      {/* BOTTOM-CENTER: quip subtitle */}
-      {hud.quipRu && hud.phase !== 'gameover' && (
-        <div className="absolute bottom-24 left-1/2 -translate-x-1/2 flex flex-col items-center gap-0.5 max-w-[86vw]">
-          <div className="bg-black/88 border border-white/10 px-4 py-1.5 text-center shadow-lg">
-            <div className="text-sm tracking-wide text-slate-100">{hud.quipRu}</div>
-            {hud.quipEn && (
-              <div className="text-[10px] italic tracking-wide text-slate-400">{hud.quipEn}</div>
-            )}
+      {/* BOTTOM-CENTER: Single yellow cinematic movie subtitle */}
+      {subtitleLine && hud.phase !== 'gameover' && (
+        <div className="absolute bottom-8 left-1/2 -translate-x-1/2 max-w-[84vw] text-center px-4">
+          <div className="text-[17px] leading-snug font-medium tracking-wide text-[#fde047] [text-shadow:0_2px_0_#000,0_-1px_0_#000,1px_0_0_#000,-1px_0_0_#000,0_4px_12px_rgba(0,0,0,0.95)]">
+            {subtitleLine}
           </div>
         </div>
       )}
 
-      {/* GAME OVER */}
-      {hud.phase === 'gameover' && (
+      {/* GAME OVER (Archive Hall only; Cityscape uses instant respawn) */}
+      {hud.phase === 'gameover' && !isCity && (
         <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-4 pointer-events-auto">
           <div className="text-4xl font-bold tracking-[0.35em] text-red-400">ВЫ ПАЛИ</div>
           <div className="text-sm font-mono-hud tracking-widest text-slate-300">

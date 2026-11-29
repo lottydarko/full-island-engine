@@ -12,9 +12,14 @@ import {
 import type { PlayerSoundEventPayload } from '../fps/soundEvents';
 import { arenaAudio, type GunshotAudioProfile } from '../sim/arenaAudio';
 import { buildArenaVehicles, type ArenaVehiclesHandles } from '../sim/arenaVehicles';
+import { CarRadio } from '../sim/carRadio';
 import { createCigarettePickupSystem, type CigarettePickupManager } from '../sim/cigarettePickups';
 import { createCigaretteSmokeRig, type CigaretteSmokeRig } from '../sim/cigaretteRig';
-import { CityscapeEconomy } from '../sim/cityscapeEconomy';
+import { CityscapeActors } from '../sim/cityscapeActors';
+import { CityscapeAI, type DirectorFrameSignals } from '../sim/cityscapeAi';
+import { CityscapeDestructionSystem } from '../sim/cityscapeDestruction';
+import { CityscapeEconomy, type EconomyContextPrompt } from '../sim/cityscapeEconomy';
+import { CityscapeRingTrain } from '../sim/cityscapeTrain';
 import { Demo2Director, type DemoHudState, type DemoMapId } from '../sim/demo2Mode';
 import { DemoPostBlur, type DemoPostBlurInput } from '../sim/demoPostBlur';
 import { buildEnemyShooterSystem, type EnemyShooterSystemHandles } from '../sim/enemyShooters';
@@ -25,6 +30,8 @@ import {
   type MeleeAnimMode,
   type SharedWeaponSoundEvent,
 } from '../sim/fpsWeaponView';
+import { subtitleBus } from '../sim/subtitles';
+import { createTextureLibrary, type TextureLibrary } from '../sim/textures';
 import {
   createDefaultParkourAnimState,
   type ParkourAnimState,
@@ -102,6 +109,12 @@ export class WallRunEngine {
   private maxAniso = 4;
   private demo2Room: Demo2RoomResult | null = null;
   private cityscapeMap: CityscapeMapResult | null = null;
+  private textures: TextureLibrary | null = null;
+  private ringTrain: CityscapeRingTrain | null = null;
+  private cityscapeAi: CityscapeAI | null = null;
+  private cityscapeActors: CityscapeActors | null = null;
+  private cityscapeDestruction: CityscapeDestructionSystem | null = null;
+  private carRadio: CarRadio | null = null;
   private zombies: ZombieSystemHandles | null = null;
   private shooters: EnemyShooterSystemHandles | null = null;
   private vehicles: ArenaVehiclesHandles | null = null;
@@ -150,6 +163,17 @@ export class WallRunEngine {
     onTunnelRamp: false,
     inUnderground: false,
   };
+  private _directorSignalsScratch: DirectorFrameSignals = {
+    triggerSniperWave: false,
+    triggerBombAttack: false,
+    triggerStalkerSpawn: false,
+    radioNewsKind: 'none',
+  };
+  private _throwCamScratch = { posX: 0, posY: 0, posZ: 0, pitch: 0, roll: 0 };
+  private _lookDirScratch = { x: 0, z: -1 };
+  private _trunkAnimTimer = 0;
+  private _trunkAnimMode: 'none' | 'trunk_load' | 'trunk_unload' = 'none';
+  private _sniperWaveActiveTimer = 0;
   private _walkSpeedKmh = 0;
   private _pointerLocked = false;
   private _parkourState: ParkourAnimState = createDefaultParkourAnimState();
@@ -162,6 +186,9 @@ export class WallRunEngine {
   private _padInteractWas = false;
   private _padVehicleYWas = false;
   private _padMeleeWas = false;
+  private _padRadioPrevWas = false;
+  private _padRadioNextWas = false;
+  private _padRadioPowerWas = false;
   private _meleeStrikeCount = 0;
   private _meleeKnifeBeat = 0;
   private _lastMeleeClickAt = -10;
@@ -462,8 +489,20 @@ export class WallRunEngine {
     });
   }
 
+  private getTextureLibrary(): TextureLibrary {
+    if (!this.textures) {
+      this.textures = createTextureLibrary(this.renderer);
+    }
+    return this.textures;
+  }
+
   private disposeDemo2World() {
     this._hijackState.active = false;
+    this._trunkAnimTimer = 0;
+    this._trunkAnimMode = 'none';
+    this._sniperWaveActiveTimer = 0;
+    this.carRadio?.dispose();
+    this.carRadio = null;
     this.demo2Director?.dispose();
     this.demo2Director = null;
     this.cigaretteRig?.dispose();
@@ -479,6 +518,22 @@ export class WallRunEngine {
       this.cigarettePickups.dispose();
       this.cigarettePickups = null;
     }
+    if (this.cityscapeActors) {
+      this.scene.remove(this.cityscapeActors.root);
+      this.cityscapeActors.dispose();
+      this.cityscapeActors = null;
+    }
+    if (this.cityscapeDestruction) {
+      this.scene.remove(this.cityscapeDestruction.root);
+      this.cityscapeDestruction.dispose();
+      this.cityscapeDestruction = null;
+    }
+    if (this.ringTrain) {
+      this.scene.remove(this.ringTrain.root);
+      this.ringTrain.dispose();
+      this.ringTrain = null;
+    }
+    this.cityscapeAi = null;
     if (this.economy) {
       this.scene.remove(this.economy.root);
       this.economy.dispose();
@@ -516,11 +571,20 @@ export class WallRunEngine {
 
     const isCity = mapId === 'cityscape';
     let courseSpec: WallRunCourseSpec;
+    let cityTextures: TextureLibrary | null = null;
     if (isCity) {
       this.cityscapeMap = buildCityscapeMap(this.maxAniso);
       this.demo2Room = null;
       courseSpec = this.cityscapeMap.courseSpec;
       this.course = this.cityscapeMap.courseScene;
+
+      cityTextures = this.getTextureLibrary();
+      // Construct Ring Train BEFORE createPlayerController / setCourseSpec so platforms & stairs enter physics!
+      this.ringTrain = new CityscapeRingTrain(
+        courseSpec.boxes,
+        this.cityscapeMap.collisionWorld,
+        cityTextures,
+      );
 
       this.scene.background = new THREE.Color(0x070b11);
       this.scene.fog = new THREE.FogExp2(0x070b11, 0.0155);
@@ -553,6 +617,9 @@ export class WallRunEngine {
     }
 
     this.scene.add(this.course.group);
+    if (this.ringTrain) {
+      this.scene.add(this.ringTrain.root);
+    }
     this._playerPos.copy(courseSpec.spawnPosition);
 
     if (!this.player) {
@@ -584,7 +651,7 @@ export class WallRunEngine {
     this.cigarettePickups = createCigarettePickupSystem();
     this.scene.add(this.cigarettePickups.root);
 
-    if (isCity && this.cityscapeMap) {
+    if (isCity && this.cityscapeMap && cityTextures) {
       this.shooters = buildEnemyShooterSystem(
         collisionWorld,
         this.weaponFxPool,
@@ -600,8 +667,71 @@ export class WallRunEngine {
       );
       this.scene.add(this.vehicles.root);
 
-      this.economy = new CityscapeEconomy(this.cityscapeMap);
+      this.cityscapeAi = new CityscapeAI();
+      this.economy = new CityscapeEconomy(this.cityscapeMap, this.cityscapeAi);
       this.scene.add(this.economy.root);
+
+      this.cityscapeDestruction = new CityscapeDestructionSystem(collisionWorld);
+      for (const bs of this.cityscapeMap.bombSiteSpecs) {
+        this.cityscapeDestruction.registerSite(
+          bs.id,
+          bs.districtLabel,
+          bs.enDistrictLabel,
+          bs.x,
+          bs.z,
+          bs.ledgeRefs,
+        );
+      }
+      this.scene.add(this.cityscapeDestruction.root);
+
+      this.cityscapeActors = new CityscapeActors(
+        cityTextures,
+        collisionWorld,
+        this.cityscapeMap.bounds,
+        {
+          associatePos: this.cityscapeMap.friendlyAssociatePos,
+          dealers: this.cityscapeMap.dealerSpots,
+          buyers: this.cityscapeMap.buyerSpots,
+          safehouseFloorPos: this.cityscapeMap.safehouseFloorPos,
+        },
+      );
+      this.scene.add(this.cityscapeActors.root);
+
+      this.economy.setActorHooks({
+        getActorPos: (id) => this.cityscapeActors?.getLiveRolePosition(id) ?? null,
+        onDealAnim: (id) => this.cityscapeActors?.triggerDealGesture(id),
+        onDealAmbush: (x, y, z, family) => {
+          if (!this.shooters || !this.cityscapeMap) return;
+          for (let k = 0; k < 2; k++) {
+            const ang = k * 2.1 + 0.5;
+            const sp = this.cityscapeMap.collisionWorld.resolveCircleAtY(
+              x + Math.cos(ang) * 3.2,
+              y,
+              z + Math.sin(ang) * 3.2,
+              0.45,
+            );
+            this.shooters.spawnShooterAt(sp.x, sp.z, {
+              y,
+              hp: 85,
+              weaponId: k === 0 ? 'service_carbine' : 'full_auto_carbine',
+              facingYaw: Math.atan2(this._playerPos.x - sp.x, this._playerPos.z - sp.z),
+              role: 'ground',
+              faction: family,
+            });
+          }
+        },
+      });
+
+      this.carRadio = new CarRadio();
+      this.carRadio.setAllowOnFoot(true);
+      this.carRadio.onStateChange = (st) => {
+        this.demo2Director?.setRadioHudState(
+          st.power ? st.stationName : 'РАДИО ВЫКЛ',
+          st.power ? st.freq : null,
+          st.power ? st.trackTitle : null,
+          3.8,
+        );
+      };
 
       // Scatter rooftop & underground cigarette loot packs
       for (const spot of this.cityscapeMap.lootSpots) {
@@ -660,12 +790,24 @@ export class WallRunEngine {
       getEnemyShooters: () => this.shooters,
       getCigarettePickups: () => this.cigarettePickups,
       getMapId: () => this.mapId,
-      onHitTarget: (agentId, damage, shooterPos, hitPoint) =>
-        this.handleDemoHit(agentId, damage, shooterPos, hitPoint),
-      getExtraMeleeTargets: () => this.collectExtraMeleeTargets(),
       onUseStash: () => {
-        if (!this.economy || !this.demo2Director) return;
-        this.economy.tryUseStash((delta, cap) => this.demo2Director!.applyDopamineDelta(delta, cap));
+        if (!this.economy || !this.demo2Director) return false;
+        return this.economy.tryUseStash((delta, cap) =>
+          this.demo2Director!.applyDopamineDelta(delta, cap),
+        );
+      },
+      onRespawn: () => {
+        if (this.vehicles?.getActiveVehicle()) {
+          this.vehicles.exitVehicle();
+          this.carRadio?.setInCar(false);
+        }
+        this._hijackState.active = false;
+        this.player.setExternalControlDisabled(false);
+        const sp = this.cityscapeMap?.courseSpec.spawnPosition ?? this._playerPos;
+        const yaw = this.cityscapeMap?.courseSpec.spawnYawRad ?? 0;
+        this.player.setPoseForVerification(sp.x, sp.y, sp.z, yaw, 0);
+        this.player.update(0.001);
+        this._playerPos.copy(sp);
       },
       onKitSoundEvent: (payload) => this.emitKitSound(payload),
       onDamageTaken: () => {
@@ -686,6 +828,10 @@ export class WallRunEngine {
       },
     });
     this.demo2Director.prepareInRoom();
+    if (this.carRadio) {
+      const st = this.carRadio.getState();
+      this.demo2Director.setRadioHudState(st.stationName, st.freq, st.trackTitle, 3.8);
+    }
     if (autoStartWaves) {
       this.demo2Director.begin();
     }
@@ -697,6 +843,7 @@ export class WallRunEngine {
         teleport: (x: number, y: number, z: number, yaw = 0) => {
           if (this.vehicles?.getActiveVehicle()) {
             this.vehicles.exitVehicle();
+            this.carRadio?.setInCar(false);
           }
           this.player.setExternalControlDisabled(false);
           this.player.setPoseForVerification(x, y, z, yaw, 0);
@@ -728,9 +875,22 @@ export class WallRunEngine {
           hud: this.demo2Director?.getHudState(),
           shootersAlive: this.shooters?.getAliveCount(),
           snipersAlive: this.shooters?.getAliveCount('sniper'),
+          trainPose: this.ringTrain?.getTrainWorldPose(),
+          bombSites: this.cityscapeDestruction?.sites.map((s) => ({
+            id: s.id,
+            phase: s.phase,
+            x: s.x,
+            z: s.z,
+          })),
         }),
         triggerSnatch: (mode: 'stalk' | 'fast_come') => this.vehicles?.triggerSnatchCycle(mode),
         damageSnatchStruggle: (dmg: number) => this.vehicles?.damageSnatchStruggle(dmg),
+        triggerBomb: () => this.cityscapeDestruction?.triggerAttack(this.elapsedSec),
+        triggerSniperWave: () =>
+          this.cityscapeMap && this.shooters
+            ? this.shooters.spawnSniperWave(this.cityscapeMap.sniperPerches, 2, this._playerPos)
+            : 0,
+        sniff: () => this.demo2Director?.triggerSniff(),
         tryVehicleAction: () => this.tryVehicleInteract(),
         tryEconomyAction: () => this.tryEconomyInteract(),
         triggerMelee: () => this.tryTriggerContextualMelee(),
@@ -768,7 +928,13 @@ export class WallRunEngine {
     hitPoint?: THREE.Vector3,
   ) {
     if (agentId.startsWith('shooter_')) {
+      const target = this.shooters?.agents.find((a) => a.key === agentId);
+      const wasAlive = Boolean(target && target.alive && !target.dying);
       this.shooters?.applyDamage(agentId, damage, shooterPos, hitPoint);
+      if (wasAlive && target && (!target.alive || target.dying)) {
+        this.economy?.recordFactionKill(target.faction, true);
+        this.cityscapeActors?.notifyChaos(target.x, target.z, 26);
+      }
       return;
     }
     if (agentId.startsWith('car_')) {
@@ -846,6 +1012,8 @@ export class WallRunEngine {
           arenaAudio.playGunshot(prof, 0);
         }
         this.vehicles?.notifyGunfire(this._playerPos.x, this._playerPos.y, this._playerPos.z);
+        this.cityscapeActors?.notifyChaos(this._playerPos.x, this._playerPos.z, 26);
+        this.cityscapeAi?.addHeat(2.2);
         // Point-blank struggle resistance during Snatch grab even if barrel clips close to van door
         const snatch = this.vehicles?.getSnatchVanStatus();
         if (snatch?.struggleActive) {
@@ -894,6 +1062,16 @@ export class WallRunEngine {
     });
   }
 
+  private tryAutoLoadTrunkProduct(carKey: string): void {
+    if (!this.economy || !this.vehicles) return;
+    if (this.economy.isCarryingPhysicalProduct()) {
+      const st = this.economy.getStashState();
+      if (this.vehicles.storeTrunkProduct(carKey, st.bagUnits)) {
+        this.economy.onProductStoredInTrunk(carKey);
+      }
+    }
+  }
+
   private tryVehicleInteract(): boolean {
     if (!this.vehicles || !this.demo2Director) return false;
     if (this._hijackState.active) return false;
@@ -901,6 +1079,7 @@ export class WallRunEngine {
     if (active) {
       const exitPt = this.vehicles.exitVehicle();
       if (exitPt) {
+        this.carRadio?.setInCar(false);
         this.player.setExternalControlDisabled(false);
         this.player.setPoseForVerification(exitPt.x, exitPt.y, exitPt.z, exitPt.yaw, 0);
         this._playerPos.set(exitPt.x, exitPt.y, exitPt.z);
@@ -913,11 +1092,14 @@ export class WallRunEngine {
       this._playerPos.x,
       this._playerPos.y,
       this._playerPos.z,
+      this.economy?.isCarryingPhysicalProduct() ?? false,
     );
     if (!prompt) return false;
 
     if (prompt.action === 'enter') {
       if (this.vehicles.enterVehicle(prompt.carKey)) {
+        this.carRadio?.setInCar(true);
+        this.tryAutoLoadTrunkProduct(prompt.carKey);
         this.player.setExternalControlDisabled(true);
         return true;
       }
@@ -931,6 +1113,7 @@ export class WallRunEngine {
       this._hijackState.timer = 0;
       this._hijackState.dur = prompt.action === 'usurp' ? 0.56 : 0.6;
       this._hijackState.stageDone = false;
+      this.vehicles.setDriverDoorOpen(prompt.carKey, 1);
       this.player.setExternalControlDisabled(true);
       arenaAudio.play(prompt.action === 'usurp' ? 'hijack_pull' : 'break_in_jimmy');
       return true;
@@ -941,11 +1124,47 @@ export class WallRunEngine {
   private tryEconomyInteract(kindOverride?: 'trunk_store'): boolean {
     if (!this.economy || !this.vehicles || !this.demo2Director) return false;
     if (this.vehicles.getActiveVehicle() || this._hijackState.active) return false;
+
+    if (!kindOverride && this.cityscapeDestruction) {
+      const defuse = this.cityscapeDestruction.findDefusePrompt(
+        this._playerPos.x,
+        this._playerPos.y,
+        this._playerPos.z,
+      );
+      if (defuse) {
+        return this.cityscapeDestruction.tryDefuse(defuse.siteId, this.elapsedSec);
+      }
+    }
+
     const nearby = this.vehicles.findNearbyInteractable(
       this._playerPos.x,
       this._playerPos.y,
       this._playerPos.z,
+      this.economy.isCarryingPhysicalProduct(),
     );
+
+    if (!kindOverride && nearby?.action === 'trunk_store_product') {
+      const st = this.economy.getStashState();
+      if (this.vehicles.storeTrunkProduct(nearby.carKey, st.bagUnits)) {
+        this.economy.onProductStoredInTrunk(nearby.carKey);
+        this._trunkAnimMode = 'trunk_load';
+        this._trunkAnimTimer = 0.85;
+        arenaAudio.play('door_slam');
+        return true;
+      }
+    }
+
+    if (!kindOverride && nearby?.action === 'trunk_take_product') {
+      const taken = this.vehicles.takeTrunkProduct(nearby.carKey);
+      if (taken > 0) {
+        this.economy.onProductTakenFromTrunk();
+        this._trunkAnimMode = 'trunk_unload';
+        this._trunkAnimTimer = 0.85;
+        arenaAudio.play('door_slam');
+        return true;
+      }
+    }
+
     const car = nearby ? this.vehicles.vehicles.find((v) => v.key === nearby.carKey) : null;
 
     if (kindOverride === 'trunk_store' && car) {
@@ -1271,6 +1490,12 @@ export class WallRunEngine {
       this.tryEconomyInteract('trunk_store');
     } else if (e.code === 'KeyV') {
       this.tryTriggerContextualMelee();
+    } else if (e.code === 'KeyN') {
+      this.carRadio?.nextStation();
+    } else if (e.code === 'KeyB') {
+      this.carRadio?.prevStation();
+    } else if (e.code === 'KeyP') {
+      this.carRadio?.togglePower();
     }
   };
 
@@ -1385,14 +1610,23 @@ export class WallRunEngine {
       pk.pkLeftHandWorldQuat.copy(ext.leftHandWorldQuat);
       pk.pkLeftElbowRot.copy(ext.leftElbowRot);
       pk.hasPkLeftHandPose = true;
+      pk.hasPkStepUpHandPose = false;
 
       pk.pkRightHandWorldPos.copy(ext.rightHandWorldPos);
       pk.pkRightHandWorldQuat.copy(ext.rightHandWorldQuat);
       pk.pkRightElbowRot.copy(ext.rightElbowRot);
       pk.hasPkRightHandPose = true;
+    } else if (ext.hasStepUpHandPose && !ext.wallContactWindowActive) {
+      pk.pkLeftHandWorldPos.copy(ext.leftHandWorldPos);
+      pk.pkLeftHandWorldQuat.copy(ext.leftHandWorldQuat);
+      pk.pkLeftElbowRot.copy(ext.leftElbowRot);
+      pk.hasPkStepUpHandPose = true;
+      pk.hasPkLeftHandPose = false;
+      pk.hasPkRightHandPose = false;
     } else {
       pk.hasPkLeftHandPose = false;
       pk.hasPkRightHandPose = false;
+      pk.hasPkStepUpHandPose = false;
     }
 
     const trav = getActiveTraversalState();
@@ -1526,15 +1760,20 @@ export class WallRunEngine {
               if (this._hijackState.kind === 'usurp') {
                 const res = this.vehicles.clearEnemyOccupant(this._hijackState.carKey);
                 arenaAudio.play('usurp_throw');
-                if (res && !res.isCivilian && this.shooters) {
-                  this.shooters.spawnShooterAt(res.x, res.z, {
-                    y: res.y,
-                    hp: 65,
-                    facingYaw: res.yaw,
-                    role: 'ground',
-                    faction: 'rival',
-                    stunSec: 2.3,
-                  });
+                if (res) {
+                  if (res.isCivilian) {
+                    this.cityscapeActors?.spawnDisplacedCivilian(res.x, res.y, res.z, res.yaw);
+                    this.economy?.recordCivilianCarjack();
+                  } else if (this.shooters) {
+                    this.shooters.spawnShooterAt(res.x, res.z, {
+                      y: res.y,
+                      hp: 65,
+                      facingYaw: res.yaw,
+                      role: 'ground',
+                      faction: 'rival',
+                      stunSec: 2.3,
+                    });
+                  }
                 }
               } else {
                 arenaAudio.play('alarm_chirp');
@@ -1544,7 +1783,10 @@ export class WallRunEngine {
               if (this._hijackState.kind === 'break_in') {
                 this.vehicles.markBrokenIn(this._hijackState.carKey);
               }
-              this.vehicles.enterVehicle(this._hijackState.carKey);
+              if (this.vehicles.enterVehicle(this._hijackState.carKey)) {
+                this.carRadio?.setInCar(true);
+                this.tryAutoLoadTrunkProduct(this._hijackState.carKey);
+              }
               this._hijackState.active = false;
               this.demo2Director.setVehicleAnimState({ mode: 'none', progress01: 0 });
             }
@@ -1553,6 +1795,10 @@ export class WallRunEngine {
           const activeCar = this.vehicles?.getActiveVehicle() ?? null;
           const inVehicle = activeCar !== null;
           const hijacking = this._hijackState.active;
+
+          if (isCity) {
+            this.ringTrain?.update(dt, this.elapsedSec, this._playerPos);
+          }
 
           if (!inVehicle && !hijacking) {
             const dop = this.demo2Director.getDopamineModifiers();
@@ -1599,6 +1845,23 @@ export class WallRunEngine {
             );
 
             this.player.update(dt);
+
+            if (isCity && this.ringTrain) {
+              const pCur = this.player.getState();
+              const carry = this.ringTrain.sampleRiderCarry(
+                pCur.position.x,
+                this._playerPos.y,
+                pCur.position.z,
+              );
+              if (carry.onTrain) {
+                const nx = pCur.position.x + carry.dx;
+                const nz = pCur.position.z + carry.dz;
+                const ny = Math.max(this._playerPos.y, carry.floorY);
+                this.player.teleportPose(nx, ny, nz, pCur.yaw + carry.dyaw, pCur.pitch);
+                this._playerPos.set(nx, ny, nz);
+              }
+            }
+
             this.syncParkourStateFromPlayer(dt);
 
             const curStance = this.player.getStance();
@@ -1763,6 +2026,23 @@ export class WallRunEngine {
             }
             this._padInteractWas = padXDown;
 
+            // Gamepad radio tuning while driving (View=prev, Menu=next, L3=power)
+            if (activeCar && pad) {
+              const rPrev = pad.buttons[8]?.pressed ?? false;
+              const rNext = pad.buttons[9]?.pressed ?? false;
+              const rPwr = pad.buttons[10]?.pressed ?? false;
+              if (rPrev && !this._padRadioPrevWas) this.carRadio?.prevStation();
+              if (rNext && !this._padRadioNextWas) this.carRadio?.nextStation();
+              if (rPwr && !this._padRadioPowerWas) this.carRadio?.togglePower();
+              this._padRadioPrevWas = rPrev;
+              this._padRadioNextWas = rNext;
+              this._padRadioPowerWas = rPwr;
+            } else {
+              this._padRadioPrevWas = false;
+              this._padRadioNextWas = false;
+              this._padRadioPowerWas = false;
+            }
+
             // Gather zombie + shooter ram targets
             this._ramCandidatesScratch.length = 0;
             if (this.zombies) {
@@ -1813,6 +2093,7 @@ export class WallRunEngine {
                 }
               },
               onPlayerEjectedFromExplosion: (dmg) => {
+                this.carRadio?.setInCar(false);
                 this.player.setExternalControlDisabled(false);
                 this.demo2Director?.applyPlayerDamage(dmg);
               },
@@ -1841,10 +2122,12 @@ export class WallRunEngine {
                 }
               },
               onSnatchCaptured: () => {
+                this.carRadio?.setInCar(false);
                 const ug = this.cityscapeMap!.undergroundDumpPoints[0];
                 this.player.setExternalControlDisabled(false);
                 this.player.setPoseForVerification(ug.x, ug.y, ug.z, ug.yaw, 0);
                 this._playerPos.set(ug.x, ug.y, ug.z);
+                this.economy?.onCapturedBySnatchVan();
                 this.demo2Director?.applyPlayerDamage(28);
                 this.demo2Director?.applyDopamineDelta(-32, 100);
                 this.demo2Director?.setVehicleAnimState({ mode: 'none', progress01: 0 });
@@ -1865,8 +2148,107 @@ export class WallRunEngine {
             });
           }
 
-          // 5. Snatch struggle camera & hand tension
+          // 4b. Unified Cityscape AI Director, Bomb Destruction & MakeHuman Cast
+          if (isCity && this.cityscapeMap) {
+            this.carRadio?.retryTick();
+
+            if (this._sniperWaveActiveTimer > 0) {
+              this._sniperWaveActiveTimer = Math.max(0, this._sniperWaveActiveTimer - dt);
+            }
+
+            if (this.cityscapeAi) {
+              const sniperAlive = (this.shooters?.getAliveCount('sniper') ?? 0) > 0;
+              const bombActive = this.cityscapeDestruction?.hasActiveAttack() ?? false;
+              const exposedPublic = !playerInInterior && !inVehicle && this._walkSpeedKmh > 12;
+              this.cityscapeAi.step(
+                dt,
+                exposedPublic,
+                sniperAlive || this._sniperWaveActiveTimer > 0,
+                bombActive,
+                this._directorSignalsScratch,
+              );
+              const sig = this._directorSignalsScratch;
+              if (sig.triggerSniperWave && this.shooters) {
+                this.shooters.spawnSniperWave(
+                  this.cityscapeMap.sniperPerches,
+                  2,
+                  this._playerPos,
+                );
+                this._sniperWaveActiveTimer = 25;
+              }
+              if (sig.triggerBombAttack && this.cityscapeDestruction) {
+                this.cityscapeDestruction.triggerAttack(this.elapsedSec);
+              }
+              if (sig.triggerStalkerSpawn && this.cityscapeActors) {
+                const sp = this.cityscapeMap.edgeSpawnPoints[
+                  Math.floor(this.elapsedSec) % this.cityscapeMap.edgeSpawnPoints.length
+                ];
+                this.cityscapeActors.spawnStalker(sp.x, sp.y, sp.z);
+              }
+              if (sig.radioNewsKind === 'turf' && sig.radioNewsDetail) {
+                subtitleBus.announceFragment('radio_turf', sig.radioNewsDetail);
+              }
+            }
+
+            this.cityscapeDestruction?.update({
+              dt,
+              elapsed: this.elapsedSec,
+              playerPos: this._playerPos,
+              onBlastShockwave: (bx, by, bz, killR, heavyR) => {
+                this.cityscapeActors?.notifyChaos(bx, bz, 36);
+                this.cityscapeAi?.addHeat(24);
+                const d = Math.hypot(
+                  this._playerPos.x - bx,
+                  this._playerPos.y + 0.9 - by,
+                  this._playerPos.z - bz,
+                );
+                if (d > heavyR || playerInInterior) return;
+                const shielded = Boolean(this.vehicles?.getActiveVehicle());
+                if (d <= killR && !shielded) {
+                  this.demo2Director?.applyPlayerDamage(92);
+                } else {
+                  this.demo2Director?.applyPlayerDamage(shielded ? 24 : 44);
+                  this.player.addCameraJolt(0.09, 0.05, 0.35, 0.9);
+                }
+              },
+            });
+
+            if (this.cityscapeActors) {
+              this.camera.getWorldDirection(this._meleeCamFwd);
+              const lLen = Math.hypot(this._meleeCamFwd.x, this._meleeCamFwd.z) || 1;
+              this._lookDirScratch.x = this._meleeCamFwd.x / lLen;
+              this._lookDirScratch.z = this._meleeCamFwd.z / lLen;
+              this.cityscapeActors.update({
+                dt,
+                elapsed: this.elapsedSec,
+                playerPos: this._playerPos,
+                playerLookDirXZ: this._lookDirScratch,
+                inVehicle,
+                heat01: this.cityscapeAi?.getHeat01() ?? 0.1,
+                repairSite: this.cityscapeDestruction?.getActiveRepairSite() ?? null,
+                trainPose: this.ringTrain?.getTrainWorldPose() ?? null,
+                onStalkerStrike: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
+              });
+            }
+          }
+
+          // 5. Snatch struggle/throw camera & hand tension
           const snatch = this.vehicles?.getSnatchVanStatus() ?? null;
+          if (!inVehicle && !hijacking && this.vehicles?.getCaptureThrowCameraOffset(this._throwCamScratch)) {
+            this.camera.position.x += this._throwCamScratch.posX;
+            this.camera.position.y += this._throwCamScratch.posY;
+            this.camera.position.z += this._throwCamScratch.posZ;
+            this.camera.rotation.x += this._throwCamScratch.pitch;
+            this.camera.rotation.z += this._throwCamScratch.roll;
+          }
+
+          if (this._trunkAnimTimer > 0) {
+            this._trunkAnimTimer = Math.max(0, this._trunkAnimTimer - dt);
+            if (this._trunkAnimTimer === 0) {
+              this._trunkAnimMode = 'none';
+            }
+          }
+
           if (snatch?.struggleActive) {
             this.demo2Director.setVehicleAnimState({
               mode: 'snatch_struggle',
@@ -1876,17 +2258,24 @@ export class WallRunEngine {
             const jz = Math.cos(this.elapsedSec * 29) * 0.026;
             this.camera.rotation.z += jz;
             this.camera.rotation.x += jx;
-          } else if (!this._hijackState.active && this.economy) {
+          } else if (!this._hijackState.active && !this.demo2Director.isSniffing() && this.economy) {
             const skim = this.economy.updateSkimHold(
               dt,
               this._heldKeys.has('KeyF'),
               Boolean(this.vehicles?.getActiveVehicle()),
             );
-            this.demo2Director.setVehicleAnimState(
-              skim.active
-                ? { mode: 'bag_skim', progress01: skim.progress01 }
-                : { mode: 'none', progress01: 0 },
-            );
+            if (skim.active) {
+              this.demo2Director.setVehicleAnimState({ mode: 'bag_skim', progress01: skim.progress01 });
+            } else if (this._trunkAnimMode !== 'none') {
+              this.demo2Director.setVehicleAnimState({
+                mode: this._trunkAnimMode,
+                progress01: 1 - this._trunkAnimTimer / 0.85,
+              });
+            } else if (!inVehicle && this.economy.isCarryingPhysicalProduct()) {
+              this.demo2Director.setVehicleAnimState({ mode: 'carry_parcel', progress01: 0.5 });
+            } else {
+              this.demo2Director.setVehicleAnimState({ mode: 'none', progress01: 0 });
+            }
           }
 
           // 6. Update Enemy Shooters & Rooftop Snipers
@@ -1937,6 +2326,7 @@ export class WallRunEngine {
                   : faction === 'friendly'
                     ? false
                     : this.economy?.isFactionHostile(faction) ?? false,
+              sniperPerches: this.cityscapeMap.sniperPerches,
               onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
               onVehicleHit: (carKey, dmg, hitPt) => this.vehicles?.applyDamage(carKey, dmg, hitPt),
             });
@@ -1976,12 +2366,24 @@ export class WallRunEngine {
                   this._playerPos.x,
                   this._playerPos.y,
                   this._playerPos.z,
+                  this.economy?.isCarryingPhysicalProduct() ?? false,
                 )
               : null;
           const nearbyCar = nearbyPrompt
             ? this.vehicles?.vehicles.find((v) => v.key === nearbyPrompt.carKey) ?? null
             : null;
-          const econPrompt =
+          const defusePrompt =
+            !curCar && !this._hijackState.active && this.cityscapeDestruction
+              ? this.cityscapeDestruction.findDefusePrompt(
+                  this._playerPos.x,
+                  this._playerPos.y,
+                  this._playerPos.z,
+                )
+              : null;
+          const isTrunkProductPrompt =
+            nearbyPrompt?.action === 'trunk_store_product' ||
+            nearbyPrompt?.action === 'trunk_take_product';
+          const rawEconPrompt =
             this.economy && !curCar && !this._hijackState.active
               ? this.economy.findPrompt(
                   this._playerPos.x,
@@ -1991,7 +2393,15 @@ export class WallRunEngine {
                   nearbyCar?.trunkCash ?? 0,
                 )
               : null;
-          this.demo2Director.setSuppressPadReload(Boolean(econPrompt && econPrompt.kind !== 'trunk_store'));
+          const displayContextPrompt: EconomyContextPrompt | null = defusePrompt
+            ? { kind: 'associate_start', label: defusePrompt.label, targetId: defusePrompt.siteId }
+            : isTrunkProductPrompt && nearbyPrompt
+              ? { kind: 'trunk_store', label: nearbyPrompt.label, targetId: nearbyPrompt.carKey }
+              : rawEconPrompt;
+
+          this.demo2Director.setSuppressPadReload(
+            Boolean(displayContextPrompt && (defusePrompt || isTrunkProductPrompt || displayContextPrompt.kind !== 'trunk_store')),
+          );
 
           this.demo2Director.setVehicleHudState({
             inVehicle: Boolean(curCar),
@@ -1999,7 +2409,11 @@ export class WallRunEngine {
             vehicleHp: curCar?.hp ?? 0,
             vehicleMaxHp: curCar?.maxHp ?? 320,
             vehicleSpeedKmh: curCar ? Math.abs(curCar.speedMps) * 3.6 : 0,
-            vehiclePrompt: curCar ? '[Y] ВЫЙТИ ИЗ МАШИНЫ' : nearbyPrompt?.label ?? null,
+            vehiclePrompt: curCar
+              ? '[Y] ВЫЙТИ ИЗ МАШИНЫ'
+              : isTrunkProductPrompt
+                ? null
+                : nearbyPrompt?.label ?? null,
           });
 
           this.demo2Director.setCityscapeOverlayState({
@@ -2009,7 +2423,7 @@ export class WallRunEngine {
             snatchStruggleProgress01: snatch?.struggleProgress01 ?? 0,
             snatchStruggleTimeLeftSec: snatch?.struggleTimeLeftSec ?? 0,
             econSnap: this.economy
-              ? this.economy.getSnapshot(nearbyCar?.trunkCash ?? 0, econPrompt)
+              ? this.economy.getSnapshot(nearbyCar?.trunkCash ?? 0, displayContextPrompt)
               : null,
           });
         }
@@ -2031,12 +2445,12 @@ export class WallRunEngine {
 
         const drivingHide =
           Boolean(this.vehicles?.getActiveVehicle()) || this._hijackState.active;
-        if (!drivingHide) {
+        if (!drivingHide || this.demo2Director.isSniffing()) {
           this.fpsWeaponView?.update(
             dt,
             this.elapsedSec,
             this.camera,
-            fightStarted ? this._walkSpeedKmh : 0,
+            fightStarted && !drivingHide ? this._walkSpeedKmh : 0,
           );
         }
       }
@@ -2138,6 +2552,8 @@ export class WallRunEngine {
   public setMuted(muted: boolean) {
     this.audio.setMuted(muted);
     arenaAudio.setMuted(muted);
+    this.carRadio?.setMuted(muted);
+    subtitleBus.setMuted(muted);
   }
 
   public requestPointerLock() {
@@ -2160,6 +2576,8 @@ export class WallRunEngine {
     } else {
       this.course.dispose();
     }
+    this.textures?.dispose();
+    this.textures = null;
     this.postBlur?.dispose();
     this.postBlur = null;
     this.player?.dispose();

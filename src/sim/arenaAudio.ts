@@ -8,6 +8,12 @@
 
 import { demoAlbum } from './demoAlbum';
 
+// Honest asset availability flags for external audio packs referenced in Round 1 notes.
+// Checked against workspace disk: none of the external audio-gather packs are shipped in this repo.
+export const HAS_EXTERNAL_GUNFIRE_PACK = false;
+export const HAS_EXTERNAL_VEHICLE_PACK = false;
+export const HAS_EXTERNAL_DNB_PACK = false;
+
 export type AcousticSpace = 'street' | 'interior' | 'underground' | 'rooftop';
 
 export type ArenaSoundKind =
@@ -80,6 +86,15 @@ class ArenaAudioEngine {
   private fireDuckTimer: number | null = null;
   private muted = false;
 
+  // Stacking & polyphony caps (Round 1 Item 15): prevent 20+ layered sounds mushing
+  private activeGunVoices = 0;
+  private activeFoleyVoices = 0;
+  private readonly maxGunVoices = 6;
+  private readonly maxFoleyVoices = 8;
+  private lastPlayedByKey = new Map<string, number>();
+  private zombieBuffers = new Map<string, AudioBuffer>();
+  private zombieLoadingStarted = false;
+
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
@@ -124,7 +139,74 @@ class ArenaAudioEngine {
   }
 
   public unlock(): void {
-    this.ensureContext();
+    const ctx = this.ensureContext();
+    if (ctx && !this.zombieLoadingStarted) {
+      this.preloadRealBuffers();
+    }
+  }
+
+  private preloadRealBuffers(): void {
+    if (this.zombieLoadingStarted || typeof fetch === 'undefined') return;
+    this.zombieLoadingStarted = true;
+    const files = [
+      'zombie_better_than_that.mp3',
+      'zombie_down_1.mp3',
+      'zombie_hit_1.mp3',
+      'zombie_lowhp_1.mp3',
+      'zombie_pit_1.mp3',
+      'zombie_spot_1.mp3',
+      'zombie_swarm_1.mp3',
+      'zombie_whiff_1.mp3',
+    ];
+    for (const file of files) {
+      void fetch(`/audio/zombies/${file}`)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((ab) => (ab && this.ctx ? this.ctx.decodeAudioData(ab) : null))
+        .then((decoded) => {
+          if (decoded) this.zombieBuffers.set(file, decoded);
+        })
+        .catch(() => {});
+    }
+  }
+
+  public playZombieSample(file: string, distanceM = 0, volume = 0.72): boolean {
+    if (this.muted) return false;
+    const now = performance.now();
+    const last = this.lastPlayedByKey.get(`z:${file}`) ?? 0;
+    if (now - last < 420) return false;
+    const ctx = this.ensureContext();
+    const buf = this.zombieBuffers.get(file);
+    if (!ctx || !buf || !this.masterGain) return false;
+    if (this.activeFoleyVoices >= this.maxFoleyVoices) return false;
+    this.lastPlayedByKey.set(`z:${file}`, now);
+
+    const atten = distanceM <= 1.5 ? 1 : Math.max(0.12, 1 / (1 + distanceM * 0.055));
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.94 + Math.random() * 0.12;
+    const g = ctx.createGain();
+    g.gain.value = volume * atten;
+    src.connect(g);
+    g.connect(this.masterGain);
+    this.activeFoleyVoices++;
+    src.onended = () => {
+      this.activeFoleyVoices = Math.max(0, this.activeFoleyVoices - 1);
+    };
+    src.start();
+    return true;
+  }
+
+  private canSpawnVoice(key: string, minIntervalMs: number, isGun: boolean): boolean {
+    const now = performance.now();
+    const last = this.lastPlayedByKey.get(key) ?? 0;
+    if (now - last < minIntervalMs) return false;
+    if (isGun) {
+      if (this.activeGunVoices >= this.maxGunVoices) return false;
+    } else if (this.activeFoleyVoices >= this.maxFoleyVoices) {
+      return false;
+    }
+    this.lastPlayedByKey.set(key, now);
+    return true;
   }
 
   public setMuted(m: boolean): void {
@@ -185,6 +267,12 @@ class ArenaAudioEngine {
     src.connect(filter);
     filter.connect(g);
     g.connect(dest);
+    if (toGunBus) this.activeGunVoices++;
+    else this.activeFoleyVoices++;
+    src.onended = () => {
+      if (toGunBus) this.activeGunVoices = Math.max(0, this.activeGunVoices - 1);
+      else this.activeFoleyVoices = Math.max(0, this.activeFoleyVoices - 1);
+    };
     src.start(t0, Math.random() * 0.55);
     src.stop(t0 + durSec + 0.03);
   }
@@ -249,6 +337,9 @@ class ArenaAudioEngine {
    */
   public playGunshot(profile: GunshotAudioProfile, distanceM = 0): void {
     if (this.muted) return;
+    const isPlayerShot = distanceM < 1.5;
+    const cdMs = isPlayerShot ? 28 : profile === 'sniper' || profile === 'sniper_crack' ? 75 : 55;
+    if (!this.canSpawnVoice(`gun:${profile}`, cdMs, true)) return;
     if (profile === 'sword_swing') {
       this.playNoiseBurst(0.11, 'bandpass', 1900 + Math.random() * 400, 420, 0.44, 1.6);
       this.playThud(170, 68, 0.08, 0.22, 'triangle');
@@ -344,6 +435,8 @@ class ArenaAudioEngine {
 
   public play(kind: ArenaSoundKind): void {
     if (this.muted) return;
+    const minCd = kind === 'metal_spark' ? 95 : kind === 'car_explode' ? 140 : 45;
+    if (!this.canSpawnVoice(`sfx:${kind}`, minCd, kind === 'car_explode')) return;
     switch (kind) {
       case 'mag_rip':
         this.playNoiseBurst(0.055, 'bandpass', 2500, 980, 0.36, 3.2);

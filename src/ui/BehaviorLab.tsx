@@ -6,6 +6,7 @@ import {
   Moon,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Sun,
 } from 'lucide-react';
@@ -20,6 +21,15 @@ import {
   PHASE1_VIGNETTES,
   VignetteId,
 } from '../sim/behaviorVignettes';
+import {
+  JAIL_GUARDS,
+  JAIL_LURES,
+  makeJailVariantId,
+  parseJailVariantId,
+  resolveJailOutcome,
+  type JailGuardId,
+  type JailLureId,
+} from '../sim/jailEscapeOutcomeMatrix';
 
 interface BehaviorLabProps {
   onOpenDrivingWorld: () => void;
@@ -79,12 +89,14 @@ export const BehaviorLab: React.FC<BehaviorLabProps> = ({ onOpenDrivingWorld }) 
           bench.setTimeOfDay(nextTod);
           return cur;
         });
-      } else if (e.key >= '1' && e.key <= String(PHASE1_VIGNETTES.length)) {
+      } else if (e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1;
         const v = PHASE1_VIGNETTES[idx];
         if (v) {
           bench.loadVignette(v.id);
         }
+      } else if (e.key === '0' && PHASE1_VIGNETTES[9]) {
+        bench.loadVignette(PHASE1_VIGNETTES[9].id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -124,6 +136,14 @@ export const BehaviorLab: React.FC<BehaviorLabProps> = ({ onOpenDrivingWorld }) 
 
   const selectCamera = (preset: BenchCameraPreset) => {
     benchRef.current?.applyCameraPreset(preset);
+  };
+
+  const isJailEscape = snap.vignetteId === 'the_jail_escape';
+  const jailPair = isJailEscape ? parseJailVariantId(snap.variantId) : null;
+  const jailOutcome = jailPair ? resolveJailOutcome(jailPair.lureId, jailPair.guardId) : null;
+
+  const selectJailPair = (lureId: JailLureId, guardId: JailGuardId) => {
+    benchRef.current?.setVariant(makeJailVariantId(lureId, guardId));
   };
 
   const blackout = snap.beat.blackoutOpacity ?? 0;
@@ -274,6 +294,21 @@ export const BehaviorLab: React.FC<BehaviorLabProps> = ({ onOpenDrivingWorld }) 
           <p className="mt-1 text-xs text-slate-300 leading-relaxed">
             {snap.beat.description}
           </p>
+          {snap.beat.jailStage && jailOutcome && (
+            <div className="mt-2 pt-1.5 border-t border-white/10 flex flex-col gap-0.5 text-[11px] font-mono-hud">
+              <div className="text-amber-300">
+                Matrix: {jailOutcome.outcomeLabel}
+              </div>
+              <div className="text-slate-300">
+                Shift Guard: {snap.beat.jailStage.guardPatrolState} · Mid: {snap.beat.jailStage.patrolMidState} · Exit: {snap.beat.jailStage.patrolExitState}
+              </div>
+            </div>
+          )}
+          {snap.shiftChangeNotice && (
+            <div className="mt-1.5 text-[11px] font-mono-hud text-emerald-300">
+              {snap.shiftChangeNotice}
+            </div>
+          )}
           <p className="mt-2 text-[11px] text-slate-400 border-t border-white/10 pt-1.5">
             {activeDef.instigationNote}
           </p>
@@ -297,32 +332,92 @@ export const BehaviorLab: React.FC<BehaviorLabProps> = ({ onOpenDrivingWorld }) 
 
         {/* Bottom Bench Control Dock */}
         <div className="absolute bottom-4 left-5 right-5 z-20 flex flex-col gap-2.5 bg-[#0d131c]/90 backdrop-blur-md border border-white/12 rounded-lg px-4 py-3 shadow-xl">
-          {/* Row 1: Variations + Staging Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Variation Selector */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-slate-400 mr-1 whitespace-nowrap shrink-0">
-                Outcome
-              </span>
-              {activeDef.variants.map((variant) => {
-                const selected = variant.id === snap.variantId;
-                return (
+          {/* Row 1: Variations (or 10 Lures x 8 Guards + Shift Change) + Staging Controls */}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            {isJailEscape && jailPair ? (
+              <div className="flex flex-col gap-1.5 flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[11px] text-slate-400 mr-1 whitespace-nowrap shrink-0">
+                    Lure (10)
+                  </span>
+                  {JAIL_LURES.map((lure) => {
+                    const selected = lure.id === jailPair.lureId;
+                    return (
+                      <button
+                        key={lure.id}
+                        type="button"
+                        onClick={() => selectJailPair(lure.id, jailPair.guardId)}
+                        title={lure.description}
+                        className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                          selected
+                            ? 'bg-amber-400 text-slate-950 font-semibold'
+                            : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        {lure.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[11px] text-slate-400 mr-1 whitespace-nowrap shrink-0">
+                    Guard (8)
+                  </span>
+                  {JAIL_GUARDS.map((guard) => {
+                    const selected = guard.id === jailPair.guardId;
+                    const pairRead = resolveJailOutcome(jailPair.lureId, guard.id);
+                    return (
+                      <button
+                        key={guard.id}
+                        type="button"
+                        onClick={() => selectJailPair(jailPair.lureId, guard.id)}
+                        title={`${guard.label}: ${pairRead.outcomeLabel} — ${guard.temperament}`}
+                        className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                          selected
+                            ? 'bg-sky-300 text-slate-950 font-semibold'
+                            : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        {guard.shortLabel}
+                      </button>
+                    );
+                  })}
                   <button
-                    key={variant.id}
                     type="button"
-                    onClick={() => selectVariant(variant.id)}
-                    title={variant.summary}
-                    className={`px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                      selected
-                        ? 'bg-amber-400 text-slate-950 font-semibold'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
-                    }`}
+                    onClick={() => benchRef.current?.triggerShiftChange()}
+                    title="Rotate to the next guard mid-attempt and reset the read"
+                    className="ml-1 px-2.5 py-1 rounded bg-emerald-400/90 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
                   >
-                    {variant.label}
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Shift Change</span>
                   </button>
-                );
-              })}
-            </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-slate-400 mr-1 whitespace-nowrap shrink-0">
+                  Outcome
+                </span>
+                {activeDef.variants.map((variant) => {
+                  const selected = variant.id === snap.variantId;
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      onClick={() => selectVariant(variant.id)}
+                      title={variant.summary}
+                      className={`px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                        selected
+                          ? 'bg-amber-400 text-slate-950 font-semibold'
+                          : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {variant.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Day/Night, Camera Presets, Labels */}
             <div className="flex items-center gap-2 shrink-0">

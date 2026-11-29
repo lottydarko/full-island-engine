@@ -46,6 +46,11 @@ const INITIAL_HUD: DemoHudState = {
   banner: null,
   quipRu: null,
   quipEn: null,
+  subtitleEn: null,
+  radioStation: null,
+  radioFreq: null,
+  radioTrack: null,
+  radioHudAlpha: 0,
 };
 
 function getInitialMapId(): DemoMapId {
@@ -54,7 +59,7 @@ function getInitialMapId(): DemoMapId {
   return m === 'cityscape' ? 'cityscape' : 'archive_hall';
 }
 
-export function Demo2Arena() {
+export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => void }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<WallRunEngine | null>(null);
   const [selectedMap, setSelectedMap] = useState<DemoMapId>(getInitialMapId);
@@ -119,7 +124,12 @@ export function Demo2Arena() {
             prev.weaponLabel === nextHud.weaponLabel &&
             prev.ammoLabel === nextHud.ammoLabel &&
             prev.banner === nextHud.banner &&
-            prev.quipRu === nextHud.quipRu
+            prev.quipRu === nextHud.quipRu &&
+            prev.subtitleEn === nextHud.subtitleEn &&
+            prev.radioStation === nextHud.radioStation &&
+            prev.radioFreq === nextHud.radioFreq &&
+            prev.radioTrack === nextHud.radioTrack &&
+            Math.abs(prev.radioHudAlpha - nextHud.radioHudAlpha) < 0.02
               ? prev
               : nextHud,
           ),
@@ -248,6 +258,16 @@ export function Demo2Arena() {
             >
               CITYSCAPE · РАЙОН
             </button>
+            {onOpenBehaviorLab && (
+              <button
+                type="button"
+                data-testid="open-behavior-lab"
+                onClick={onOpenBehaviorLab}
+                className="px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border bg-slate-950/80 border-amber-400/50 text-amber-300 hover:bg-amber-950/40 transition-colors"
+              >
+                BEHAVIOR LAB
+              </button>
+            )}
           </div>
 
           <button

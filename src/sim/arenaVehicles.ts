@@ -18,6 +18,9 @@ import {
   buildTrafficVehicleMesh,
   createTrafficTailHaloMat,
 } from './trafficSystem';
+import { createRiggedHuman, type HumanRig } from './humanCharacter';
+import { applyBehaviorPose } from './behaviorPoseLayers';
+import { subtitleBus } from './subtitles';
 
 export type AnyVehicleSlot = VehicleSpawnSlot | CityscapeVehicleSlot;
 
@@ -54,7 +57,16 @@ export interface ArenaVehicleEntry {
   panicTimer: number;
   stunCooldown: number;
   trunkCash: number;
+  trunkUnits: number;
+  driverDoorOpen01: number;
+  driverDoorTarget01: number;
+  trunkOpen01: number;
+  trunkTarget01: number;
   group: THREE.Group;
+  driverDoorPivot: THREE.Group;
+  trunkLidPivot: THREE.Group;
+  trunkParcelMesh: THREE.Mesh;
+  vanSideDoorPivot: THREE.Group | null;
   headMat: THREE.MeshStandardMaterial;
   brakeMat: THREE.MeshStandardMaterial;
   driverGroup: THREE.Group | null;
@@ -67,7 +79,7 @@ export interface ArenaVehicleEntry {
 
 export interface NearbyVehiclePrompt {
   carKey: string;
-  action: 'usurp' | 'break_in' | 'enter' | 'trunk';
+  action: 'usurp' | 'break_in' | 'enter' | 'trunk' | 'trunk_store_product' | 'trunk_take_product';
   occupiedByEnemy: boolean;
   isCivilian: boolean;
   label: string;
@@ -75,12 +87,13 @@ export interface NearbyVehiclePrompt {
 
 export interface SnatchVanStatus {
   active: boolean;
-  mode: 'idle' | 'stalk' | 'fast_come' | 'struggle' | 'aborting';
+  mode: 'idle' | 'stalk' | 'fast_come' | 'parking' | 'struggle' | 'throwing' | 'aborting';
   distanceM: number;
   struggleActive: boolean;
   struggleProgress01: number;
   struggleTimeLeftSec: number;
   struggleMaxSec: number;
+  throwProgress01: number;
   vanX: number;
   vanY: number;
   vanZ: number;
@@ -120,20 +133,37 @@ export interface ArenaVehiclesHandles {
     hitPoint?: THREE.Vector3,
     onDriverKilled?: (x: number, y: number, z: number) => void,
   ) => boolean;
-  findNearbyInteractable: (px: number, py: number, pz: number) => NearbyVehiclePrompt | null;
+  findNearbyInteractable: (
+    px: number,
+    py: number,
+    pz: number,
+    carryingProduct?: boolean,
+  ) => NearbyVehiclePrompt | null;
   markBrokenIn: (carKey: string) => void;
   clearEnemyOccupant: (
     carKey: string,
   ) => { x: number; y: number; z: number; yaw: number; isCivilian: boolean } | null;
+  setDriverDoorOpen: (carKey: string, open01: number) => void;
+  setTrunkOpen: (carKey: string, open01: number) => void;
   enterVehicle: (carKey: string) => boolean;
   exitVehicle: () => { x: number; y: number; z: number; yaw: number } | null;
   getActiveVehicle: () => ArenaVehicleEntry | null;
   getSnatchVanStatus: () => SnatchVanStatus;
+  getCaptureThrowCameraOffset: (out: {
+    posX: number;
+    posY: number;
+    posZ: number;
+    pitch: number;
+    roll: number;
+  }) => boolean;
   damageSnatchStruggle: (damage: number) => void;
   triggerSnatchCycle: (mode: 'stalk' | 'fast_come') => boolean;
   notifyGunfire: (x: number, y: number, z: number) => void;
   storeTrunkCash: (carKey: string, amount: number) => boolean;
   takeTrunkCash: (carKey: string) => number;
+  storeTrunkProduct: (carKey: string, units: number) => boolean;
+  takeTrunkProduct: (carKey: string) => number;
+  getTrunkProduct: (carKey: string) => number;
   update: (ctx: ArenaVehicleUpdateCtx) => void;
   dispose: () => void;
 }
@@ -363,6 +393,18 @@ export function buildArenaVehicles(
     v.rayBox.max.set(v.x + ex, v.y + 1.76, v.z + ez);
   }
 
+  const doorPanelMat = new THREE.MeshStandardMaterial({ color: 0x1e2530, roughness: 0.45, metalness: 0.45 });
+  const parcelMat = new THREE.MeshStandardMaterial({ color: 0xd9d2c5, roughness: 0.88 });
+  const doorGeo = new THREE.BoxGeometry(0.06, 0.56, 0.92);
+  const trunkLidGeo = new THREE.BoxGeometry(1.42, 0.08, 0.72);
+  const parcelGeo = new THREE.BoxGeometry(0.46, 0.24, 0.34);
+  const vanDoorGeo = new THREE.BoxGeometry(0.08, 1.24, 1.08);
+
+  const vanCrew: HumanRig[] = [];
+  let vanDoorOpen01 = 0;
+  let vanThrowTimer = 0;
+  const VAN_THROW_SEC = 1.05;
+
   let snatchVan: ArenaVehicleEntry | null = null;
   let vanState: SnatchVanStatus['mode'] = 'idle';
   let vanSpawnCooldown = 14.0;
@@ -394,6 +436,44 @@ export function buildArenaVehicles(
     );
     built.group.position.set(slot.x, y0 + 0.095, slot.z);
     built.group.rotation.set(0, slot.yaw, 0);
+
+    // Articulated driver door pivot at front-left A-pillar (-halfW)
+    const driverDoorPivot = new THREE.Group();
+    driverDoorPivot.position.set(-built.halfW - 0.01, 0.62, 0.52);
+    const driverDoorMesh = new THREE.Mesh(doorGeo, doorPanelMat);
+    driverDoorMesh.position.set(0, 0, -0.46);
+    driverDoorPivot.add(driverDoorMesh);
+    built.group.add(driverDoorPivot);
+
+    // Articulated rear trunk lid + visible wrapped parcel brick inside trunk
+    const trunkLidPivot = new THREE.Group();
+    trunkLidPivot.position.set(0, 0.86, -built.halfL * 0.60);
+    const trunkLidMesh = new THREE.Mesh(trunkLidGeo, doorPanelMat);
+    trunkLidMesh.position.set(0, 0, -0.34);
+    trunkLidPivot.add(trunkLidMesh);
+    built.group.add(trunkLidPivot);
+
+    const trunkParcelMesh = new THREE.Mesh(parcelGeo, parcelMat);
+    trunkParcelMesh.position.set(0, 0.56, -built.halfL * 0.78);
+    trunkParcelMesh.visible = false;
+    built.group.add(trunkParcelMesh);
+
+    let vanSideDoorPivot: THREE.Group | null = null;
+    if (kind === 'snatch_van') {
+      vanSideDoorPivot = new THREE.Group();
+      vanSideDoorPivot.position.set(-built.halfW - 0.03, 1.04, 0.15);
+      const vDoorMesh = new THREE.Mesh(vanDoorGeo, doorPanelMat);
+      vanSideDoorPivot.add(vDoorMesh);
+      built.group.add(vanSideDoorPivot);
+
+      for (let c = 0; c < 2; c++) {
+        const crewRig = createRiggedHuman(91 + c, texBundle.lib, 'gang_2059', 'none');
+        crewRig.root.visible = false;
+        root.add(crewRig.root);
+        vanCrew.push(crewRig);
+      }
+    }
+
     built.group.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh) {
@@ -454,7 +534,16 @@ export function buildArenaVehicles(
       panicTimer: 0,
       stunCooldown: 0,
       trunkCash: 0,
+      trunkUnits: 0,
+      driverDoorOpen01: 0,
+      driverDoorTarget01: 0,
+      trunkOpen01: 0,
+      trunkTarget01: 0,
       group: built.group,
+      driverDoorPivot,
+      trunkLidPivot,
+      trunkParcelMesh,
+      vanSideDoorPivot,
       headMat: built.headMat,
       brakeMat: built.brakeMat,
       driverGroup,
@@ -678,9 +767,14 @@ export function buildArenaVehicles(
     return true;
   };
 
-  const findNearbyInteractable = (px: number, py: number, pz: number): NearbyVehiclePrompt | null => {
+  const findNearbyInteractable = (
+    px: number,
+    py: number,
+    pz: number,
+    carryingProduct = false,
+  ): NearbyVehiclePrompt | null => {
     let best: ArenaVehicleEntry | null = null;
-    let bestD2 = 3.7 * 3.7;
+    let bestD2 = 3.9 * 3.9;
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (v.destroyed || v.playerDriving || !v.group.visible) continue;
@@ -696,9 +790,14 @@ export function buildArenaVehicles(
     }
     if (!best) return null;
 
+    // Rear bumper check for physical trunk store / take
+    const rearX = best.x - Math.sin(best.yaw) * best.halfL;
+    const rearZ = best.z - Math.cos(best.yaw) * best.halfL;
+    const nearRear = Math.hypot(px - rearX, pz - rearZ) < 2.25;
+
     const hasDriver = best.occupiedByEnemy || best.hasCivilianDriver;
     if (hasDriver) {
-      // Speed gate: ONLY usurpable when stopped or slow (<= 4.5 m/s). Fast cars show NO prompt!
+      // Speed gate: ANY character (civilian OR enemy) usable when stopped or slow (<= 4.5 m/s)
       if (Math.abs(best.speedMps) > 4.5) return null;
       return {
         carKey: best.key,
@@ -706,6 +805,26 @@ export function buildArenaVehicles(
         occupiedByEnemy: best.occupiedByEnemy,
         isCivilian: best.hasCivilianDriver,
         label: '[Y] ВЫТАЩИТЬ ВОДИТЕЛЯ',
+      };
+    }
+
+    if (nearRear && carryingProduct && best.trunkUnits === 0) {
+      return {
+        carKey: best.key,
+        action: 'trunk_store_product',
+        occupiedByEnemy: false,
+        isCivilian: false,
+        label: '[X / E] ПОЛОЖИТЬ ТОВАР В БАГАЖНИК',
+      };
+    }
+
+    if (nearRear && !carryingProduct && best.trunkUnits > 0) {
+      return {
+        carKey: best.key,
+        action: 'trunk_take_product',
+        occupiedByEnemy: false,
+        isCivilian: false,
+        label: '[X / E] ДОСТАТЬ ТОВАР ИЗ БАГАЖНИКА',
       };
     }
 
@@ -734,6 +853,16 @@ export function buildArenaVehicles(
     v.brokenIn = true;
   };
 
+  const setDriverDoorOpen = (carKey: string, open01: number) => {
+    const v = vehiclesByKey.get(carKey);
+    if (v) v.driverDoorTarget01 = THREE.MathUtils.clamp(open01, 0, 1);
+  };
+
+  const setTrunkOpen = (carKey: string, open01: number) => {
+    const v = vehiclesByKey.get(carKey);
+    if (v) v.trunkTarget01 = THREE.MathUtils.clamp(open01, 0, 1);
+  };
+
   const clearEnemyOccupant = (
     carKey: string,
   ): { x: number; y: number; z: number; yaw: number; isCivilian: boolean } | null => {
@@ -746,6 +875,7 @@ export function buildArenaVehicles(
     v.speedMps = 0;
     v.vx = 0;
     v.vz = 0;
+    v.driverDoorTarget01 = 1;
     if (v.driverGroup) v.driverGroup.visible = false;
 
     const leftX = -Math.cos(v.yaw);
@@ -770,6 +900,8 @@ export function buildArenaVehicles(
     if (!v || v.destroyed || v.occupiedByEnemy || v.hasCivilianDriver) return false;
     v.brokenIn = true;
     v.playerDriving = true;
+    v.driverDoorTarget01 = 0;
+    v.trunkTarget01 = 0;
     v.headMat.emissiveIntensity = 2.2;
     v.brakeMat.emissiveIntensity = 1.4;
     arenaAudio.play('door_slam');
@@ -780,6 +912,7 @@ export function buildArenaVehicles(
     const v = getActiveVehicle();
     if (!v) return null;
     v.playerDriving = false;
+    v.driverDoorTarget01 = 0.8;
     v.headMat.emissiveIntensity = 0.05;
     v.brakeMat.emissiveIntensity = 0.1;
     headSpot.intensity = 0;
@@ -798,6 +931,7 @@ export function buildArenaVehicles(
     const v = vehiclesByKey.get(carKey);
     if (!v || v.destroyed || amount <= 0) return false;
     v.trunkCash += amount;
+    v.trunkTarget01 = 1;
     return true;
   };
 
@@ -806,7 +940,31 @@ export function buildArenaVehicles(
     if (!v) return 0;
     const amt = v.trunkCash;
     v.trunkCash = 0;
+    v.trunkTarget01 = 1;
     return amt;
+  };
+
+  const storeTrunkProduct = (carKey: string, units: number): boolean => {
+    const v = vehiclesByKey.get(carKey);
+    if (!v || v.destroyed || units <= 0) return false;
+    v.trunkUnits += units;
+    v.trunkParcelMesh.visible = v.trunkUnits > 0;
+    v.trunkTarget01 = 1;
+    return true;
+  };
+
+  const takeTrunkProduct = (carKey: string): number => {
+    const v = vehiclesByKey.get(carKey);
+    if (!v) return 0;
+    const u = v.trunkUnits;
+    v.trunkUnits = 0;
+    v.trunkParcelMesh.visible = false;
+    v.trunkTarget01 = 1;
+    return u;
+  };
+
+  const getTrunkProduct = (carKey: string): number => {
+    return vehiclesByKey.get(carKey)?.trunkUnits ?? 0;
   };
 
   const notifyGunfire = (x: number, y: number, z: number) => {
@@ -829,6 +987,8 @@ export function buildArenaVehicles(
     vanState = mode;
     vanWindowTimer = mode === 'fast_come' ? 0.55 : 1.75;
     vanDoorPlayed = false;
+    vanDoorOpen01 = 0;
+    vanThrowTimer = 0;
     return true;
   };
 
@@ -855,10 +1015,30 @@ export function buildArenaVehicles(
       struggleProgress01: vanStruggleDmgReq > 0 ? THREE.MathUtils.clamp(vanStruggleDmg / vanStruggleDmgReq, 0, 1) : 0,
       struggleTimeLeftSec: Math.max(0, vanStruggleTimer),
       struggleMaxSec: vanStruggleMaxSec,
+      throwProgress01: vanState === 'throwing' ? THREE.MathUtils.clamp(1 - vanThrowTimer / VAN_THROW_SEC, 0, 1) : 0,
       vanX: snatchVan?.x ?? 0,
       vanY: snatchVan?.y ?? 0,
       vanZ: snatchVan?.z ?? 0,
     };
+  };
+
+  const getCaptureThrowCameraOffset = (out: {
+    posX: number;
+    posY: number;
+    posZ: number;
+    pitch: number;
+    roll: number;
+  }): boolean => {
+    if (vanState !== 'throwing' || !snatchVan) return false;
+    const u = THREE.MathUtils.clamp(1 - vanThrowTimer / VAN_THROW_SEC, 0, 1);
+    const slam = u > 0.65 ? Math.sin(((u - 0.65) / 0.35) * Math.PI) : 0;
+    const lift = Math.sin(u * Math.PI) * 0.35;
+    out.posX = THREE.MathUtils.lerp(0, (snatchVan.x - (latestBlastCtx?.playerPos?.x ?? snatchVan.x)) * 0.55, u);
+    out.posY = lift - slam * 0.42;
+    out.posZ = THREE.MathUtils.lerp(0, (snatchVan.z - (latestBlastCtx?.playerPos?.z ?? snatchVan.z)) * 0.55, u);
+    out.pitch = -0.35 * Math.sin(u * Math.PI) + slam * 0.58;
+    out.roll = Math.sin(u * Math.PI * 1.5) * 0.55 + slam * 0.45;
+    return true;
   };
 
   const update = (ctx: ArenaVehicleUpdateCtx) => {
@@ -883,16 +1063,37 @@ export function buildArenaVehicles(
       p.mesh.scale.setScalar(Math.max(0.1, p.mesh.scale.x + p.growRate * dt));
     }
 
-    // Snatch Van AI orchestration (Slow Stalk vs Fast Come + Struggle)
+    const steerSnatchVan = (van: ArenaVehicleEntry, desiredYaw: number, stepDt: number, turnRate: number) => {
+      const candOffsets = [0, 0.48, -0.48, 0.95, -0.95];
+      let chosenYaw = desiredYaw;
+      for (let c = 0; c < candOffsets.length; c++) {
+        const testYaw = desiredYaw + candOffsets[c];
+        const fx = Math.sin(testYaw);
+        const fz = Math.cos(testYaw);
+        const p1 = collisionWorld.resolveCircleAtY(van.x + fx * 3.6, van.y, van.z + fz * 3.6, van.halfW + 0.35);
+        const p2 = collisionWorld.resolveCircleAtY(van.x + fx * 7.2, van.y, van.z + fz * 7.2, van.halfW + 0.35);
+        if (!p1.hit && !p2.hit) {
+          chosenYaw = testYaw;
+          break;
+        }
+      }
+      let diff = chosenYaw - van.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      van.yaw += THREE.MathUtils.clamp(diff, -turnRate * stepDt, turnRate * stepDt);
+    };
+
+    // Snatch Van AI orchestration (Slow Stalk / Fast Come -> Smooth Pull-Up Park -> Crew Hop-Out -> Struggle -> Violent Throw)
     if (snatchVan && !snatchVan.destroyed && ctx.allowSnatchVan && ctx.playerPos) {
       const pPos = ctx.playerPos;
       const inCar = Boolean(getActiveVehicle());
       const protectedSpot = Boolean(ctx.playerInInterior || inCar || pPos.y > 4.2);
 
       if (vanState === 'idle') {
+        vanDoorOpen01 = THREE.MathUtils.damp(vanDoorOpen01, 0, 8, dt);
+        for (let c = 0; c < vanCrew.length; c++) vanCrew[c].root.visible = false;
         vanSpawnCooldown -= dt * (1 + (ctx.snatchHeat01 ?? 0) * 0.9);
         if (vanSpawnCooldown <= 0 && !protectedSpot && ctx.vanSpawnPoints && ctx.vanSpawnPoints.length > 0) {
-          // Spawn farthest point matching player vertical band (street or underground)
           const playerUg = pPos.y < -1.5;
           let chosen = ctx.vanSpawnPoints[0];
           let bestDist = -1;
@@ -911,11 +1112,10 @@ export function buildArenaVehicles(
           snatchVan.yaw = chosen.yaw;
           snatchVan.group.visible = true;
           snatchVan.hp = snatchVan.maxHp;
-          // Fast come triggers more often with cash/product/family heat!
           const fastProb = THREE.MathUtils.clamp(0.18 + (ctx.snatchHeat01 ?? 0) * 0.58, 0.18, 0.78);
           vanWasFastCome = Math.random() < fastProb;
           vanState = vanWasFastCome ? 'fast_come' : 'stalk';
-          vanWindowTimer = vanWasFastCome ? 0.52 : 1.85;
+          vanWindowTimer = vanWasFastCome ? 0.52 : 1.15;
           vanDoorPlayed = false;
         }
       } else if (vanState === 'stalk' || vanState === 'fast_come') {
@@ -925,70 +1125,118 @@ export function buildArenaVehicles(
         const distXZ = Math.hypot(dx, dz);
 
         if (dy > 4.0) {
-          // Player climbed up or jumped down a level — lose sight & peel off
           vanState = 'aborting';
           vanAbortTimer = 3.5;
         } else {
-          const targetYaw = Math.atan2(dx, dz);
-          let diff = targetYaw - snatchVan.yaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          const turnRate = vanState === 'fast_come' ? 2.4 : 3.4;
-          snatchVan.yaw += THREE.MathUtils.clamp(diff, -turnRate * dt, turnRate * dt);
+          steerSnatchVan(snatchVan, Math.atan2(dx, dz), dt, vanState === 'fast_come' ? 2.6 : 3.6);
 
-          const cruiseSpd = vanState === 'fast_come' ? 21.5 : 10.6;
-          snatchVan.speedMps = THREE.MathUtils.damp(snatchVan.speedMps, cruiseSpd, 3.8, dt);
+          const cruiseSpd =
+            distXZ < 12.0
+              ? THREE.MathUtils.lerp(4.5, vanState === 'fast_come' ? 18.0 : 9.5, (distXZ - 4.5) / 7.5)
+              : vanState === 'fast_come'
+                ? 20.0
+                : 10.6;
+          snatchVan.speedMps = THREE.MathUtils.damp(snatchVan.speedMps, Math.max(0, cruiseSpd), 4.6, dt);
           const nx = snatchVan.x + Math.sin(snatchVan.yaw) * snatchVan.speedMps * dt;
           const nz = snatchVan.z + Math.cos(snatchVan.yaw) * snatchVan.speedMps * dt;
           const col = collisionWorld.resolveCircleAtY(nx, snatchVan.y, nz, snatchVan.halfW + 0.25);
-          if (col.hit && vanState === 'fast_come' && Math.abs(diff) > 0.65) {
-            // Fast charge slammed / blew past corner cover!
-            emitFx('spark', col.x, snatchVan.y + 0.8, col.z, 6, 6.0);
-            vanState = 'aborting';
-            vanAbortTimer = 4.2;
-          }
           snatchVan.x = THREE.MathUtils.clamp(col.x, bounds.minX + 2, bounds.maxX - 2);
           snatchVan.z = THREE.MathUtils.clamp(col.z, bounds.minZ + 2, bounds.maxZ - 2);
           snatchVan.vx = Math.sin(snatchVan.yaw) * snatchVan.speedMps;
           snatchVan.vz = Math.cos(snatchVan.yaw) * snatchVan.speedMps;
           snatchVan.headMat.emissiveIntensity = 2.4;
-
           arenaAudio.updateVanProximityAudio(true, distXZ, vanState === 'fast_come');
 
           if (protectedSpot) {
-            // Player safely ducked into interior / car / height!
-            if (distXZ < 7.5 && vanState === 'fast_come') {
-              // Fast come blows harmlessly past!
+            if (distXZ < 8.5 && vanState === 'fast_come') {
               vanState = 'aborting';
               vanAbortTimer = 4.0;
             }
-          } else if (distXZ < 4.5 && dy < 1.8) {
-            snatchVan.speedMps *= 0.65;
-            vanWindowTimer -= dt;
-            if (!vanDoorPlayed && vanWindowTimer < 0.35) {
-              vanDoorPlayed = true;
-              arenaAudio.play('van_doors');
-            }
-            if (vanWindowTimer <= 0) {
-              // Grab begins — limited-time first-person struggle (NOT a cutscene!)
-              vanState = 'struggle';
-              vanStruggleDmg = 0;
-              vanStruggleMaxSec = vanWasFastCome ? 1.35 : 3.4;
-              vanStruggleTimer = vanStruggleMaxSec;
-              vanStruggleDmgReq = vanWasFastCome ? 85 : 105;
-              arenaAudio.play('snatch_grab');
-            }
+          } else if (distXZ < 6.4 && dy < 1.8) {
+            // Pull up & park smoothly beside the player (zero bumper ramming!)
+            vanState = 'parking';
+            vanWindowTimer = vanWasFastCome ? 0.55 : 0.9;
+            vanDoorPlayed = false;
+            subtitleBus.playBank('crew_snatch', { priority: true });
           }
         }
+      } else if (vanState === 'parking') {
+        vanWindowTimer -= dt;
+        snatchVan.speedMps = THREE.MathUtils.damp(snatchVan.speedMps, 0, 7.5, dt);
+        snatchVan.vx = Math.sin(snatchVan.yaw) * snatchVan.speedMps;
+        snatchVan.vz = Math.cos(snatchVan.yaw) * snatchVan.speedMps;
+        const nx = snatchVan.x + snatchVan.vx * dt;
+        const nz = snatchVan.z + snatchVan.vz * dt;
+        const col = collisionWorld.resolveCircleAtY(nx, snatchVan.y, nz, snatchVan.halfW + 0.25);
+        snatchVan.x = THREE.MathUtils.clamp(col.x, bounds.minX + 2, bounds.maxX - 2);
+        snatchVan.z = THREE.MathUtils.clamp(col.z, bounds.minZ + 2, bounds.maxZ - 2);
+        vanDoorOpen01 = THREE.MathUtils.damp(vanDoorOpen01, 1, 7.5, dt);
+        if (!vanDoorPlayed && vanWindowTimer < 0.72) {
+          vanDoorPlayed = true;
+          arenaAudio.play('van_doors');
+        }
+        // Crew hops out of sliding side door & advances toward player
+        const hopT = THREE.MathUtils.clamp(1 - vanWindowTimer / (vanWasFastCome ? 0.55 : 0.9), 0, 1);
+        const sideX = -Math.cos(snatchVan.yaw);
+        const sideZ = Math.sin(snatchVan.yaw);
+        for (let c = 0; c < vanCrew.length; c++) {
+          const crew = vanCrew[c];
+          crew.root.visible = true;
+          const doorX = snatchVan.x + sideX * (snatchVan.halfW + 0.35);
+          const doorZ = snatchVan.z + sideZ * (snatchVan.halfW + 0.35);
+          const tx = THREE.MathUtils.lerp(doorX, pPos.x + (c === 0 ? -0.45 : 0.45), hopT);
+          const tz = THREE.MathUtils.lerp(doorZ, pPos.z + (c === 0 ? -0.35 : 0.35), hopT);
+          crew.root.position.set(tx, snatchVan.y, tz);
+          crew.root.rotation.y = Math.atan2(pPos.x - tx, pPos.z - tz);
+          applyBehaviorPose(crew, {
+            archetype: 'mob',
+            baseMode: 'walking',
+            elapsed,
+            phase: c * 1.4,
+            walkSpeed: 3.2,
+            gunState: 'holstered',
+            interaction: 'approach',
+            interactionProgress: hopT,
+          });
+        }
+        if (protectedSpot) {
+          vanState = 'aborting';
+          vanAbortTimer = 3.5;
+        } else if (vanWindowTimer <= 0) {
+          vanState = 'struggle';
+          vanStruggleDmg = 0;
+          vanStruggleMaxSec = vanWasFastCome ? 1.45 : 3.4;
+          vanStruggleTimer = vanStruggleMaxSec;
+          vanStruggleDmgReq = vanWasFastCome ? 85 : 105;
+          arenaAudio.play('snatch_grab');
+        }
       } else if (vanState === 'struggle') {
-        // Hold van alongside player while player fights back at point-blank!
         snatchVan.speedMps = 0;
         snatchVan.vx = 0;
         snatchVan.vz = 0;
+        vanDoorOpen01 = THREE.MathUtils.damp(vanDoorOpen01, 1, 7.5, dt);
         arenaAudio.updateVanProximityAudio(true, 2.2, false);
         vanStruggleTimer -= dt;
+        const sProg = 1 - Math.max(0, vanStruggleTimer) / Math.max(0.1, vanStruggleMaxSec);
+        for (let c = 0; c < vanCrew.length; c++) {
+          const crew = vanCrew[c];
+          crew.root.visible = true;
+          const tx = pPos.x + (c === 0 ? -0.62 : 0.62);
+          const tz = pPos.z + (c === 0 ? -0.38 : 0.38);
+          crew.root.position.set(tx, pPos.y, tz);
+          crew.root.rotation.y = Math.atan2(pPos.x - tx, pPos.z - tz);
+          applyBehaviorPose(crew, {
+            archetype: 'mob',
+            baseMode: 'standing_idle',
+            elapsed,
+            phase: c * 1.4,
+            walkSpeed: 0,
+            gunState: 'holstered',
+            interaction: 'kidnap_carry',
+            interactionProgress: sProg,
+          });
+        }
         if (vanStruggleDmg >= vanStruggleDmgReq) {
-          // Player broke their grip! Van aborts and speeds off!
           vanState = 'aborting';
           vanAbortTimer = 4.5;
           ctx.onSnatchEscaped?.();
@@ -997,16 +1245,43 @@ export function buildArenaVehicles(
             vanState = 'aborting';
             vanAbortTimer = 3.5;
           } else {
-            // Time ran out -> bag over head -> dumped in underground!
-            vanState = 'idle';
-            vanSpawnCooldown = 32.0;
-            snatchVan.group.visible = false;
-            arenaAudio.updateVanProximityAudio(false, 99, false);
-            ctx.onSnatchCaptured?.();
+            // Violent throw phase before underground dump (Item 3)
+            vanState = 'throwing';
+            vanThrowTimer = VAN_THROW_SEC;
+            arenaAudio.play('usurp_throw');
           }
+        }
+      } else if (vanState === 'throwing') {
+        vanThrowTimer -= dt;
+        vanDoorOpen01 = 1;
+        const tProg = THREE.MathUtils.clamp(1 - vanThrowTimer / VAN_THROW_SEC, 0, 1);
+        for (let c = 0; c < vanCrew.length; c++) {
+          const crew = vanCrew[c];
+          crew.root.visible = true;
+          applyBehaviorPose(crew, {
+            archetype: 'mob',
+            baseMode: 'standing_idle',
+            elapsed,
+            phase: c * 1.4,
+            walkSpeed: 0,
+            gunState: 'holstered',
+            interaction: 'thrown_in_van',
+            interactionProgress: tProg,
+          });
+        }
+        if (vanThrowTimer <= 0) {
+          vanState = 'idle';
+          vanSpawnCooldown = 32.0;
+          snatchVan.group.visible = false;
+          for (let c = 0; c < vanCrew.length; c++) vanCrew[c].root.visible = false;
+          arenaAudio.updateVanProximityAudio(false, 99, false);
+          ctx.onSnatchCaptured?.();
         }
       } else if (vanState === 'aborting') {
         vanAbortTimer -= dt;
+        vanDoorOpen01 = THREE.MathUtils.damp(vanDoorOpen01, 0, 8, dt);
+        for (let c = 0; c < vanCrew.length; c++) vanCrew[c].root.visible = false;
+        steerSnatchVan(snatchVan, snatchVan.yaw, dt, 2.2);
         snatchVan.speedMps = THREE.MathUtils.damp(snatchVan.speedMps, 21.0, 4.0, dt);
         const nx = snatchVan.x + Math.sin(snatchVan.yaw) * snatchVan.speedMps * dt;
         const nz = snatchVan.z + Math.cos(snatchVan.yaw) * snatchVan.speedMps * dt;
@@ -1023,13 +1298,27 @@ export function buildArenaVehicles(
           arenaAudio.updateVanProximityAudio(false, 99, false);
         }
       }
+      if (snatchVan.vanSideDoorPivot) {
+        snatchVan.vanSideDoorPivot.position.z = 0.15 - vanDoorOpen01 * 1.12;
+      }
     } else if (snatchVan && (!ctx.allowSnatchVan || snatchVan.destroyed)) {
+      for (let c = 0; c < vanCrew.length; c++) vanCrew[c].root.visible = false;
       arenaAudio.updateVanProximityAudio(false, 99, false);
     }
 
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (!v.group.visible) continue;
+      v.driverDoorOpen01 = THREE.MathUtils.damp(v.driverDoorOpen01, v.driverDoorTarget01, 10, dt);
+      v.driverDoorPivot.rotation.y = v.driverDoorOpen01 * 1.15;
+      if (v.driverDoorTarget01 > 0 && v.driverDoorOpen01 > 0.94 && !v.playerDriving) {
+        v.driverDoorTarget01 = 0;
+      }
+      v.trunkOpen01 = THREE.MathUtils.damp(v.trunkOpen01, v.trunkTarget01, 10, dt);
+      v.trunkLidPivot.rotation.x = v.trunkOpen01 * 1.15;
+      if (v.trunkTarget01 > 0 && v.trunkOpen01 > 0.94) {
+        v.trunkTarget01 = 0;
+      }
       const hpRatio = v.hp / v.maxHp;
 
       if (v.destroyed) {
@@ -1344,6 +1633,16 @@ export function buildArenaVehicles(
   const dispose = () => {
     arenaAudio.updateEngine(false, 0, 0);
     arenaAudio.updateVanProximityAudio(false, 99, false);
+    for (let c = 0; c < vanCrew.length; c++) {
+      vanCrew[c].root.removeFromParent();
+      vanCrew[c].root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
+    }
     Object.values(sharedGeo).forEach((g) => {
       if (g && typeof (g as THREE.BufferGeometry).dispose === 'function') {
         (g as THREE.BufferGeometry).dispose();
@@ -1351,6 +1650,12 @@ export function buildArenaVehicles(
     });
     tailHaloMat.dispose();
     texBundle.dispose();
+    doorPanelMat.dispose();
+    parcelMat.dispose();
+    doorGeo.dispose();
+    trunkLidGeo.dispose();
+    parcelGeo.dispose();
+    vanDoorGeo.dispose();
     driverBodyGeo.dispose();
     driverHeadGeo.dispose();
     driverBodyMat.dispose();
@@ -1373,15 +1678,21 @@ export function buildArenaVehicles(
     findNearbyInteractable,
     markBrokenIn,
     clearEnemyOccupant,
+    setDriverDoorOpen,
+    setTrunkOpen,
     enterVehicle,
     exitVehicle,
     getActiveVehicle,
     getSnatchVanStatus,
+    getCaptureThrowCameraOffset,
     damageSnatchStruggle,
     triggerSnatchCycle,
     notifyGunfire,
     storeTrunkCash,
     takeTrunkCash,
+    storeTrunkProduct,
+    takeTrunkProduct,
+    getTrunkProduct,
     update,
     dispose,
   };

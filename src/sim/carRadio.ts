@@ -180,9 +180,11 @@ export class CarRadio {
   stationIdx = 0;
   trackIdx = 0;
   onAnnounce?: (msg: string) => void;
+  onStateChange?: (st: CarRadioState) => void;
 
   private audio: HTMLAudioElement | null = null;
   private inCar = false;
+  private allowOnFoot = false;
   private errorStreak = 0;
   private library: Record<string, StreamTrack[]> | null = null;
   private libraryRequested = false;
@@ -294,18 +296,36 @@ export class CarRadio {
     this.nextTrack();
   }
 
+  private isPlaybackAllowed(): boolean {
+    return (this.inCar || this.allowOnFoot) && this.power;
+  }
+
   private announce() {
     const st = this.currentStation();
     this.onAnnounce?.(`${st.freq} · ${st.name} — ${st.dj}`);
+    this.onStateChange?.(this.getState());
+  }
+
+  setAllowOnFoot(allow: boolean) {
+    this.allowOnFoot = allow;
+    const a = this.ensureAudio();
+    if (!a) return;
+    a.volume = this.inCar ? 0.45 : 0.24;
+    if (this.isPlaybackAllowed()) {
+      this.playCurrent();
+    } else {
+      a.pause();
+    }
   }
 
   setInCar(inCar: boolean) {
     this.inCar = inCar;
     const a = this.ensureAudio();
     if (!a) return;
-    if (inCar && this.power) {
+    a.volume = inCar ? 0.45 : 0.24;
+    if (this.isPlaybackAllowed()) {
       this.playCurrent();
-    } else if (!inCar) {
+    } else {
       a.pause();
     }
   }
@@ -315,7 +335,7 @@ export class CarRadio {
     this.trackIdx = 0;
     if (!this.power) this.power = true;
     this.announce();
-    if (this.inCar) this.playCurrent();
+    if (this.isPlaybackAllowed()) this.playCurrent();
   }
 
   prevStation() {
@@ -324,7 +344,7 @@ export class CarRadio {
     this.trackIdx = 0;
     if (!this.power) this.power = true;
     this.announce();
-    if (this.inCar) this.playCurrent();
+    if (this.isPlaybackAllowed()) this.playCurrent();
   }
 
   togglePower() {
@@ -333,17 +353,19 @@ export class CarRadio {
     if (!a) return;
     if (this.power) {
       this.announce();
-      if (this.inCar) this.playCurrent();
+      if (this.isPlaybackAllowed()) this.playCurrent();
     } else {
       a.pause();
       this.onAnnounce?.('Radio off');
+      this.onStateChange?.(this.getState());
     }
   }
 
   nextTrack() {
     const items = this.playlist();
     this.trackIdx = (this.trackIdx + 1) % items.length;
-    if (this.inCar && this.power) this.playCurrent();
+    this.onStateChange?.(this.getState());
+    if (this.isPlaybackAllowed()) this.playCurrent();
   }
 
   setMuted(muted: boolean) {
@@ -353,7 +375,7 @@ export class CarRadio {
   /** Called periodically by the engine: recover playback after autoplay
    *  blocks, and skip streamed tracks that stall without data. */
   retryTick() {
-    if (!this.inCar || !this.power || !this.audio) return;
+    if (!this.isPlaybackAllowed() || !this.audio) return;
     const a = this.audio;
     if (
       this.attemptStreamed &&
