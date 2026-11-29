@@ -280,17 +280,25 @@ class ArenaAudioEngine {
     if (this.preloadStarted || typeof fetch === 'undefined') return;
     this.preloadStarted = true;
 
-    // 1. Preload all 38 real gunfire/explosion/reload files
-    for (const pool of Object.values(GUNFIRE_POOLS)) {
+    // PERF (Nov 28, Muse): starter set only. pickBufferFromPool already
+    // lazy-loads any pool on first use, so preloading all ~83 SFX files at
+    // boot only bought startup decode time and decoded-PCM RAM — the
+    // Chromebook's scarcest resource. Preload just the player's own guns,
+    // reloads, the pump, and one small explosion; everything else (vehicle
+    // set, distant variants, large explosions) loads on first use.
+    const starterPools: readonly (readonly string[])[] = [
+      GUNFIRE_POOLS.pistolNear,
+      GUNFIRE_POOLS.carbineNear,
+      GUNFIRE_POOLS.autoNear,
+      GUNFIRE_POOLS.shotgunNear,
+      GUNFIRE_POOLS.shotgunPump,
+      GUNFIRE_POOLS.reloadRifle,
+      GUNFIRE_POOLS.reloadPistol,
+      GUNFIRE_POOLS.explosionSmall,
+    ];
+    for (const pool of starterPools) {
       for (const file of pool) {
         this.loadUrl(`${GUNFIRE_BASE}${file}`);
-      }
-    }
-
-    // 2. Preload all 37 real usable vehicle files
-    for (const pool of Object.values(VEHICLE_POOLS)) {
-      for (const file of pool) {
-        this.loadUrl(`${VEHICLE_BASE}${file}`);
       }
     }
 
