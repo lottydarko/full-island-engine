@@ -586,6 +586,21 @@ export class WallRunEngine {
         cityTextures,
       );
 
+      // PERF (Lotty's ruling, Nov 28 23:25): the CITY renders at 1x pixel
+      // ratio so the Chromebook can play it tonight. The room demo keeps 2x.
+      // Reversible in one line when the near-player streaming build lands.
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(
+        Math.max(1, this.container.clientWidth),
+        Math.max(1, this.container.clientHeight),
+        false,
+      );
+      this.postBlur?.setSize(
+        Math.max(1, this.container.clientWidth),
+        Math.max(1, this.container.clientHeight),
+        1,
+      );
+
       this.scene.background = new THREE.Color(0x070b11);
       this.scene.fog = new THREE.FogExp2(0x070b11, 0.0155);
       this.camera.far = 180;
@@ -1517,7 +1532,8 @@ export class WallRunEngine {
     const height = Math.max(1, this.container.clientHeight);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    const maxDpr = this.mode === 'demo2' ? 2 : 1.5;
+    const maxDpr =
+      this.mapId === 'cityscape' ? 1 : this.mode === 'demo2' ? 2 : 1.5;
     const dpr = this.isSoftwareGl
       ? 1
       : Math.min(window.devicePixelRatio || 1, maxDpr);
