@@ -1,8 +1,16 @@
-// Yellow cinematic movie subtitle bus + prerecorded Russian bank/fragment
-// audio dispatcher (Cityscape items 33 & 34).
-// - Strictly ONE yellow English subtitle line at a time (#fde047 + black edge).
-// - Spoken voices stay prerecorded Russian files from /audio/quips/ & /audio/radio/.
-// - ZERO live browser speechSynthesis (per project & Chromebook law).
+// Yellow cinematic movie subtitle bus + real prerecorded Russian Cityscape voice bank
+// & fragment stitcher (Cityscape items 33 & 34).
+// - Strictly ONE yellow English subtitle line at a time (#fde047 + crisp black edge).
+// - Spoken voices come from /public/audio-gather/voice-cityscape/ (471 dry Piper WAVs
+//   routed through per-channel Web Audio DSP: telecom, broadcast, station-pa, loudspeaker,
+//   natural, inner-thought).
+// - ZERO live browser speechSynthesis.
+
+import {
+  cityscapeVoiceBank,
+  type VoiceChannelTag,
+  type VoiceManifestRow,
+} from './cityscapeVoiceBank';
 
 export type VoiceSpeakerRole =
   | 'player'
@@ -12,16 +20,10 @@ export type VoiceSpeakerRole =
   | 'radio_news'
   | 'train_pa'
   | 'gang'
-  | 'crew';
-
-export interface VoiceBankEntry {
-  id: string;
-  audioSrc: string | null;
-  ru: string;
-  en: string;
-  durationSec: number;
-  role: VoiceSpeakerRole;
-}
+  | 'crew'
+  | 'sniper'
+  | 'stalker'
+  | 'police';
 
 export interface ActiveSubtitle {
   en: string;
@@ -29,148 +31,106 @@ export interface ActiveSubtitle {
   untilMs: number;
 }
 
-const QUIPS_BASE = '/audio/quips/';
-const RADIO_BASE = '/audio/radio/';
+export type LegacyBankKey =
+  | 'dealer_offer'
+  | 'dealer_trusted'
+  | 'dealer_guarded'
+  | 'dealer_refuse'
+  | 'buyer_clean'
+  | 'buyer_approach'
+  | 'buyer_ambush'
+  | 'buyer_short'
+  | 'receiver_clean'
+  | 'receiver_short'
+  | 'receiver_hostile'
+  | 'deal_south'
+  | 'civilian_idle'
+  | 'civilian_panic'
+  | 'civilian_carjack'
+  | 'civilian_blast'
+  | 'crew_snatch'
+  | 'crew_snatch_stalk'
+  | 'crew_snatch_fight'
+  | 'crew_snatch_abort'
+  | 'crew_snatch_dump'
+  | 'sniper_overwatch'
+  | 'sniper_spot'
+  | 'sniper_relocate'
+  | 'sniper_miss'
+  | 'stalker_whisper'
+  | 'construction_arrive'
+  | 'construction_work'
+  | 'construction_done'
+  | 'construction_shoo'
+  | 'associate_welcome'
+  | 'associate_job'
+  | 'associate_paid'
+  | 'radio_vesti'
+  | 'gang_turf'
+  | 'gang_warn'
+  | 'gang_blood'
+  | 'train_doors';
 
-// Prerecorded bank clips riding real disk assets in /public/audio/quips/ & /public/audio/radio/
-const VOICE_BANKS: Record<string, VoiceBankEntry[]> = {
-  dealer_offer: [
-    {
-      id: 'dealer_1',
-      audioSrc: `${QUIPS_BASE}wave_start_1.mp3`,
-      ru: 'Не зевай. Товар чистый — тащи в багажник и на точку.',
-      en: 'Do not stall. Product is clean — put it in the trunk and move.',
-      durationSec: 3.2,
-      role: 'dealer',
-    },
-    {
-      id: 'dealer_2',
-      audioSrc: `${QUIPS_BASE}idle_2.mp3`,
-      ru: 'Хвост не тащи за собой. Сделка живая только до темноты.',
-      en: 'Keep the tail off you. This run only holds until the block locks down.',
-      durationSec: 3.1,
-      role: 'dealer',
-    },
-  ],
-  receiver_clean: [
-    {
-      id: 'recv_clean_1',
-      audioSrc: `${QUIPS_BASE}wave_clear_1.mp3`,
-      ru: 'Вес сошёлся до грамма. Свои запомнят.',
-      en: 'Weight checks to the gram. The family remembers clean work.',
-      durationSec: 3.0,
-      role: 'receiver',
-    },
-  ],
-  receiver_short: [
-    {
-      id: 'recv_short_1',
-      audioSrc: `${QUIPS_BASE}damage_2.mp3`,
-      ru: 'Тут не хватает. Думаешь, я считать не умею?',
-      en: 'Count is short. You think I do not know how to weigh a bag?',
-      durationSec: 3.2,
-      role: 'receiver',
-    },
-    {
-      id: 'recv_short_2',
-      audioSrc: `${QUIPS_BASE}low_health_1.mp3`,
-      ru: 'Кто-то щипанул пакет по дороге. Ответишь.',
-      en: 'Someone pinched this package on the way. You own that debt.',
-      durationSec: 3.2,
-      role: 'receiver',
-    },
-  ],
-  deal_south: [
-    {
-      id: 'south_1',
-      audioSrc: `${QUIPS_BASE}damage_1.mp3`,
-      ru: 'Ловушка! Стволы на стол, быстро!',
-      en: 'It is a setup! Hands off the bag — guns out!',
-      durationSec: 2.8,
-      role: 'gang',
-    },
-    {
-      id: 'south_2',
-      audioSrc: `${QUIPS_BASE}kill_streak_2.mp3`,
-      ru: 'Сделка сгорела! Вали его!',
-      en: 'The deal just went south — drop him!',
-      durationSec: 2.6,
-      role: 'gang',
-    },
-  ],
-  civilian_panic: [
-    {
-      id: 'civ_panic_1',
-      audioSrc: `${QUIPS_BASE}damage_3.mp3`,
-      ru: 'Стреляют! Уходите с улицы!',
-      en: 'Shots fired! Get off the street!',
-      durationSec: 2.4,
-      role: 'civilian',
-    },
-    {
-      id: 'civ_carjack_1',
-      audioSrc: `${QUIPS_BASE}weapon_switch_1.mp3`,
-      ru: 'Эй! Вытащил из машины — забирай, только не стреляй!',
-      en: 'Hey! Take the car — just do not shoot!',
-      durationSec: 2.8,
-      role: 'civilian',
-    },
-  ],
-  crew_snatch: [
-    {
-      id: 'snatch_1',
-      audioSrc: `${QUIPS_BASE}wave_start_2.mp3`,
-      ru: 'Мешок на голову! Тащи его в фургон!',
-      en: 'Bag over his head! Drag him into the van!',
-      durationSec: 2.9,
-      role: 'crew',
-    },
-  ],
-  radio_vesti: [
-    {
-      id: 'vesti_1',
-      audioSrc: `${RADIO_BASE}vesti-1.wav`,
-      ru: 'Вести Калуги: экстренное сообщение о беспорядках на улицах сектора.',
-      en: 'Vesti Kalugi: emergency bulletin on street unrest across the district.',
-      durationSec: 4.5,
-      role: 'radio_news',
-    },
-    {
-      id: 'vesti_2',
-      audioSrc: `${RADIO_BASE}vesti-2.wav`,
-      ru: 'Вести Калуги: полиция усиливает патрули после перестрелок и взрывов.',
-      en: 'Vesti Kalugi: police step up street patrols following gunfire and blasts.',
-      durationSec: 4.5,
-      role: 'radio_news',
-    },
-    {
-      id: 'vesti_3',
-      audioSrc: `${RADIO_BASE}vesti-3.wav`,
-      ru: 'Вести Калуги: ремонтные бригады оцепляют повреждённые кварталы.',
-      en: 'Vesti Kalugi: repair crews have cordoned off damaged blocks.',
-      durationSec: 4.5,
-      role: 'radio_news',
-    },
-  ],
+const LEGACY_TO_CITYSCAPE_BANK: Record<
+  LegacyBankKey,
+  { bank: string; role: VoiceSpeakerRole; fallbackEn: string }
+> = {
+  dealer_offer: { bank: 'D1', role: 'dealer', fallbackEn: 'There is product. Question is whether you have money.' },
+  dealer_trusted: { bank: 'D2', role: 'dealer', fallbackEn: 'For our own — the best product. Take it.' },
+  dealer_guarded: { bank: 'D3', role: 'dealer', fallbackEn: 'Money first. Then talk.' },
+  dealer_refuse: { bank: 'D4', role: 'dealer', fallbackEn: 'Nobody sells to you here. Leave.' },
+  buyer_clean: { bank: 'B1', role: 'receiver', fallbackEn: 'All there? Good. Here is the money.' },
+  buyer_approach: { bank: 'B2', role: 'receiver', fallbackEn: 'Not here. Around the corner.' },
+  buyer_ambush: { bank: 'B5', role: 'gang', fallbackEn: 'Boys. He is ours.' },
+  buyer_short: { bank: 'B6', role: 'receiver', fallbackEn: 'It is short. What, am I blind?' },
+  receiver_clean: { bank: 'R-SH-1', role: 'receiver', fallbackEn: 'Exact. To the kopeck. Good.' },
+  receiver_short: { bank: 'R-SH-3', role: 'receiver', fallbackEn: 'It is short. And I know where it is.' },
+  receiver_hostile: { bank: 'R-HO-3', role: 'gang', fallbackEn: 'Thief! Stealing from his own! Fire!' },
+  deal_south: { bank: 'B5', role: 'gang', fallbackEn: 'Now — everything here. The money too.' },
+  civilian_idle: { bank: 'C1a', role: 'civilian', fallbackEn: 'Cold today. As always.' },
+  civilian_panic: { bank: 'C2a', role: 'civilian', fallbackEn: 'Shooting! Run!' },
+  civilian_carjack: { bank: 'C5a', role: 'civilian', fallbackEn: 'Okay, okay! Take it! Just do not hit me!' },
+  civilian_blast: { bank: 'C3b', role: 'civilian', fallbackEn: 'Everyone back! There could be more!' },
+  crew_snatch: { bank: 'V2', role: 'crew', fallbackEn: 'Got him! Into the van! Fast!' },
+  crew_snatch_stalk: { bank: 'V1', role: 'crew', fallbackEn: 'I see him. I am following.' },
+  crew_snatch_fight: { bank: 'V3', role: 'crew', fallbackEn: 'He is fighting! Hold him tighter!' },
+  crew_snatch_abort: { bank: 'V4', role: 'crew', fallbackEn: 'He is shooting! Get us out of here!' },
+  crew_snatch_dump: { bank: 'V5', role: 'crew', fallbackEn: 'Dump him. Let him sleep it off in the tunnel.' },
+  sniper_overwatch: { bank: 'S1', role: 'sniper', fallbackEn: 'Roof is clean. Watching.' },
+  sniper_spot: { bank: 'S2', role: 'sniper', fallbackEn: 'Target in sight. One more second, friend.' },
+  sniper_relocate: { bank: 'S3', role: 'sniper', fallbackEn: 'This position is dead. Finding a new one.' },
+  sniper_miss: { bank: 'S4', role: 'sniper', fallbackEn: 'Fast. Next time I will not miss.' },
+  stalker_whisper: { bank: 'ST1', role: 'stalker', fallbackEn: 'Do not turn around.' },
+  construction_arrive: { bank: 'K1', role: 'crew', fallbackEn: 'All right. Set the barrier. We work.' },
+  construction_work: { bank: 'K2', role: 'crew', fallbackEn: 'Careful, debris over there.' },
+  construction_done: { bank: 'K3', role: 'crew', fallbackEn: 'Done. Like nothing happened.' },
+  construction_shoo: { bank: 'K4', role: 'crew', fallbackEn: 'Citizen, you cannot be here. Work in progress.' },
+  associate_welcome: { bank: 'Y1', role: 'receiver', fallbackEn: 'Come in. You are among your own here.' },
+  associate_job: { bank: 'Y2', role: 'receiver', fallbackEn: 'There is work. Product needs moving.' },
+  associate_paid: { bank: 'Y3', role: 'receiver', fallbackEn: 'Good work. Here is yours.' },
+  radio_vesti: { bank: 'N4', role: 'radio_news', fallbackEn: 'Forecasters promise a cold night. As always.' },
+  gang_turf: { bank: 'G4', role: 'gang', fallbackEn: 'The corner is ours! Hold the corner!' },
+  gang_warn: { bank: 'G1', role: 'gang', fallbackEn: 'This is our corner. You do not sell here.' },
+  gang_blood: { bank: 'G3', role: 'gang', fallbackEn: 'Blood for blood. That is how it is with us.' },
+  train_doors: { bank: 'T1b', role: 'train_pa', fallbackEn: 'Caution, the doors are closing.' },
 };
 
 class SubtitleAudioBus {
   private current: ActiveSubtitle | null = null;
-  private audio: HTMLAudioElement | null = null;
   private muted = false;
   private lastPlayedAt = 0;
-  private onDuck: ((ducked: boolean) => void) | null = null;
-  private idxByKey = new Map<string, number>();
+
+  constructor() {
+    void cityscapeVoiceBank.load();
+  }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    if (muted && this.audio) {
-      this.audio.pause();
-    }
+    cityscapeVoiceBank.setMuted(muted);
   }
 
   setDuckHandler(fn: (ducked: boolean) => void): void {
-    this.onDuck = fn;
+    cityscapeVoiceBank.setDuckHandler(fn);
   }
 
   /** Show a single yellow movie subtitle directly (e.g. from RareDemoQuips). */
@@ -184,107 +144,164 @@ class SubtitleAudioBus {
     };
   }
 
-  /** Play a prerecorded bank clip + show its English yellow movie subtitle. */
+  /** Play any real Cityscape voice bank code directly (e.g. 'S2', 'V2', 'R-HO-3', 'K1', 'Q2'). */
+  playCityscapeBank(
+    bankCode: string,
+    role: VoiceSpeakerRole,
+    opts?: {
+      idx?: number;
+      customEn?: string;
+      priority?: boolean;
+      volume?: number;
+      minCooldownMs?: number;
+      preferYelled?: boolean;
+      channelOverride?: VoiceChannelTag;
+      stitchRows?: VoiceManifestRow[];
+    },
+  ): boolean {
+    const now = performance.now();
+    const minCd = opts?.minCooldownMs ?? 2800;
+    if (!opts?.priority && now - this.lastPlayedAt < minCd) return false;
+    if (!opts?.priority && this.current && now < this.current.untilMs) return false;
+
+    const row = cityscapeVoiceBank.pickRow(bankCode, opts?.idx, opts?.preferYelled ?? false);
+    const enText = opts?.customEn ?? row?.en ?? '';
+    if (!enText) return false;
+
+    this.lastPlayedAt = now;
+    const estDurationSec = Math.max(2.6, Math.min(5.4, enText.length * 0.055 + 1.2));
+    this.current = {
+      en: enText,
+      role,
+      untilMs: now + estDurationSec * 1000,
+    };
+
+    if (!this.muted && row) {
+      const seq = opts?.stitchRows ? [row, ...opts.stitchRows] : [row];
+      cityscapeVoiceBank.playSequence(seq, opts?.channelOverride, opts?.volume ?? 0.84);
+    }
+    return true;
+  }
+
+  /** Play a named Cityscape voice bank + show its exact English yellow movie subtitle. */
   playBank(
-    bankKey: keyof typeof VOICE_BANKS,
+    bankKey: LegacyBankKey,
     opts?: {
       customEn?: string;
       priority?: boolean;
       volume?: number;
       minCooldownMs?: number;
+      receiverArchetype?: 'sharp' | 'sloppy' | 'hothead' | 'cold';
     },
   ): boolean {
-    const pool = VOICE_BANKS[bankKey];
-    if (!pool || pool.length === 0) return false;
-    const now = performance.now();
-    const minCd = opts?.minCooldownMs ?? 3600;
-    if (!opts?.priority && now - this.lastPlayedAt < minCd) return false;
-    if (!opts?.priority && this.current && now < this.current.untilMs) return false;
+    const mapping = LEGACY_TO_CITYSCAPE_BANK[bankKey];
+    if (!mapping) return false;
 
-    const lastIdx = this.idxByKey.get(bankKey) ?? -1;
-    const idx = (lastIdx + 1) % pool.length;
-    this.idxByKey.set(bankKey, idx);
-    const entry = pool[idx];
-
-    this.lastPlayedAt = now;
-    const enText = opts?.customEn ?? entry.en;
-    this.current = {
-      en: enText,
-      role: entry.role,
-      untilMs: now + Math.max(2400, entry.durationSec * 1000),
-    };
-
-    if (!this.muted && entry.audioSrc && typeof window !== 'undefined') {
-      if (!this.audio) {
-        this.audio = new Audio();
-        const done = () => this.onDuck?.(false);
-        this.audio.addEventListener('ended', done);
-        this.audio.addEventListener('error', done);
-      }
-      this.audio.src = entry.audioSrc;
-      this.audio.volume = opts?.volume ?? 0.78;
-      this.onDuck?.(true);
-      void this.audio.play().catch(() => {
-        this.onDuck?.(false);
-      });
+    let bankCode = mapping.bank;
+    if (opts?.receiverArchetype && (bankKey === 'receiver_clean' || bankKey === 'receiver_short' || bankKey === 'receiver_hostile')) {
+      const prefix =
+        opts.receiverArchetype === 'sharp'
+          ? 'R-SH'
+          : opts.receiverArchetype === 'sloppy'
+            ? 'R-SL'
+            : opts.receiverArchetype === 'hothead'
+              ? 'R-HO'
+              : 'R-CO';
+      bankCode =
+        bankKey === 'receiver_clean'
+          ? `${prefix}-1`
+          : bankKey === 'receiver_short'
+            ? `${prefix}-2`
+            : `${prefix}-3`;
     }
-    return true;
+
+    const played = this.playCityscapeBank(bankCode, mapping.role, {
+      customEn: opts?.customEn,
+      priority: opts?.priority,
+      volume: opts?.volume,
+      minCooldownMs: opts?.minCooldownMs,
+    });
+    if (!played && !cityscapeVoiceBank.isLoaded()) {
+      this.showDirect(opts?.customEn ?? mapping.fallbackEn, mapping.role, 3.2);
+      return true;
+    }
+    return played;
   }
 
   /**
-   * Dynamic fragment assembler (Item 34): selects a real prerecorded Russian
-   * base clip and pairs dynamic district / station / amount English translation.
+   * Dynamic fragment assembler (Item 34): plays real dry Piper Russian base clips
+   * stitched with F-PLACE / station clips through the right channel DSP (station-pa / broadcast / natural)
+   * and displays the exact English movie subtitle.
    */
   announceFragment(
     kind: 'train_station' | 'radio_attack' | 'radio_cleanup' | 'radio_turf' | 'receiver_skim',
     fragments: { name?: string; amount?: number; family?: string },
   ): void {
     if (kind === 'train_station') {
-      const stopName = fragments.name ?? 'Вокзальная';
-      this.playBank('radio_vesti', {
+      const idx = cityscapeVoiceBank.resolveStationIndex(fragments.name) + 1;
+      const doorsRow = cityscapeVoiceBank.pickRow('T1b');
+      this.playCityscapeBank('T1', 'train_pa', {
+        idx,
         priority: false,
-        volume: 0.42,
-        minCooldownMs: 9000,
-        customEn: `Koltsevaya Ring Line — Station: ${stopName}. Watch the platform gap.`,
+        volume: 0.62,
+        minCooldownMs: 6500,
+        channelOverride: 'station-pa',
+        stitchRows: doorsRow ? [doorsRow] : undefined,
       });
       return;
     }
 
     if (kind === 'radio_attack') {
-      this.playBank('radio_vesti', {
+      const place = cityscapeVoiceBank.pickPlaceFragment(fragments.name, 'irina');
+      const placeLabel = fragments.name ?? place?.en ?? 'the central station';
+      this.playCityscapeBank('N1', 'radio_news', {
+        idx: 1,
         priority: true,
-        volume: 0.68,
-        customEn: `Vesti Kalugi: An explosion hit ${fragments.name ?? 'the central block'}. Stay clear of the rubble.`,
+        volume: 0.74,
+        channelOverride: 'broadcast',
+        stitchRows: place ? [place] : undefined,
+        customEn: `We report: an explosion near ${placeLabel}. An investigation is underway.`,
       });
       return;
     }
 
     if (kind === 'radio_cleanup') {
-      this.playBank('radio_vesti', {
+      const place = cityscapeVoiceBank.pickPlaceFragment(fragments.name, 'irina');
+      const placeLabel = fragments.name ?? place?.en ?? 'the blast site';
+      this.playCityscapeBank('N2', 'radio_news', {
         priority: false,
-        volume: 0.56,
-        minCooldownMs: 12000,
-        customEn: `Vesti Kalugi: Repair crews cordoned ${fragments.name ?? 'the damaged street'}. Area locked down.`,
+        volume: 0.64,
+        minCooldownMs: 11000,
+        channelOverride: 'broadcast',
+        stitchRows: place ? [place] : undefined,
+        customEn: `Construction crews are working near ${placeLabel}. The street is expected to reopen soon.`,
       });
       return;
     }
 
     if (kind === 'radio_turf') {
-      this.playBank('radio_vesti', {
+      const place = cityscapeVoiceBank.pickPlaceFragment(fragments.name, 'irina');
+      const placeLabel = fragments.name ?? place?.en ?? 'the market';
+      this.playCityscapeBank('N3', 'radio_news', {
+        idx: 1,
         priority: false,
-        volume: 0.54,
-        minCooldownMs: 14000,
-        customEn: `Vesti Kalugi: Gunfire on ${fragments.name ?? 'the corner'} — ${fragments.family ?? 'crews'} took the block.`,
+        volume: 0.62,
+        minCooldownMs: 13000,
+        channelOverride: 'broadcast',
+        stitchRows: place ? [place] : undefined,
+        customEn: `Gunfire was heard near ${placeLabel} tonight${fragments.family ? ` — ${fragments.family} claimed the corner` : ''}. Police have no comment.`,
       });
       return;
     }
 
     if (kind === 'receiver_skim') {
       const amt = fragments.amount ?? 160;
-      this.playBank('receiver_short', {
+      const missingFrag = cityscapeVoiceBank.pickRow('F-MONEY', 9);
+      this.playCityscapeBank('R-SH-3', 'receiver', {
         priority: true,
-        volume: 0.84,
-        customEn: `Count is light by $${amt}. Keep your hands out of the bag.`,
+        volume: 0.86,
+        stitchRows: missingFrag ? [missingFrag] : undefined,
+        customEn: `It is short by $${amt}. And I know where it is.`,
       });
     }
   }
@@ -297,13 +314,8 @@ class SubtitleAudioBus {
   }
 
   dispose(): void {
-    if (this.audio) {
-      this.audio.pause();
-      this.audio.src = '';
-      this.audio = null;
-    }
+    cityscapeVoiceBank.stopActive();
     this.current = null;
-    this.onDuck?.(false);
   }
 }
 

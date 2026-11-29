@@ -1,18 +1,21 @@
-// Procedural Web Audio ballistic & foley engine outside src/fps/ for:
-//  - Powerful multi-layered realistic gunshots (waveshaped transient crack, chest sub-thump,
-//    propellant blast body, mechanical bolt/action clack, & space-aware acoustic tail)
-//  - Sniper supersonic crack + distant boom + rooftop canyon echo
-//  - Space-aware acoustics (street, interior, underground tunnel boom, rooftop open slap)
-//  - Gritty violent weapon reload beats, sword swing/hit, break-in jimmy, usurp throw,
-//    Snatch Van diesel stalk vs fast-come charge engine scream, & auto-ducking of music
+// Real recorded ballistic, explosion, and vehicle audio engine outside src/fps/.
+// Wires the verified project audio packs on disk:
+//  - /audio-gather/sfx-gunfire/ (38 real recorded gunfire, pump, reload & explosion files)
+//  - /audio-gather/sfx-vehicle/ (37 usable real vehicle engine, cabin, tire, door, horn & crash files;
+//    the 3 rejected files in MANIFEST.md are excluded and absent from disk)
+//  - /audio-gather/dnb-jungle/ is NOT present on disk (HAS_EXTERNAL_DNB_PACK = false)
+// Enforces take rotation, space-aware acoustic filtering (street/interior/underground/rooftop),
+// darker/farther enemy gunshot treatment, strict polyphony caps, and zero synth substitutes
+// for the wired real audio packs.
 
 import { demoAlbum } from './demoAlbum';
 
-// Honest asset availability flags for external audio packs referenced in Round 1 notes.
-// Checked against workspace disk: none of the external audio-gather packs are shipped in this repo.
-export const HAS_EXTERNAL_GUNFIRE_PACK = false;
-export const HAS_EXTERNAL_VEHICLE_PACK = false;
+export const HAS_EXTERNAL_GUNFIRE_PACK = true;
+export const HAS_EXTERNAL_VEHICLE_PACK = true;
 export const HAS_EXTERNAL_DNB_PACK = false;
+
+export const VERIFIED_GUNFIRE_FILE_COUNT = 38;
+export const VERIFIED_VEHICLE_FILE_COUNT = 37;
 
 export type AcousticSpace = 'street' | 'interior' | 'underground' | 'rooftop';
 
@@ -27,7 +30,13 @@ export type ArenaSoundKind =
   | 'alarm_chirp'
   | 'metal_spark'
   | 'car_explode'
+  | 'bomb_explode'
+  | 'door_open'
   | 'door_slam'
+  | 'engine_start'
+  | 'horn'
+  | 'vehicle_crash_med'
+  | 'vehicle_crash_large'
   | 'pump_rack'
   | 'dry_fire'
   | 'flashlight_click'
@@ -54,7 +63,102 @@ export type GunshotAudioProfile =
   | 'sniper'
   | 'sniper_crack';
 
-function makeSoftClipCurve(drive = 2.8): Float32Array<ArrayBuffer> {
+const GUNFIRE_BASE = '/audio-gather/sfx-gunfire/';
+const VEHICLE_BASE = '/audio-gather/sfx-vehicle/';
+
+// Exact verified 38-file gunfire & explosion manifest pools
+const GUNFIRE_POOLS = {
+  pistolNear: [
+    'pistol_walther_ppq_9mm_near.wav',
+    'pistol_1911_45_near.wav',
+    'pistol_bersa_380_near.wav',
+    'pistol_sw642_38sp_near.wav',
+  ],
+  pistolMid: ['pistol_1911_45_mid.wav', 'pistol_1911_45_mid_02.wav'],
+  carbineNear: [
+    'rifle_ak47_single_near.wav',
+    'rifle_ar15_556_near.wav',
+    'carbine_sks_762_near.wav',
+    'carbine_marlin_3030_near.wav',
+  ],
+  carbineMid: ['rifle_ar15_556_mid.wav', 'rifle_ak47_burst_near.wav'],
+  autoNear: [
+    'rifle_ak47_burst_near.wav',
+    'auto_ak47_longburst_near.wav',
+    'auto_ppsh_longburst_near.wav',
+    'auto_swedishk_burst_near.wav',
+    'auto_swedishk_longburst_near.wav',
+  ],
+  autoMid: ['auto_ak47_burst_mid.wav', 'auto_ak47_longburst_mid.wav'],
+  shotgunNear: [
+    'shotgun_benelli_nova_12ga_near.wav',
+    'shotgun_mossberg_12ga_near.wav',
+    'shotgun_charlesdaly_12ga_near.wav',
+  ],
+  shotgunMid: [
+    'shotgun_charlesdaly_12ga_mid.wav',
+    'shotgun_charlesdaly_12ga_mid_02.wav',
+    'shotgun_winchester_m12_12ga_mid.wav',
+  ],
+  shotgunPump: ['shotgun_pump_cock_01.wav', 'shotgun_pump_cycle_02.wav'],
+  sniper: [
+    'sniper_mosin_762x54_near.wav',
+    'sniper_mosin_762x54_near_02.wav',
+    'sniper_springfield1917_3006_near.wav',
+    'sniper_tikka_3006_near.wav',
+  ],
+  explosionLarge: ['explosion_large_bomb_01.wav', 'explosion_large_big_01.flac'],
+  explosionSmall: [
+    'explosion_small_grenade_01.wav',
+    'explosion_small_distant_01.ogg',
+    'explosion_distant_muffled_01.wav',
+    'explosion_distant_multiple_01.ogg',
+  ],
+  reloadRifle: ['reload_assault_rifle_01.wav'],
+  reloadPistol: ['reload_pistol_01.wav'],
+} as const;
+
+// Exact verified 37-file vehicle manifest pools (ZERO rejected files)
+const VEHICLE_POOLS = {
+  engineLoop: ['engine_loop_4s_ccby.wav', 'driving_moving_car_cc0.wav'],
+  cabinLoop: ['driving_cabin_cruise_pd.mp3', 'driving_cabin_ambiance.mp3'],
+  truckLoop: ['truck_idle_and_drive.mp3', 'truck_idle_and_pull_off.mp3'],
+  engineStart: [
+    'engine_start_cc0_a.wav',
+    'engine_start_cc0_b.wav',
+    'engine_start_cc0_c.wav',
+    'engine_start_oldcar_crank_catch.mp3',
+    'engine_start_and_driveaway_pd.ogg',
+    'engine_beetle_start_idle_rev_drive.ogg',
+  ],
+  engineRev: ['engine_rev_inside_car.mp3', 'engine_rev_muscle_car.mp3', 'driving_suv_pass_by.mp3', 'truck_driving_off.mp3'],
+  tireLoop: ['tires_squeal_loop_3s.wav', 'tires_skid_loop_1s.wav'],
+  tireScreech: [
+    'driving_cornering_fast_tire_squeal.mp3',
+    'tires_loosing_control_screech.mp3',
+    'tires_spinning_out_skid.mp3',
+  ],
+  doorOpen: ['door_open_a.ogg', 'door_open_b.ogg'],
+  doorSlam: [
+    'door_close_slam_a.ogg',
+    'door_close_slam_b.ogg',
+    'door_close_slam_c.ogg',
+    'door_close_starninjas.ogg',
+    'car_door_close_outside.mp3',
+  ],
+  horn: ['horn_car_cc0.wav', 'horn_honk_short.mp3', 'horn_beetle_vintage_takes.ogg'],
+  blinker: [
+    'turn_signal_click_a.wav',
+    'turn_signal_click_b.wav',
+    'turn_signal_click_c.wav',
+    'turn_signal_blinker_click.wav',
+    'turn_signal_blinker_pattern.wav',
+  ],
+  crashMedium: ['crash_real_medium_bridge_strike.wav'],
+  crashLarge: ['crash_real_large_multi_vehicle.wav'],
+} as const;
+
+function makeSoftClipCurve(drive = 2.4): Float32Array<ArrayBuffer> {
   const n = 512;
   const buf = new ArrayBuffer(n * 4);
   const curve = new Float32Array(buf);
@@ -73,12 +177,16 @@ class ArenaAudioEngine {
   private gunComp: DynamicsCompressorNode | null = null;
   private gunShaper: WaveShaperNode | null = null;
 
-  private engineOsc: OscillatorNode | null = null;
-  private engineSubOsc: OscillatorNode | null = null;
+  // Real looping vehicle audio nodes (ZERO synth oscillators)
+  private engineSrc: AudioBufferSourceNode | null = null;
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+  private cabinSrc: AudioBufferSourceNode | null = null;
+  private cabinGain: GainNode | null = null;
+  private tireSrc: AudioBufferSourceNode | null = null;
+  private tireGain: GainNode | null = null;
 
-  private vanOsc: OscillatorNode | null = null;
+  private vanSrc: AudioBufferSourceNode | null = null;
   private vanGain: GainNode | null = null;
   private vanFilter: BiquadFilterNode | null = null;
 
@@ -86,14 +194,17 @@ class ArenaAudioEngine {
   private fireDuckTimer: number | null = null;
   private muted = false;
 
-  // Stacking & polyphony caps (Round 1 Item 15): prevent 20+ layered sounds mushing
+  // Stacking & polyphony caps (Round 1 Item 15)
   private activeGunVoices = 0;
   private activeFoleyVoices = 0;
-  private readonly maxGunVoices = 6;
-  private readonly maxFoleyVoices = 8;
+  private readonly maxGunVoices = 7;
+  private readonly maxFoleyVoices = 10;
   private lastPlayedByKey = new Map<string, number>();
-  private zombieBuffers = new Map<string, AudioBuffer>();
-  private zombieLoadingStarted = false;
+  private takeCursor = new Map<string, number>();
+
+  private bufferCache = new Map<string, AudioBuffer>();
+  private loadingUrls = new Set<string>();
+  private preloadStarted = false;
 
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
@@ -104,28 +215,27 @@ class ArenaAudioEngine {
       if (!AC) return null;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.82;
+      this.masterGain.gain.value = 0.86;
       this.masterGain.connect(this.ctx.destination);
 
-      // Punchy dynamics compressor + warm saturation bus so guns sit loudest in mix
       this.gunComp = this.ctx.createDynamicsCompressor();
-      this.gunComp.threshold.value = -11;
+      this.gunComp.threshold.value = -10;
       this.gunComp.knee.value = 10;
-      this.gunComp.ratio.value = 6.0;
-      this.gunComp.attack.value = 0.0012;
-      this.gunComp.release.value = 0.12;
+      this.gunComp.ratio.value = 5.5;
+      this.gunComp.attack.value = 0.0015;
+      this.gunComp.release.value = 0.14;
 
       this.gunShaper = this.ctx.createWaveShaper();
-      this.gunShaper.curve = makeSoftClipCurve(2.9);
+      this.gunShaper.curve = makeSoftClipCurve(2.2);
       this.gunShaper.oversample = '2x';
 
       this.gunBus = this.ctx.createGain();
-      this.gunBus.gain.value = 1.05;
+      this.gunBus.gain.value = 1.08;
       this.gunBus.connect(this.gunShaper);
       this.gunShaper.connect(this.gunComp);
       this.gunComp.connect(this.masterGain);
 
-      const len = Math.floor(this.ctx.sampleRate * 1.6);
+      const len = Math.floor(this.ctx.sampleRate * 1.2);
       this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const data = this.noiseBuf.getChannelData(0);
       for (let i = 0; i < len; i++) {
@@ -140,15 +250,52 @@ class ArenaAudioEngine {
 
   public unlock(): void {
     const ctx = this.ensureContext();
-    if (ctx && !this.zombieLoadingStarted) {
+    if (ctx && !this.preloadStarted) {
       this.preloadRealBuffers();
     }
   }
 
+  private loadUrl(url: string): void {
+    if (this.bufferCache.has(url) || this.loadingUrls.has(url) || typeof fetch === 'undefined') {
+      return;
+    }
+    this.loadingUrls.add(url);
+    void fetch(url)
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((ab) => (ab && this.ctx ? this.ctx.decodeAudioData(ab) : null))
+      .then((decoded) => {
+        if (decoded) {
+          this.bufferCache.set(url, decoded);
+        }
+      })
+      .catch(() => {
+        // Leave uncached if browser codec skips an exotic format (e.g. flac)
+      })
+      .finally(() => {
+        this.loadingUrls.delete(url);
+      });
+  }
+
   private preloadRealBuffers(): void {
-    if (this.zombieLoadingStarted || typeof fetch === 'undefined') return;
-    this.zombieLoadingStarted = true;
-    const files = [
+    if (this.preloadStarted || typeof fetch === 'undefined') return;
+    this.preloadStarted = true;
+
+    // 1. Preload all 38 real gunfire/explosion/reload files
+    for (const pool of Object.values(GUNFIRE_POOLS)) {
+      for (const file of pool) {
+        this.loadUrl(`${GUNFIRE_BASE}${file}`);
+      }
+    }
+
+    // 2. Preload all 37 real usable vehicle files
+    for (const pool of Object.values(VEHICLE_POOLS)) {
+      for (const file of pool) {
+        this.loadUrl(`${VEHICLE_BASE}${file}`);
+      }
+    }
+
+    // 3. Preload existing zombie samples
+    const zombieFiles = [
       'zombie_better_than_that.mp3',
       'zombie_down_1.mp3',
       'zombie_hit_1.mp3',
@@ -158,15 +305,128 @@ class ArenaAudioEngine {
       'zombie_swarm_1.mp3',
       'zombie_whiff_1.mp3',
     ];
-    for (const file of files) {
-      void fetch(`/audio/zombies/${file}`)
-        .then((r) => (r.ok ? r.arrayBuffer() : null))
-        .then((ab) => (ab && this.ctx ? this.ctx.decodeAudioData(ab) : null))
-        .then((decoded) => {
-          if (decoded) this.zombieBuffers.set(file, decoded);
-        })
-        .catch(() => {});
+    for (const file of zombieFiles) {
+      this.loadUrl(`/audio/zombies/${file}`);
     }
+  }
+
+  private pickBufferFromPool(
+    poolKey: string,
+    base: string,
+    files: readonly string[],
+  ): AudioBuffer | null {
+    if (files.length === 0) return null;
+    const start = ((this.takeCursor.get(poolKey) ?? -1) + 1) % files.length;
+    for (let i = 0; i < files.length; i++) {
+      const idx = (start + i) % files.length;
+      const url = `${base}${files[idx]}`;
+      const buf = this.bufferCache.get(url);
+      if (buf) {
+        this.takeCursor.set(poolKey, idx);
+        return buf;
+      }
+      this.loadUrl(url);
+    }
+    return null;
+  }
+
+  private playDecodedSample(
+    buf: AudioBuffer,
+    opts: {
+      volume: number;
+      rate?: number;
+      toGunBus?: boolean;
+      maxDurationSec?: number;
+      offsetSec?: number;
+      lowpassHz?: number;
+      highpassHz?: number;
+      spaceFilter?: boolean;
+      delaySec?: number;
+    },
+  ): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return false;
+    const toGun = Boolean(opts.toGunBus && this.gunBus);
+    const dest = toGun && this.gunBus ? this.gunBus : this.masterGain;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = opts.rate ?? 1.0;
+
+    let tail: AudioNode = src;
+
+    if (opts.highpassHz && opts.highpassHz > 20) {
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = opts.highpassHz;
+      tail.connect(hp);
+      tail = hp;
+    }
+
+    if (opts.lowpassHz && opts.lowpassHz < 19000) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = opts.lowpassHz;
+      tail.connect(lp);
+      tail = lp;
+    }
+
+    if (opts.spaceFilter) {
+      const sp = this.acousticSpace;
+      if (sp === 'interior') {
+        const shelf = ctx.createBiquadFilter();
+        shelf.type = 'peaking';
+        shelf.frequency.value = 1200;
+        shelf.Q.value = 1.2;
+        shelf.gain.value = 3.2;
+        tail.connect(shelf);
+        tail = shelf;
+      } else if (sp === 'underground') {
+        const boom = ctx.createBiquadFilter();
+        boom.type = 'lowshelf';
+        boom.frequency.value = 260;
+        boom.gain.value = 5.5;
+        tail.connect(boom);
+        tail = boom;
+      } else if (sp === 'rooftop') {
+        const air = ctx.createBiquadFilter();
+        air.type = 'highshelf';
+        air.frequency.value = 2800;
+        air.gain.value = 2.4;
+        tail.connect(air);
+        tail = air;
+      }
+    }
+
+    const g = ctx.createGain();
+    const t0 = ctx.currentTime + (opts.delaySec ?? 0);
+    const vol = Math.max(0.001, opts.volume);
+    g.gain.setValueAtTime(vol, t0);
+
+    const availDur = Math.max(0.04, buf.duration - (opts.offsetSec ?? 0));
+    const playDur = opts.maxDurationSec ? Math.min(availDur, opts.maxDurationSec) : availDur;
+    if (opts.maxDurationSec && playDur < availDur) {
+      g.gain.setValueAtTime(vol, t0 + Math.max(0.02, playDur - 0.045));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + playDur);
+    }
+
+    tail.connect(g);
+    g.connect(dest);
+
+    if (toGun) this.activeGunVoices++;
+    else this.activeFoleyVoices++;
+    src.onended = () => {
+      if (toGun) this.activeGunVoices = Math.max(0, this.activeGunVoices - 1);
+      else this.activeFoleyVoices = Math.max(0, this.activeFoleyVoices - 1);
+    };
+
+    const offset = opts.offsetSec ? Math.min(Math.max(0, opts.offsetSec), Math.max(0, buf.duration - 0.05)) : 0;
+    if (opts.maxDurationSec) {
+      src.start(t0, offset, playDur + 0.01);
+    } else {
+      src.start(t0, offset);
+    }
+    return true;
   }
 
   public playZombieSample(file: string, distanceM = 0, volume = 0.72): boolean {
@@ -175,25 +435,20 @@ class ArenaAudioEngine {
     const last = this.lastPlayedByKey.get(`z:${file}`) ?? 0;
     if (now - last < 420) return false;
     const ctx = this.ensureContext();
-    const buf = this.zombieBuffers.get(file);
-    if (!ctx || !buf || !this.masterGain) return false;
+    const url = `/audio/zombies/${file}`;
+    const buf = this.bufferCache.get(url);
+    if (!ctx || !buf || !this.masterGain) {
+      this.loadUrl(url);
+      return false;
+    }
     if (this.activeFoleyVoices >= this.maxFoleyVoices) return false;
     this.lastPlayedByKey.set(`z:${file}`, now);
 
     const atten = distanceM <= 1.5 ? 1 : Math.max(0.12, 1 / (1 + distanceM * 0.055));
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = 0.94 + Math.random() * 0.12;
-    const g = ctx.createGain();
-    g.gain.value = volume * atten;
-    src.connect(g);
-    g.connect(this.masterGain);
-    this.activeFoleyVoices++;
-    src.onended = () => {
-      this.activeFoleyVoices = Math.max(0, this.activeFoleyVoices - 1);
-    };
-    src.start();
-    return true;
+    return this.playDecodedSample(buf, {
+      volume: volume * atten,
+      rate: 0.94 + Math.random() * 0.12,
+    });
   }
 
   private canSpawnVoice(key: string, minIntervalMs: number, isGun: boolean): boolean {
@@ -212,7 +467,7 @@ class ArenaAudioEngine {
   public setMuted(m: boolean): void {
     this.muted = m;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.82, this.ctx.currentTime, 0.03);
+      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.86, this.ctx.currentTime, 0.03);
     }
   }
 
@@ -235,7 +490,8 @@ class ArenaAudioEngine {
     }
   }
 
-  private playNoiseBurst(
+  /** Lightweight melee / knife / non-firearm impact foley (no gunfire/vehicle synth). */
+  private playMeleeNoise(
     durSec: number,
     filterType: BiquadFilterType,
     freqStart: number,
@@ -243,11 +499,9 @@ class ArenaAudioEngine {
     gainPeak: number,
     q = 2.0,
     delaySec = 0,
-    toGunBus = false,
   ): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.noiseBuf || !this.masterGain) return;
-    const dest = toGunBus && this.gunBus ? this.gunBus : this.masterGain;
     const t0 = ctx.currentTime + delaySec;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuf;
@@ -256,344 +510,508 @@ class ArenaAudioEngine {
     const filter = ctx.createBiquadFilter();
     filter.type = filterType;
     filter.Q.value = q;
-    filter.frequency.setValueAtTime(Math.max(35, freqStart), t0);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(35, freqEnd), t0 + durSec);
+    filter.frequency.setValueAtTime(Math.max(40, freqStart), t0);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t0 + durSec);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), t0 + Math.min(0.003, durSec * 0.14));
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), t0 + Math.min(0.004, durSec * 0.16));
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
 
     src.connect(filter);
     filter.connect(g);
-    g.connect(dest);
-    if (toGunBus) this.activeGunVoices++;
-    else this.activeFoleyVoices++;
+    g.connect(this.masterGain);
+    this.activeFoleyVoices++;
     src.onended = () => {
-      if (toGunBus) this.activeGunVoices = Math.max(0, this.activeGunVoices - 1);
-      else this.activeFoleyVoices = Math.max(0, this.activeFoleyVoices - 1);
+      this.activeFoleyVoices = Math.max(0, this.activeFoleyVoices - 1);
     };
-    src.start(t0, Math.random() * 0.55);
+    src.start(t0, Math.random() * 0.5);
     src.stop(t0 + durSec + 0.03);
   }
 
-  private playThud(
+  private playMeleeThud(
     freqStart: number,
     freqEnd: number,
     durSec: number,
     gainPeak: number,
     type: OscillatorType = 'triangle',
     delaySec = 0,
-    toGunBus = false,
   ): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
-    const dest = toGunBus && this.gunBus ? this.gunBus : this.masterGain;
     const t0 = ctx.currentTime + delaySec;
     const osc = ctx.createOscillator();
     osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, freqStart), t0);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + durSec);
+    osc.frequency.setValueAtTime(Math.max(25, freqStart), t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(25, freqEnd), t0 + durSec);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), t0 + 0.002);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), t0 + 0.003);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
 
     osc.connect(g);
-    g.connect(dest);
+    g.connect(this.masterGain);
     osc.start(t0);
     osc.stop(t0 + durSec + 0.025);
   }
 
-  /** Space-aware reflection tail tailored to street, interior, underground tunnel, or rooftop */
-  private playAcousticTail(atten: number, weight: number, isSniper = false): void {
-    const sp = this.acousticSpace;
-    if (sp === 'interior') {
-      // Tight drywall/wood snap reflection, short decay
-      this.playNoiseBurst(0.16 * weight, 'bandpass', 1100, 320, 0.28 * atten, 1.4, 0.015, true);
-    } else if (sp === 'underground') {
-      // Concrete tunnel rumble + slapback boom
-      this.playNoiseBurst(0.46 * weight, 'lowpass', 620, 110, 0.44 * atten, 0.85, 0.022, true);
-      this.playNoiseBurst(0.28 * weight, 'bandpass', 480, 170, 0.24 * atten, 1.3, 0.095, true);
-    } else if (sp === 'rooftop' || isSniper) {
-      // Open air snap + distant block echo
-      this.playNoiseBurst(0.42 * weight, 'bandpass', 920, 200, 0.32 * atten, 0.9, 0.032, true);
-      this.playNoiseBurst(0.25 * weight, 'lowpass', 680, 180, 0.18 * atten, 0.7, 0.145, true);
-    } else {
-      // Street canyon crisp urban slap
-      this.playNoiseBurst(0.28 * weight, 'lowpass', 840, 190, 0.34 * atten, 0.75, 0.024, true);
-      this.playNoiseBurst(0.18 * weight, 'bandpass', 720, 260, 0.16 * atten, 1.1, 0.088, true);
-    }
-  }
-
   /**
-   * Realistic multi-layered ballistic gunfire synthesizer:
-   * 1. High-SPL supersonic muzzle whip crack (0..18ms)
-   * 2. Chest-punch sub-bass shockwave
-   * 3. Propellant combustion roar
-   * 4. Mechanical bolt/carrier clack (player) or darker detune (enemy)
-   * 5. Space-aware reflection tail (street/interior/underground/rooftop)
+   * Play a REAL recorded gunshot from /audio-gather/sfx-gunfire/ with take rotation,
+   * distance attenuation, darker enemy EQ, and space-aware filtering.
    */
   public playGunshot(profile: GunshotAudioProfile, distanceM = 0): void {
     if (this.muted) return;
+    this.unlock();
+
     const isPlayerShot = distanceM < 1.5;
-    const cdMs = isPlayerShot ? 28 : profile === 'sniper' || profile === 'sniper_crack' ? 75 : 55;
+    const cdMs = isPlayerShot ? 28 : profile === 'sniper' || profile === 'sniper_crack' ? 80 : 60;
     if (!this.canSpawnVoice(`gun:${profile}`, cdMs, true)) return;
+
     if (profile === 'sword_swing') {
-      this.playNoiseBurst(0.11, 'bandpass', 1900 + Math.random() * 400, 420, 0.44, 1.6);
-      this.playThud(170, 68, 0.08, 0.22, 'triangle');
+      this.playMeleeNoise(0.11, 'bandpass', 1900 + Math.random() * 400, 420, 0.42, 1.6);
+      this.playMeleeThud(165, 68, 0.08, 0.22, 'triangle');
       return;
     }
     if (profile === 'sword_hit') {
-      this.playThud(130, 42, 0.12, 0.62, 'triangle');
-      this.playNoiseBurst(0.06, 'bandpass', 2600, 800, 0.48, 2.2);
+      this.playMeleeThud(130, 42, 0.12, 0.58, 'triangle');
+      this.playMeleeNoise(0.06, 'bandpass', 2600, 800, 0.45, 2.2);
       return;
     }
 
-    const atten = distanceM <= 1.2 ? 1.0 : Math.max(0.09, 1 / (1 + distanceM * 0.045));
-    const jitter = 0.93 + Math.random() * 0.14;
-    const isPlayer = distanceM < 1.5;
+    const atten = distanceM <= 1.2 ? 1.0 : Math.max(0.1, 1 / (1 + distanceM * 0.042));
+    const jitter = 0.96 + Math.random() * 0.08;
+    const isFar = distanceM > 14;
+    const isEnemy =
+      profile === 'enemy_carbine' ||
+      profile === 'enemy_full_auto' ||
+      profile === 'enemy_pistol' ||
+      !isPlayerShot;
 
-    if (distanceM < 32) {
+    if (distanceM < 34) {
       this.notifyGunfireDuck();
     }
 
+    // Distant/enemy shots are darker & rolled off above 3.4kHz..7kHz
+    const distLowpass = isEnemy
+      ? Math.max(1600, 7200 - distanceM * 95)
+      : this.acousticSpace === 'underground'
+        ? 9200
+        : 18500;
+
     if (profile === 'sniper_crack') {
-      // Sharp near-miss supersonic snap preceding the distant sniper boom
-      this.playNoiseBurst(0.016, 'highpass', 4200 * jitter, 1450, 0.96, 1.6, 0, true);
-      this.playThud(440 * jitter, 95, 0.045, 0.45, 'sawtooth', 0, true);
-      this.playAcousticTail(0.55, 1.15, true);
+      const buf = this.pickBufferFromPool('sniper', GUNFIRE_BASE, GUNFIRE_POOLS.sniper);
+      if (buf) {
+        this.playDecodedSample(buf, {
+          volume: 0.92,
+          rate: 1.18 * jitter,
+          toGunBus: true,
+          maxDurationSec: 0.28,
+          highpassHz: 1100,
+          spaceFilter: true,
+        });
+      }
       return;
     }
 
     if (profile === 'sniper') {
-      // High-caliber 7.62x54R / .338 bolt rifle: whip crack + deep chest shockwave + rooftop canyon boom
-      this.playThud(162 * jitter, 25, 0.26, 1.05 * atten, 'sine', 0, true);
-      this.playThud(290 * jitter, 42, 0.14, 0.66 * atten, 'sawtooth', 0, true);
-      this.playNoiseBurst(0.022, 'highpass', 3800 * jitter, 1200, 0.98 * atten, 1.4, 0, true);
-      this.playNoiseBurst(0.22, 'bandpass', 1450 * jitter, 240, 0.92 * atten, 0.85, 0.003, true);
-      this.playAcousticTail(atten, 1.45, true);
+      const buf = this.pickBufferFromPool('sniper', GUNFIRE_BASE, GUNFIRE_POOLS.sniper);
+      if (buf) {
+        this.playDecodedSample(buf, {
+          volume: 1.05 * atten,
+          rate: 0.96 * jitter,
+          toGunBus: true,
+          lowpassHz: isFar ? Math.max(2200, 8200 - distanceM * 55) : 18500,
+          spaceFilter: true,
+        });
+      }
       return;
     }
 
-    if (profile === 'pump_shotgun') {
-      // Heavy 12-ga / KS-23 cannon: massive low shockwave + wide ripping roar
-      this.playThud(155 * jitter, 26, 0.24, 1.05 * atten, 'sine', 0, true);
-      this.playThud(220 * jitter, 48, 0.14, 0.72 * atten, 'sawtooth', 0, true);
-      this.playNoiseBurst(0.022, 'highpass', 2400 * jitter, 900, 0.92 * atten, 1.2, 0, true);
-      this.playNoiseBurst(0.19, 'lowpass', 2800 * jitter, 240, 0.96 * atten, 0.85, 0.003, true);
-      this.playAcousticTail(atten, 1.25);
-      return;
-    }
-
-    if (profile === 'futuristic') {
-      // VX-9 heavy kinetic shotgun: high-pressure snap + low sub punch
-      this.playThud(185 * jitter, 30, 0.20, 0.98 * atten, 'sine', 0, true);
-      this.playThud(440 * jitter, 64, 0.09, 0.56 * atten, 'sawtooth', 0, true);
-      this.playNoiseBurst(0.024, 'bandpass', 3600 * jitter, 1400, 0.95 * atten, 1.5, 0, true);
-      this.playNoiseBurst(0.16, 'lowpass', 3100 * jitter, 280, 0.88 * atten, 0.9, 0.003, true);
-      this.playAcousticTail(atten, 1.15);
+    if (profile === 'pump_shotgun' || profile === 'futuristic') {
+      const pool = isFar ? GUNFIRE_POOLS.shotgunMid : GUNFIRE_POOLS.shotgunNear;
+      const buf = this.pickBufferFromPool(
+        profile === 'futuristic' ? 'shotgunVx9' : 'shotgun',
+        GUNFIRE_BASE,
+        pool,
+      );
+      if (buf) {
+        this.playDecodedSample(buf, {
+          volume: (profile === 'pump_shotgun' ? 1.04 : 0.96) * atten,
+          rate: (profile === 'futuristic' ? 1.06 : 0.98) * jitter,
+          toGunBus: true,
+          lowpassHz: distLowpass,
+          spaceFilter: true,
+        });
+      }
       return;
     }
 
     if (profile === 'full_auto_carbine' || profile === 'enemy_full_auto') {
-      const darkBias = profile === 'enemy_full_auto' ? 0.86 : 1.0;
-      this.playThud(195 * jitter * darkBias, 42 * darkBias, 0.085, 0.78 * atten, 'triangle', 0, true);
-      this.playNoiseBurst(0.015, 'highpass', 3100 * jitter * darkBias, 1250, 0.88 * atten, 1.4, 0, true);
-      this.playNoiseBurst(0.088, 'bandpass', 1850 * jitter * darkBias, 360, 0.84 * atten, 1.05, 0.002, true);
-      if (isPlayer) {
-        this.playNoiseBurst(0.024, 'bandpass', 4600 * jitter, 2900, 0.34 * atten, 3.8, 0.018, true);
+      const pool = isFar || profile === 'enemy_full_auto' ? GUNFIRE_POOLS.autoMid : GUNFIRE_POOLS.autoNear;
+      const buf = this.pickBufferFromPool('auto', GUNFIRE_BASE, pool);
+      if (buf) {
+        // Trim burst recording cleanly to a punchy single-round / short-burst window per trigger event
+        this.playDecodedSample(buf, {
+          volume: 0.92 * atten,
+          rate: (profile === 'enemy_full_auto' ? 0.92 : 1.0) * jitter,
+          toGunBus: true,
+          maxDurationSec: 0.24,
+          lowpassHz: distLowpass,
+          spaceFilter: true,
+        });
       }
-      this.playAcousticTail(atten, 0.85);
       return;
     }
 
     if (profile === 'pistol' || profile === 'enemy_pistol') {
-      const darkBias = profile === 'enemy_pistol' ? 0.88 : 1.0;
-      this.playThud(225 * jitter * darkBias, 46, 0.08, 0.76 * atten, 'triangle', 0, true);
-      this.playNoiseBurst(0.014, 'highpass', 3400 * jitter * darkBias, 1500, 0.86 * atten, 1.5, 0, true);
-      this.playNoiseBurst(0.078, 'bandpass', 2100 * jitter * darkBias, 440, 0.76 * atten, 1.15, 0.002, true);
-      if (isPlayer) {
-        this.playNoiseBurst(0.022, 'bandpass', 5100 * jitter, 3100, 0.32 * atten, 4.2, 0.016, true);
+      const pool = isFar || profile === 'enemy_pistol' ? GUNFIRE_POOLS.pistolMid : GUNFIRE_POOLS.pistolNear;
+      const buf = this.pickBufferFromPool('pistol', GUNFIRE_BASE, pool);
+      if (buf) {
+        this.playDecodedSample(buf, {
+          volume: 0.88 * atten,
+          rate: (profile === 'enemy_pistol' ? 0.93 : 1.0) * jitter,
+          toGunBus: true,
+          lowpassHz: distLowpass,
+          spaceFilter: true,
+        });
       }
-      this.playAcousticTail(atten, 0.78);
       return;
     }
 
-    // service_carbine & enemy_carbine (5.45 / 5.56 rifle)
-    const pitchBias = profile === 'enemy_carbine' ? 0.89 : 1.0;
-    this.playThud(178 * jitter * pitchBias, 36, 0.11, 0.88 * atten, 'sine', 0, true);
-    this.playThud(310 * jitter * pitchBias, 72, 0.06, 0.46 * atten, 'sawtooth', 0, true);
-    this.playNoiseBurst(0.018, 'highpass', 3200 * jitter * pitchBias, 1150, 0.94 * atten, 1.35, 0, true);
-    this.playNoiseBurst(0.115, 'bandpass', 1650 * jitter * pitchBias, 310, 0.88 * atten, 0.95, 0.002, true);
-    if (isPlayer) {
-      this.playNoiseBurst(0.026, 'bandpass', 4300 * jitter, 2600, 0.34 * atten, 3.6, 0.02, true);
+    // service_carbine & enemy_carbine
+    const pool = isFar || profile === 'enemy_carbine' ? GUNFIRE_POOLS.carbineMid : GUNFIRE_POOLS.carbineNear;
+    const buf = this.pickBufferFromPool('carbine', GUNFIRE_BASE, pool);
+    if (buf) {
+      this.playDecodedSample(buf, {
+        volume: 0.96 * atten,
+        rate: (profile === 'enemy_carbine' ? 0.92 : 1.0) * jitter,
+        toGunBus: true,
+        maxDurationSec: 0.62,
+        lowpassHz: distLowpass,
+        spaceFilter: true,
+      });
     }
-    this.playAcousticTail(atten, 1.0);
   }
 
-  public play(kind: ArenaSoundKind): void {
+  public play(kind: ArenaSoundKind, distanceM = 0): void {
     if (this.muted) return;
-    const minCd = kind === 'metal_spark' ? 95 : kind === 'car_explode' ? 140 : 45;
-    if (!this.canSpawnVoice(`sfx:${kind}`, minCd, kind === 'car_explode')) return;
+    this.unlock();
+
+    const isBlast = kind === 'car_explode' || kind === 'bomb_explode';
+    const minCd = kind === 'metal_spark' ? 110 : isBlast ? 140 : 45;
+    if (!this.canSpawnVoice(`sfx:${kind}`, minCd, isBlast)) return;
+
+    const atten = distanceM <= 1.5 ? 1.0 : Math.max(0.14, 1 / (1 + distanceM * 0.035));
+
     switch (kind) {
       case 'mag_rip':
-        this.playNoiseBurst(0.055, 'bandpass', 2500, 980, 0.36, 3.2);
-        this.playThud(240, 95, 0.05, 0.25, 'sawtooth');
-        break;
       case 'mag_slam':
-        this.playThud(175, 50, 0.09, 0.48, 'triangle');
-        this.playNoiseBurst(0.048, 'bandpass', 1900, 3400, 0.40, 4.5);
-        this.playNoiseBurst(0.028, 'highpass', 3800, 2700, 0.26, 1.4, 0.012);
-        break;
       case 'bolt_slam':
-        this.playNoiseBurst(0.042, 'bandpass', 2900, 4400, 0.38, 4.0, 0);
-        this.playThud(350, 140, 0.038, 0.28, 'square', 0.004);
-        this.playNoiseBurst(0.05, 'bandpass', 4000, 1950, 0.44, 3.6, 0.055);
-        this.playThud(250, 68, 0.065, 0.36, 'triangle', 0.055);
+      case 'shell_stab': {
+        const useRifle = kind === 'bolt_slam' || kind === 'shell_stab';
+        const buf = this.pickBufferFromPool(
+          useRifle ? 'reloadRifle' : 'reloadPistol',
+          GUNFIRE_BASE,
+          useRifle ? GUNFIRE_POOLS.reloadRifle : GUNFIRE_POOLS.reloadPistol,
+        );
+        if (buf) {
+          const offset =
+            kind === 'mag_rip'
+              ? 0.02
+              : kind === 'mag_slam'
+                ? Math.min(0.45, buf.duration * 0.35)
+                : kind === 'bolt_slam'
+                  ? Math.min(0.75, buf.duration * 0.55)
+                  : 0.12;
+          this.playDecodedSample(buf, {
+            volume: 0.68,
+            rate: 0.96 + Math.random() * 0.08,
+            offsetSec: offset,
+            maxDurationSec: 0.34,
+          });
+        }
         break;
-      case 'shell_stab':
-        this.playThud(290, 115, 0.042, 0.26, 'triangle');
-        this.playNoiseBurst(0.034, 'bandpass', 3300, 1750, 0.28, 4.2);
+      }
+      case 'pump_rack': {
+        const buf = this.pickBufferFromPool('pump', GUNFIRE_BASE, GUNFIRE_POOLS.shotgunPump);
+        if (buf) {
+          this.playDecodedSample(buf, {
+            volume: 0.78,
+            rate: 0.97 + Math.random() * 0.06,
+          });
+        }
         break;
-      case 'pump_rack':
-        this.playNoiseBurst(0.045, 'bandpass', 2400, 3600, 0.34, 3.2, 0);
-        this.playThud(210, 90, 0.05, 0.26, 'triangle', 0.005);
-        this.playNoiseBurst(0.045, 'bandpass', 3400, 1800, 0.36, 3.5, 0.07);
+      }
+      case 'door_open': {
+        const buf = this.pickBufferFromPool('doorOpen', VEHICLE_BASE, VEHICLE_POOLS.doorOpen);
+        if (buf) {
+          this.playDecodedSample(buf, { volume: 0.72 * atten, rate: 0.96 + Math.random() * 0.08 });
+        }
         break;
+      }
+      case 'door_slam':
+      case 'van_doors': {
+        const buf = this.pickBufferFromPool('doorSlam', VEHICLE_BASE, VEHICLE_POOLS.doorSlam);
+        if (buf) {
+          this.playDecodedSample(buf, {
+            volume: (kind === 'van_doors' ? 0.9 : 0.78) * atten,
+            rate: kind === 'van_doors' ? 0.86 : 0.95 + Math.random() * 0.1,
+          });
+        }
+        break;
+      }
+      case 'engine_start': {
+        const buf = this.pickBufferFromPool('engineStart', VEHICLE_BASE, VEHICLE_POOLS.engineStart);
+        if (buf) {
+          this.playDecodedSample(buf, {
+            volume: 0.76 * atten,
+            maxDurationSec: 1.65,
+          });
+        }
+        break;
+      }
+      case 'horn': {
+        const buf = this.pickBufferFromPool('horn', VEHICLE_BASE, VEHICLE_POOLS.horn);
+        if (buf) {
+          this.playDecodedSample(buf, {
+            volume: 0.7 * atten,
+            maxDurationSec: 0.85,
+          });
+        }
+        break;
+      }
+      case 'vehicle_crash_med': {
+        const buf = this.pickBufferFromPool('crashMed', VEHICLE_BASE, VEHICLE_POOLS.crashMedium);
+        if (buf) {
+          this.playDecodedSample(buf, {
+            volume: 0.86 * atten,
+            rate: 0.95 + Math.random() * 0.1,
+            maxDurationSec: 1.4,
+          });
+        }
+        break;
+      }
+      case 'vehicle_crash_large': {
+        const buf = this.pickBufferFromPool('crashLarge', VEHICLE_BASE, VEHICLE_POOLS.crashLarge);
+        if (buf) {
+          this.playDecodedSample(buf, {
+            volume: 0.95 * atten,
+            rate: 0.95 + Math.random() * 0.08,
+            maxDurationSec: 2.1,
+          });
+        }
+        break;
+      }
+      case 'car_explode':
+      case 'bomb_explode': {
+        this.notifyGunfireDuck();
+        const isDistant = distanceM > 52;
+        const pool =
+          kind === 'bomb_explode' && !isDistant
+            ? GUNFIRE_POOLS.explosionLarge
+            : isDistant
+              ? GUNFIRE_POOLS.explosionSmall
+              : GUNFIRE_POOLS.explosionLarge;
+        const buf =
+          this.pickBufferFromPool(isDistant ? 'expSmall' : 'expLarge', GUNFIRE_BASE, pool) ??
+          this.pickBufferFromPool('expFallback', GUNFIRE_BASE, GUNFIRE_POOLS.explosionSmall);
+        if (buf) {
+          this.playDecodedSample(buf, {
+            volume: Math.min(1.08, 1.05 * atten),
+            rate: kind === 'bomb_explode' ? 0.92 : 0.98 + Math.random() * 0.06,
+            toGunBus: true,
+            lowpassHz: isDistant ? 2600 : 18500,
+            spaceFilter: true,
+          });
+        }
+        break;
+      }
+      case 'hijack_pull': {
+        const openBuf = this.pickBufferFromPool('doorOpen', VEHICLE_BASE, VEHICLE_POOLS.doorOpen);
+        if (openBuf) {
+          this.playDecodedSample(openBuf, { volume: 0.82, rate: 1.06 });
+        }
+        this.playMeleeNoise(0.16, 'bandpass', 880, 320, 0.34, 1.4, 0.08);
+        break;
+      }
+      case 'usurp_throw': {
+        this.playMeleeNoise(0.12, 'bandpass', 1400, 420, 0.36, 1.5, 0);
+        this.playMeleeThud(112, 32, 0.22, 0.62, 'sine', 0.14);
+        const slamBuf = this.pickBufferFromPool('doorSlam', VEHICLE_BASE, VEHICLE_POOLS.doorSlam);
+        if (slamBuf) {
+          this.playDecodedSample(slamBuf, { volume: 0.72, delaySec: 0.24 });
+        }
+        break;
+      }
+      case 'break_in_jimmy': {
+        const blink = this.pickBufferFromPool('blinker', VEHICLE_BASE, VEHICLE_POOLS.blinker);
+        if (blink) {
+          this.playDecodedSample(blink, { volume: 0.65, rate: 1.3, maxDurationSec: 0.25 });
+        }
+        const openBuf = this.pickBufferFromPool('doorOpen', VEHICLE_BASE, VEHICLE_POOLS.doorOpen);
+        if (openBuf) {
+          this.playDecodedSample(openBuf, { volume: 0.74, delaySec: 0.22 });
+        }
+        break;
+      }
+      case 'alarm_chirp': {
+        const horn = this.pickBufferFromPool('horn', VEHICLE_BASE, VEHICLE_POOLS.horn);
+        if (horn) {
+          this.playDecodedSample(horn, { volume: 0.42, rate: 1.45, maxDurationSec: 0.14 });
+          this.playDecodedSample(horn, { volume: 0.38, rate: 1.45, maxDurationSec: 0.14, delaySec: 0.2 });
+        }
+        break;
+      }
+      case 'metal_spark': {
+        const med = this.pickBufferFromPool('crashMed', VEHICLE_BASE, VEHICLE_POOLS.crashMedium);
+        if (med) {
+          this.playDecodedSample(med, {
+            volume: 0.45 * atten,
+            rate: 1.35,
+            highpassHz: 1400,
+            maxDurationSec: 0.22,
+          });
+        }
+        break;
+      }
       case 'dry_fire':
-        this.playThud(980, 480, 0.024, 0.22, 'square');
-        this.playNoiseBurst(0.018, 'highpass', 4200, 2600, 0.16, 2.5);
+      case 'flashlight_click': {
+        const click = this.pickBufferFromPool('blinker', VEHICLE_BASE, VEHICLE_POOLS.blinker);
+        if (click) {
+          this.playDecodedSample(click, {
+            volume: 0.55,
+            rate: kind === 'flashlight_click' ? 1.55 : 1.15,
+            maxDurationSec: 0.12,
+          });
+        }
         break;
-      case 'flashlight_click':
-        this.playThud(1420, 740, 0.018, 0.22, 'square');
-        this.playNoiseBurst(0.014, 'highpass', 5200, 3400, 0.18, 3.2);
-        break;
-      case 'hijack_pull':
-        this.playNoiseBurst(0.07, 'bandpass', 1900, 820, 0.42, 2.6, 0);
-        this.playNoiseBurst(0.18, 'bandpass', 720, 310, 0.38, 1.3, 0.08);
-        this.playThud(135, 44, 0.17, 0.52, 'triangle', 0.16);
-        break;
-      case 'usurp_throw':
-        // Cloth rip -> body heave -> heavy street asphalt thud
-        this.playNoiseBurst(0.06, 'bandpass', 2200, 920, 0.44, 2.2, 0);
-        this.playNoiseBurst(0.14, 'bandpass', 880, 340, 0.34, 1.4, 0.06);
-        this.playThud(108, 30, 0.22, 0.68, 'sine', 0.18);
-        this.playNoiseBurst(0.09, 'lowpass', 620, 140, 0.42, 1.0, 0.18);
-        break;
-      case 'break_in_jimmy':
-        // Metallic lockpick scrape -> latch pop -> door ajar
-        this.playNoiseBurst(0.055, 'bandpass', 3600, 5200, 0.28, 5.2, 0);
-        this.playNoiseBurst(0.05, 'bandpass', 4100, 2600, 0.30, 4.6, 0.14);
-        this.playThud(440, 180, 0.045, 0.32, 'square', 0.28);
-        this.playThud(135, 44, 0.10, 0.38, 'triangle', 0.34);
-        break;
-      case 'alarm_chirp':
-        this.playThud(2240, 2240, 0.055, 0.22, 'square', 0);
-        this.playThud(2240, 2240, 0.055, 0.20, 'square', 0.12);
-        break;
-      case 'van_doors':
-        // Heavy steel sliding van door slam open on rail
-        this.playNoiseBurst(0.24, 'bandpass', 740, 260, 0.54, 1.9, 0);
-        this.playThud(95, 34, 0.16, 0.56, 'sawtooth', 0.19);
-        break;
+      }
       case 'snatch_grab':
-        this.playThud(150, 36, 0.22, 0.72, 'sawtooth', 0);
-        this.playNoiseBurst(0.24, 'bandpass', 1200, 280, 0.52, 1.4, 0.02);
+        this.playMeleeThud(140, 38, 0.2, 0.64, 'triangle', 0);
+        this.playMeleeNoise(0.22, 'bandpass', 1100, 280, 0.48, 1.4, 0.02);
         break;
       case 'stash_use':
-        // Sharp inhale rush + deep pulse
-        this.playNoiseBurst(0.22, 'bandpass', 1400, 3600, 0.28, 1.8, 0);
-        this.playThud(72, 140, 0.24, 0.42, 'sine', 0.08);
+        this.playMeleeNoise(0.24, 'bandpass', 1500, 3800, 0.32, 1.7, 0);
+        this.playMeleeThud(74, 142, 0.22, 0.38, 'sine', 0.06);
         break;
       case 'cash_count':
         for (let i = 0; i < 3; i++) {
-          this.playNoiseBurst(0.032, 'bandpass', 3200, 1900, 0.24, 2.2, i * 0.07);
+          this.playMeleeNoise(0.032, 'bandpass', 3200, 1900, 0.22, 2.2, i * 0.065);
         }
         break;
-      case 'door_slam':
-        this.playThud(120, 38, 0.12, 0.44, 'triangle');
-        this.playNoiseBurst(0.06, 'lowpass', 950, 240, 0.3, 1.2);
-        break;
-      case 'metal_spark':
-        this.playNoiseBurst(0.05, 'highpass', 3400, 5800, 0.24, 2.2);
-        this.playThud(1100 + Math.random() * 550, 460, 0.035, 0.14, 'sine');
-        break;
-      case 'car_explode':
-        this.notifyGunfireDuck();
-        this.playThud(115, 20, 0.78, 0.96, 'sawtooth', 0, true);
-        this.playThud(74, 16, 0.88, 0.84, 'triangle', 0.02, true);
-        this.playNoiseBurst(0.82, 'lowpass', 2100, 110, 0.94, 0.9, 0, true);
-        this.playAcousticTail(1.0, 1.6);
-        break;
       case 'butt_strike':
-        // Heavy polymer/steel gun-butt crunch + skull/bone thump
-        this.playThud(148, 36, 0.16, 0.88, 'triangle', 0);
-        this.playNoiseBurst(0.055, 'bandpass', 1850, 520, 0.58, 1.8, 0);
-        this.playNoiseBurst(0.04, 'highpass', 2900, 1400, 0.34, 1.4, 0.01);
+        this.playMeleeThud(145, 36, 0.16, 0.78, 'triangle', 0);
+        this.playMeleeNoise(0.055, 'bandpass', 1800, 520, 0.52, 1.8, 0);
         break;
       case 'knife_stab':
-        // Wet punch + sharp steel slide-in
-        this.playThud(125, 42, 0.11, 0.64, 'sine', 0);
-        this.playNoiseBurst(0.075, 'bandpass', 2800, 1100, 0.52, 2.2, 0);
+        this.playMeleeThud(125, 42, 0.11, 0.6, 'sine', 0);
+        this.playMeleeNoise(0.075, 'bandpass', 2800, 1100, 0.48, 2.2, 0);
         break;
       case 'knife_slash':
-        // Crisp short-blade air whip + cut
-        this.playNoiseBurst(0.085, 'bandpass', 3600, 1400, 0.52, 2.6, 0);
-        this.playThud(180, 65, 0.06, 0.36, 'triangle', 0.01);
+        this.playMeleeNoise(0.085, 'bandpass', 3600, 1400, 0.48, 2.6, 0);
+        this.playMeleeThud(178, 65, 0.06, 0.34, 'triangle', 0.01);
         break;
       case 'stealth_choke':
-        // Muffled cloth/throat grapple + quiet slump (no loud gunfire/alert)
-        this.playNoiseBurst(0.18, 'lowpass', 540, 180, 0.34, 1.2, 0);
-        this.playThud(76, 32, 0.22, 0.36, 'sine', 0.14);
+        this.playMeleeNoise(0.18, 'lowpass', 540, 180, 0.32, 1.2, 0);
+        this.playMeleeThud(76, 32, 0.22, 0.34, 'sine', 0.14);
         break;
     }
   }
 
-  public updateEngine(active: boolean, speedAbsMps: number, throttle01: number): void {
+  private ensureEngineLoops(ctx: AudioContext): boolean {
+    if (this.engineSrc && this.engineGain && this.engineFilter) return true;
+    const engBuf = this.bufferCache.get(`${VEHICLE_BASE}${VEHICLE_POOLS.engineLoop[0]}`);
+    if (!engBuf || !this.masterGain) {
+      this.loadUrl(`${VEHICLE_BASE}${VEHICLE_POOLS.engineLoop[0]}`);
+      this.loadUrl(`${VEHICLE_BASE}${VEHICLE_POOLS.cabinLoop[0]}`);
+      this.loadUrl(`${VEHICLE_BASE}${VEHICLE_POOLS.tireLoop[0]}`);
+      return false;
+    }
+
+    this.engineFilter = ctx.createBiquadFilter();
+    this.engineFilter.type = 'lowpass';
+    this.engineFilter.frequency.value = 620;
+
+    this.engineGain = ctx.createGain();
+    this.engineGain.gain.value = 0.0001;
+
+    this.engineSrc = ctx.createBufferSource();
+    this.engineSrc.buffer = engBuf;
+    this.engineSrc.loop = true;
+    this.engineSrc.connect(this.engineFilter);
+    this.engineFilter.connect(this.engineGain);
+    this.engineGain.connect(this.masterGain);
+    this.engineSrc.start();
+
+    const cabBuf = this.bufferCache.get(`${VEHICLE_BASE}${VEHICLE_POOLS.cabinLoop[0]}`);
+    if (cabBuf) {
+      this.cabinGain = ctx.createGain();
+      this.cabinGain.gain.value = 0.0001;
+      this.cabinSrc = ctx.createBufferSource();
+      this.cabinSrc.buffer = cabBuf;
+      this.cabinSrc.loop = true;
+      this.cabinSrc.connect(this.cabinGain);
+      this.cabinGain.connect(this.masterGain);
+      this.cabinSrc.start();
+    }
+
+    const tireBuf = this.bufferCache.get(`${VEHICLE_BASE}${VEHICLE_POOLS.tireLoop[0]}`);
+    if (tireBuf) {
+      this.tireGain = ctx.createGain();
+      this.tireGain.gain.value = 0.0001;
+      this.tireSrc = ctx.createBufferSource();
+      this.tireSrc.buffer = tireBuf;
+      this.tireSrc.loop = true;
+      this.tireSrc.connect(this.tireGain);
+      this.tireGain.connect(this.masterGain);
+      this.tireSrc.start();
+    }
+
+    return true;
+  }
+
+  /**
+   * Real recorded engine, cabin cruise & drift tire squeal loops from /audio-gather/sfx-vehicle/.
+   * ZERO oscillator synthesis.
+   */
+  public updateEngine(
+    active: boolean,
+    speedAbsMps: number,
+    throttle01: number,
+    driftSlip01 = 0,
+  ): void {
     if (!active || this.muted) {
-      if (this.engineGain && this.ctx) {
-        this.engineGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08);
+      if (this.ctx) {
+        this.engineGain?.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.09);
+        this.cabinGain?.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.1);
+        this.tireGain?.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.06);
       }
       return;
     }
     const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain) return;
-    if (!this.engineOsc || !this.engineSubOsc || !this.engineGain || !this.engineFilter) {
-      this.engineFilter = ctx.createBiquadFilter();
-      this.engineFilter.type = 'lowpass';
-      this.engineFilter.frequency.value = 260;
-      this.engineFilter.Q.value = 2.2;
+    if (!ctx || !this.ensureEngineLoops(ctx)) return;
 
-      this.engineGain = ctx.createGain();
-      this.engineGain.gain.value = 0.0001;
+    const speedNorm = Math.min(1, speedAbsMps / 26);
+    const rpmNorm = Math.min(1, speedNorm * 0.78 + throttle01 * 0.34);
+    const rate = 0.74 + rpmNorm * 0.82;
+    this.engineSrc!.playbackRate.setTargetAtTime(rate, ctx.currentTime, 0.07);
+    this.engineFilter!.frequency.setTargetAtTime(420 + rpmNorm * 1650, ctx.currentTime, 0.07);
+    this.engineGain!.gain.setTargetAtTime(0.14 + throttle01 * 0.14 + speedNorm * 0.08, ctx.currentTime, 0.07);
 
-      this.engineOsc = ctx.createOscillator();
-      this.engineOsc.type = 'sawtooth';
-      this.engineOsc.frequency.value = 46;
-
-      this.engineSubOsc = ctx.createOscillator();
-      this.engineSubOsc.type = 'triangle';
-      this.engineSubOsc.frequency.value = 23;
-
-      this.engineOsc.connect(this.engineFilter);
-      this.engineSubOsc.connect(this.engineFilter);
-      this.engineFilter.connect(this.engineGain);
-      this.engineGain.connect(this.masterGain);
-
-      this.engineOsc.start();
-      this.engineSubOsc.start();
+    if (this.cabinGain && this.cabinSrc) {
+      this.cabinSrc.playbackRate.setTargetAtTime(0.88 + speedNorm * 0.28, ctx.currentTime, 0.12);
+      this.cabinGain.gain.setTargetAtTime(0.04 + speedNorm * 0.14, ctx.currentTime, 0.12);
     }
-    const rpmNorm = Math.min(1, speedAbsMps / 24 + throttle01 * 0.25);
-    const baseHz = 40 + rpmNorm * 82;
-    this.engineOsc.frequency.setTargetAtTime(baseHz, ctx.currentTime, 0.06);
-    this.engineSubOsc.frequency.setTargetAtTime(baseHz * 0.5, ctx.currentTime, 0.06);
-    this.engineFilter.frequency.setTargetAtTime(190 + rpmNorm * 460, ctx.currentTime, 0.06);
-    this.engineGain.gain.setTargetAtTime(0.08 + throttle01 * 0.06, ctx.currentTime, 0.06);
+
+    if (this.tireGain && this.tireSrc) {
+      const slipGain = speedAbsMps > 3.2 ? Math.max(0, driftSlip01 - 0.18) * 0.28 : 0.0001;
+      this.tireSrc.playbackRate.setTargetAtTime(0.92 + speedNorm * 0.22, ctx.currentTime, 0.06);
+      this.tireGain.gain.setTargetAtTime(Math.max(0.0001, slipGain), ctx.currentTime, 0.05);
+    }
   }
 
-  /** Distinct Snatch Van audio: deep diesel stalk rumble OR screaming high-RPM Fast Come charge */
+  /** Distinct Snatch Van real diesel truck recording (stalk idle vs high-RPM charge). */
   public updateVanProximityAudio(active: boolean, distM: number, isFastCharge: boolean): void {
     if (!active || this.muted || distM > 82) {
       if (this.vanGain && this.ctx) {
@@ -603,27 +1021,33 @@ class ArenaAudioEngine {
     }
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
-    if (!this.vanOsc || !this.vanGain || !this.vanFilter) {
+    if (!this.vanSrc || !this.vanGain || !this.vanFilter) {
+      const truckBuf = this.bufferCache.get(`${VEHICLE_BASE}${VEHICLE_POOLS.truckLoop[0]}`);
+      if (!truckBuf) {
+        this.loadUrl(`${VEHICLE_BASE}${VEHICLE_POOLS.truckLoop[0]}`);
+        return;
+      }
       this.vanFilter = ctx.createBiquadFilter();
-      this.vanFilter.type = 'bandpass';
-      this.vanFilter.Q.value = 2.6;
+      this.vanFilter.type = 'lowpass';
+      this.vanFilter.frequency.value = 520;
       this.vanGain = ctx.createGain();
       this.vanGain.gain.value = 0.0001;
-      this.vanOsc = ctx.createOscillator();
-      this.vanOsc.type = 'sawtooth';
-      this.vanOsc.connect(this.vanFilter);
+      this.vanSrc = ctx.createBufferSource();
+      this.vanSrc.buffer = truckBuf;
+      this.vanSrc.loop = true;
+      this.vanSrc.connect(this.vanFilter);
       this.vanFilter.connect(this.vanGain);
       this.vanGain.connect(this.masterGain);
-      this.vanOsc.start();
+      this.vanSrc.start();
     }
     const maxAudible = isFastCharge ? 82 : 42;
     const prox = Math.max(0, 1 - distM / maxAudible);
-    const hz = isFastCharge ? 118 + prox * 62 : 34 + prox * 16;
-    const filterHz = isFastCharge ? 640 + prox * 920 : 120 + prox * 160;
-    const vol = (isFastCharge ? 0.15 : 0.095) * (prox * prox * 0.7 + prox * 0.3);
-    this.vanOsc.frequency.setTargetAtTime(hz, ctx.currentTime, 0.08);
-    this.vanFilter.frequency.setTargetAtTime(filterHz, ctx.currentTime, 0.08);
-    this.vanGain.gain.setTargetAtTime(Math.max(0.0001, vol), ctx.currentTime, 0.08);
+    const rate = isFastCharge ? 1.18 + prox * 0.26 : 0.78 + prox * 0.12;
+    const filterHz = isFastCharge ? 1200 + prox * 2200 : 340 + prox * 420;
+    const vol = (isFastCharge ? 0.34 : 0.22) * (prox * prox * 0.65 + prox * 0.35);
+    this.vanSrc.playbackRate.setTargetAtTime(rate, ctx.currentTime, 0.09);
+    this.vanFilter.frequency.setTargetAtTime(filterHz, ctx.currentTime, 0.09);
+    this.vanGain.gain.setTargetAtTime(Math.max(0.0001, vol), ctx.currentTime, 0.09);
   }
 
   public dispose(): void {
@@ -633,19 +1057,26 @@ class ArenaAudioEngine {
     }
     demoAlbum.setFireDucked(false);
     try {
-      this.engineOsc?.stop();
-      this.engineSubOsc?.stop();
-      this.vanOsc?.stop();
+      this.engineSrc?.stop();
+      this.cabinSrc?.stop();
+      this.tireSrc?.stop();
+      this.vanSrc?.stop();
     } catch {
       // ignore
     }
-    this.engineOsc = null;
-    this.engineSubOsc = null;
+    this.engineSrc = null;
     this.engineGain = null;
     this.engineFilter = null;
-    this.vanOsc = null;
+    this.cabinSrc = null;
+    this.cabinGain = null;
+    this.tireSrc = null;
+    this.tireGain = null;
+    this.vanSrc = null;
     this.vanGain = null;
     this.vanFilter = null;
+    this.bufferCache.clear();
+    this.loadingUrls.clear();
+    this.preloadStarted = false;
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
