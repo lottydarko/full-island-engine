@@ -43,7 +43,7 @@ const MAX_HOTEL_DRIFTERS = 2;
 const MAX_TOTAL_HOTEL_NPCS = 24;
 const MAX_BODY_BAGS = 14;
 const MAX_ACTIVE_ZOMBIES_HOTEL = 14;
-const MAX_ACTIVE_SHOOTERS_HOTEL = 10;
+const MAX_ACTIVE_SHOOTERS_HOTEL = 12;
 
 export const PHONE_CYCLE_DURATION = 4.2;
 export const KNOCK_WAIT_DURATION = 1.8;
@@ -1077,29 +1077,28 @@ export function createHotelDirector(
     };
     pruneDistantDead();
 
-    // 3. Spawn Zombies (bounded; Floor 1 starts quiet with 1 corridor zombie away from Room 101)
-    const aliveZ = zombies.getSummary().alive;
-    const zombieHeadroom = Math.min(MAX_ACTIVE_ZOMBIES_HOTEL - aliveZ, 22 - zombies.agents.length);
-    const zombiesDesired = Math.max(
-      0,
-      Math.min(zombieHeadroom, f === 1 ? 1 : Math.min(3, 1 + Math.floor((f + map.level) / 3))),
-    );
-    for (let z = 0; z < zombiesDesired; z++) {
+    // 3. Lotty (Nov 29, 12:14 + 13:32): NO ZOMBIES IN THE HOTEL — the threat is
+    // human — and SHOOTOUTS ON EVERY LEVEL. The corridor points that used to
+    // grow the dead now hold armed rivals: 1 shooter on floor 1, scaling to 3
+    // on higher floors, inside the same bounded soak caps.
+    const shootersDesired = f === 1 ? 1 : Math.min(3, 1 + Math.floor((f + map.level) / 3));
+    for (let z = 0; z < shootersDesired; z++) {
+      if (shooters.getAliveCount() >= MAX_ACTIVE_SHOOTERS_HOTEL || shooters.agents.length >= 15) break;
       const pt = corrSpawns[(z + f) % Math.max(1, corrSpawns.length)];
       if (!pt) continue;
       if (f === 1 && pt.x < -6) continue;
-      zombies.spawnAgentAt(pt.x, pt.z, {
+      shooters.spawnShooterAt(pt.x, pt.z, {
         y: floorY,
-        hp: 75 + map.level * 12,
-        isSprinter: f >= 4 && z === 0,
-        detectRadius: 24,
-        alerted: false,
+        role: 'ground',
+        faction: 'rival',
+        hp: 85 + map.level * 10,
         facingYaw: Math.PI * 0.5,
       });
     }
 
-    // 4. Spawn Ground Shooters on higher floors (f >= 2)
-    if (f >= 2 && shooters.getAliveCount() < MAX_ACTIVE_SHOOTERS_HOTEL && shooters.agents.length < 15) {
+    // 4. One more ground shooter per floor — now on EVERY floor (was f >= 2),
+    // so no populated level is a gun-free walk.
+    if (f >= 1 && shooters.getAliveCount() < MAX_ACTIVE_SHOOTERS_HOTEL && shooters.agents.length < 15) {
       const sp = annexSpawns[0] ?? corrSpawns[corrSpawns.length - 1];
       if (sp) {
         shooters.spawnShooterAt(sp.x, sp.z, {
@@ -3423,7 +3422,13 @@ export function createHotelDirector(
       inElevatorCab: playerInElevatorCab,
       elevatorCabFloorY: elevStep.cabY,
       cameraOverride: camOverride,
-      lockPlayerControl: workActive || execPhase !== 'none' || policeInterrogationActive,
+      // Lotty (Nov 29 playtest): the phone animation GRABS the player in a fixed
+      // position — you stand at the telephone for the whole call, so the desk and
+      // telephone stay planted instead of travelling with your arms. The 4-beat
+      // cycle timer lives in this director and always completes, so the lock
+      // always releases (defect #5's never-sticks guarantee still holds).
+      lockPlayerControl:
+        workActive || execPhase !== 'none' || policeInterrogationActive || phoneCycleActive,
     };
   };
 

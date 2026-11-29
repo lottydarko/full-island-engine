@@ -209,8 +209,18 @@ export class HotelWorkRig {
   // Body-bag roll & zip-up foreground visual
   private readonly zipPullMesh: THREE.Mesh;
 
-  // Soviet bakelite rotary handset
+  // Soviet bakelite rotary handset + the telephone it belongs to.
+  // Lotty (Nov 29 playtest): you pick up the SAME telephone — the handset lifts
+  // OFF this base and returns TO it; the base/desk never move with your arms.
   private readonly phoneHandsetGroup = new THREE.Group();
+  private readonly phoneBaseGroup = new THREE.Group();
+
+  // Hands-stance tracking: in 'unarmed' stance the frozen kit DISABLES the
+  // right hand's finger curl (setTriggerFingerCurl is a no-op there), which is
+  // why the phone/bag/knock right hand rendered as a flat open paddle that
+  // never gripped. Grip actions switch the rig to the grip-capable 'pistol'
+  // stance for their duration; the kit itself stays untouched.
+  private gripStanceActive = false;
 
   private readonly ownedGeos: THREE.BufferGeometry[] = [];
   private readonly ownedMats: THREE.Material[] = [];
@@ -228,6 +238,7 @@ export class HotelWorkRig {
   // Reusable zero-GC pose buffers
   private readonly _lPos = new THREE.Vector3();
   private readonly _rPos = new THREE.Vector3();
+  private readonly _scratchV = new THREE.Vector3();
   private readonly _lEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly _rEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -502,6 +513,30 @@ export class HotelWorkRig {
     const cordMesh = new THREE.Mesh(g(new THREE.TubeGeometry(cordCurve, 22, 0.0045, 5, false)), matPhoneBakelite);
     this.phoneHandsetGroup.add(handsetBar, earCup, mouthCup, cordMesh);
     this.phoneGroup.add(this.phoneHandsetGroup);
+
+    // THE TELEPHONE BASE — cradle, rotary dial body, and the desk slab it sits
+    // on. Static inside phoneGroup for the entire call: the handset starts the
+    // cycle SEATED on the cradle forks (its rest pose below), lifts clear of
+    // them, and settles back onto them at hangup. The cradle reads EMPTY while
+    // you hold the handset — one telephone, picked up, not a duplicate.
+    const deskSlab = new THREE.Mesh(g(new THREE.CylinderGeometry(0.30, 0.32, 0.025, 14)), matDesk);
+    deskSlab.scale.set(1.15, 1.0, 0.72);
+    deskSlab.position.set(0.06, -0.335, -0.10);
+    const baseBody = new THREE.Mesh(g(new THREE.CylinderGeometry(0.085, 0.105, 0.055, 12)), matPhoneBakelite);
+    baseBody.scale.set(1.25, 1.0, 0.85);
+    baseBody.position.set(0.06, -0.295, -0.10);
+    const dialDisc = new THREE.Mesh(g(new THREE.CylinderGeometry(0.042, 0.042, 0.012, 16)), matBrass);
+    dialDisc.rotation.x = Math.PI * 0.5 - 0.5;
+    dialDisc.position.set(0.06, -0.272, -0.048);
+    this.phoneBaseGroup.add(deskSlab, baseBody, dialDisc);
+    for (const fx of [-0.028, 0.028]) {
+      const fork = new THREE.Mesh(g(new THREE.CylinderGeometry(0.006, 0.008, 0.035, 6)), matPhoneBakelite);
+      fork.position.set(0.06 + fx, -0.252, -0.10);
+      const cup = new THREE.Mesh(g(new THREE.CylinderGeometry(0.016, 0.011, 0.010, 8)), matPhoneBakelite);
+      cup.position.set(0.06 + fx, -0.232, -0.10);
+      this.phoneBaseGroup.add(fork, cup);
+    }
+    this.phoneGroup.add(this.phoneBaseGroup);
   }
 
   public triggerBillFlip(toSupplier: boolean): void {
@@ -572,6 +607,17 @@ export class HotelWorkRig {
       this.phoneBlend > 0.02 ||
       this.knockBlend > 0.02;
     this.handsMount.visible = anyActive;
+
+    // Grip actions (phone, shoulder-bag carry, knock, drag) need a right hand
+    // that can actually CLOSE. In 'unarmed' stance the kit zeroes the right
+    // finger curl, so switch to the grip-capable 'pistol' stance while any of
+    // them is on screen and back to 'unarmed' for the workbench stages (whose
+    // left-hand pickup poses are calibrated against the unarmed base).
+    const wantGripStance = showPhone || showShoulder || showKnock || showDrag;
+    if (this.handsRig && wantGripStance !== this.gripStanceActive) {
+      this.gripStanceActive = wantGripStance;
+      this.handsRig.setStance(wantGripStance ? 'pistol' : 'unarmed');
+    }
 
     const breathe = Math.sin(elapsed * 2.0) * 0.006;
 
@@ -681,13 +727,29 @@ export class HotelWorkRig {
       this.shoulderBagSackPivot.rotation.z = sway * 1.95;
       this.shoulderBagSackPivot.rotation.x = heavyDip * 1.75;
 
-      // Hands Engine right hand raised gripping the cinched neck; left hand free low-left counterbalance!
+      // Hands Engine right hand gripping the cinched neck; left hand free
+      // low-left counterbalance. Lotty (Nov 29 playtest): the grab's
+      // ORIENTATION/placement was wrong — a fixed guessed offset left the hand
+      // floating off the neck while the bag swung. The hand now TRACKS the
+      // gathered neck's real position in rig space every frame, pendulum and
+      // all, with a fist rolled around the near-vertical twist of vinyl.
+      let gripX = 0.24 + sway * 0.55;
+      let gripY = -0.04 - heavyDip + breathe;
+      let gripZ = -0.30;
+      if (this.shoulderBagNeck) {
+        this.shoulderBagGroup.updateMatrixWorld(true);
+        this.shoulderBagNeck.getWorldPosition(this._scratchV);
+        this.root.worldToLocal(this._scratchV);
+        gripX = this._scratchV.x;
+        gripY = this._scratchV.y;
+        gripZ = this._scratchV.z;
+      }
       this.poseHandsEngine(
         dt, elapsed,
         -0.26 - sway * 0.35, -0.26 - heavyDip * 0.5 + breathe, -0.34,
         -0.14, 0.22, -0.18,
-        0.24 + sway * 0.55, -0.04 - heavyDip + breathe, -0.30,
-        0.48, -0.36, 0.42 + sway * 1.2,
+        gripX, gripY, gripZ,
+        0.85, -0.25, 0.35 + sway * 1.2,
         0.22, 0.98,
       );
     }
@@ -760,12 +822,20 @@ export class HotelWorkRig {
         THREE.MathUtils.lerp(0.85, 0.18, lift01),
       );
 
+      // Lotty (Nov 29 playtest): the hand's ORIENTATION on the handset was
+      // wrong — it used its own unrelated euler lerp, so the palm never matched
+      // the bar it holds. The gripping hand now TRACKS the handset's own
+      // rotation with one fixed grip offset, at the cradle and at the ear alike:
+      // wherever the bar points, the wrapped hand points with it.
+      const hsRx = THREE.MathUtils.lerp(1.25, 0.12, lift01);
+      const hsRy = THREE.MathUtils.lerp(0.25, -0.28, lift01);
+      const hsRz = THREE.MathUtils.lerp(0.85, 0.18, lift01);
       const reachOff = (1 - grip01) * 0.08;
       this.poseHandsEngine(
         dt, elapsed,
         -0.28, -0.34, -0.30, -0.1, 0.1, 0,
         0.20 + hx + 0.03 + reachOff, -0.18 + hy - 0.02, -0.34 + hz + 0.03 + reachOff,
-        THREE.MathUtils.lerp(0.15, 0.72, lift01), -0.42, THREE.MathUtils.lerp(0.18, 0.42, lift01),
+        hsRx - 1.02, hsRy + 0.14, hsRz + 0.10,
         0.15, 0.25 + grip01 * 0.72,
         false, true,
       );
@@ -785,11 +855,17 @@ export class HotelWorkRig {
         const u = Math.min(1, (knockP - 0.35) / 0.22);
         raiseY = THREE.MathUtils.lerp(0.14, 0.0, u * u * (3 - 2 * u));
       }
+      // Lotty (Nov 29 playtest): the knocking ORIENTATION was wrong — the hand
+      // knocked with a palm-down working pose, knuckles pointing at the floor.
+      // The fist now stands upright with KNUCKLES TO THE DOOR (rotation.x rolled
+      // forward ~1.3 rad) and drives INTO each rap: as rapZ punches forward the
+      // fist tips further forward with it, so the strike reads as knuckles
+      // meeting wood, three times, at chest height in front of the player.
       this.poseHandsEngine(
         dt, elapsed,
         -0.22, -0.24 + breathe, -0.32, -0.12, 0.18, -0.12,
-        0.10, -0.16 + raiseY + breathe, -0.34 + rapZ,
-        0.55 - rapZ * 2.2, -0.18, 0.14,
+        0.06, -0.10 + raiseY + breathe, -0.34 + rapZ,
+        1.30 - rapZ * 1.6, -0.10, 0.08,
         0.20, 0.95,
         true, true,
       );
