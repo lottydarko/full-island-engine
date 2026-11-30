@@ -192,7 +192,7 @@ for (let step = 0; step < totalSteps; step++) {
   // Periodically visit home room 101 to pick up phone / bag nearby corpse / work desk
   if (step % 180 === 90) {
     playerPos.copy(map.workbenchPos);
-    director.tryInteract(playerPos);
+    director.tryInteract(playerPos, 0);
     for (let p = 0; p < 8; p++) director.tryWorkPulse();
     director.exitWorkMode();
   }

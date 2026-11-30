@@ -35,8 +35,53 @@ export interface HotelWorkRigState {
   phoneBeat: HotelPhoneBeat;
   phoneProgress01: number; // 0..1 within entire 4-beat phone call cycle
   knockProgress01?: number; // >0..1 during door knuckle-knock & unskippable Wait beat
+  handoffProgress01?: number; // >0..1 during the fast bag/money handoff animation
+  handoffMode?: 'give' | 'take'; // give: goods out, cash back | take: reach out, goods back
   walkSpeed01: number;
 }
+
+// ---------------------------------------------------------------------------
+// HAND ORIENTATION FRAME (Lotty, Nov 30 playtest: "arms are totally
+// backwards" — across EVERY hotel animation, knock included).
+//
+// The frozen Hands Engine (src/fps/hands.ts) builds each hand in a basis
+// frame via its internal computeBasisQuat(forward, x): local +Z runs
+// wrist->fingertips, local +X is the dorsal (back-of-hand) axis, and every
+// stance pose is a QUATERNION in that frame. The work rig's poses were
+// authored as camera-space eulers and written RAW onto the hand pivots,
+// discarding the stance basis entirely — so every pose rendered in an
+// arbitrary frame and the arms read backwards no matter how the individual
+// eulers were tuned.
+//
+// Fix: an authored euler is now a TILT composed ON TOP of the kit's own
+// stance basis (tilt ∘ base). A zero tilt renders exactly the kit's verified
+// stance pose; authored tilts behave like tilts of a sane hand. The basis
+// constants below replicate the kit's stance tables (hands.ts
+// RIGHT_STANCE_POSES / LEFT_STANCE_POSES) — the kit itself stays untouched.
+// ---------------------------------------------------------------------------
+function basisQuat(
+  fx: number, fy: number, fz: number,
+  xx: number, xy: number, xz: number,
+): THREE.Quaternion {
+  const zAxis = new THREE.Vector3(fx, fy, fz).normalize();
+  const xAxis = new THREE.Vector3(xx, xy, xz)
+    .addScaledVector(zAxis, -new THREE.Vector3(xx, xy, xz).dot(zAxis))
+    .normalize();
+  const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
+  const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+  return new THREE.Quaternion().setFromRotationMatrix(basis);
+}
+
+const HAND_BASE_QUATS = {
+  right: {
+    pistol: basisQuat(-0.14, 0.26, -0.95, -0.09, 0.95, 0.28),
+    unarmed: basisQuat(-0.26, 0.36, -0.89, 0.14, 0.9, 0.41),
+  },
+  left: {
+    pistol: basisQuat(0.22, 0.3, -0.92, -0.15, -0.93, -0.32),
+    unarmed: basisQuat(0.26, 0.36, -0.89, -0.14, -0.9, -0.41),
+  },
+};
 
 function makeVinylBumpTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
@@ -232,8 +277,21 @@ export class HotelWorkRig {
   private zipBlend = 0;
   private phoneBlend = 0;
   private knockBlend = 0;
+  private handoffBlend = 0;
   private billFlipT = 0;
   private billToSupplier = true;
+
+  // ONE ANIMATION AT A TIME (Lotty, Nov 30): exactly one channel — and one
+  // pair of hands — may be on screen. When the active channel changes, every
+  // other channel's blend snaps to zero instead of crossfading, so two
+  // animations never share a frame.
+  private activeChannel: 'none' | 'work' | 'shoulder' | 'drag' | 'zip' | 'phone' | 'knock' | 'handoff' = 'none';
+
+  // Fast bag/money handoff props (Lotty, Nov 30): a tied goods bundle and a
+  // cash wad that pass through the player's hands during a transaction.
+  private readonly handoffGroup = new THREE.Group();
+  private readonly handoffBundleMesh: THREE.Mesh;
+  private readonly handoffCashMesh: THREE.Mesh;
 
   // Reusable zero-GC pose buffers
   private readonly _lPos = new THREE.Vector3();
@@ -241,6 +299,8 @@ export class HotelWorkRig {
   private readonly _scratchV = new THREE.Vector3();
   private readonly _lEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly _rEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly _qTilt = new THREE.Quaternion();
+  private readonly _qTarget = new THREE.Quaternion();
 
   constructor() {
     this.root.name = 'HotelWorkRig';
@@ -537,6 +597,21 @@ export class HotelWorkRig {
       this.phoneBaseGroup.add(fork, cup);
     }
     this.phoneGroup.add(this.phoneBaseGroup);
+
+    // =====================================================================
+    // 6. FAST HANDOFF PROPS — tied goods bundle + cash wad (Lotty, Nov 30)
+    // =====================================================================
+    const bundleGeo = g(new THREE.CapsuleGeometry(0.030, 0.045, 5, 10));
+    bundleGeo.scale(1.1, 1.0, 0.72);
+    this.handoffBundleMesh = new THREE.Mesh(bundleGeo, matPowder);
+    this.handoffBundleMesh.visible = false;
+    const cashGeo = g(new THREE.CylinderGeometry(0.055, 0.055, 0.030, 8));
+    cashGeo.scale(1.15, 1.0, 0.62);
+    this.handoffCashMesh = new THREE.Mesh(cashGeo, matBill);
+    this.handoffCashMesh.visible = false;
+    this.handoffGroup.add(this.handoffBundleMesh, this.handoffCashMesh);
+    this.handoffGroup.visible = false;
+    this.root.add(this.handoffGroup);
   }
 
   public triggerBillFlip(toSupplier: boolean): void {
@@ -566,14 +641,20 @@ export class HotelWorkRig {
 
     const k = 1 - Math.exp(-18 * dt);
     hr.leftHandGroup.position.lerp(this._lPos, k);
-    hr.leftHandGroup.rotation.x = THREE.MathUtils.lerp(hr.leftHandGroup.rotation.x, this._lEuler.x, k);
-    hr.leftHandGroup.rotation.y = THREE.MathUtils.lerp(hr.leftHandGroup.rotation.y, this._lEuler.y, k);
-    hr.leftHandGroup.rotation.z = THREE.MathUtils.lerp(hr.leftHandGroup.rotation.z, this._lEuler.z, k);
-
     hr.rightHandGroup.position.lerp(this._rPos, k);
-    hr.rightHandGroup.rotation.x = THREE.MathUtils.lerp(hr.rightHandGroup.rotation.x, this._rEuler.x, k);
-    hr.rightHandGroup.rotation.y = THREE.MathUtils.lerp(hr.rightHandGroup.rotation.y, this._rEuler.y, k);
-    hr.rightHandGroup.rotation.z = THREE.MathUtils.lerp(hr.rightHandGroup.rotation.z, this._rEuler.z, k);
+
+    // Orientation: authored euler = TILT over the kit's stance basis
+    // (tilt ∘ base), slerped as a quaternion. Raw euler writes to the pivots
+    // are what made every hotel animation's arms read backwards — the
+    // pivots' native frame is the kit basis frame, not camera space.
+    const baseL = this.gripStanceActive ? HAND_BASE_QUATS.left.pistol : HAND_BASE_QUATS.left.unarmed;
+    const baseR = this.gripStanceActive ? HAND_BASE_QUATS.right.pistol : HAND_BASE_QUATS.right.unarmed;
+    this._qTilt.setFromEuler(this._lEuler);
+    this._qTarget.copy(this._qTilt).multiply(baseL);
+    hr.leftHandGroup.quaternion.slerp(this._qTarget, k);
+    this._qTilt.setFromEuler(this._rEuler);
+    this._qTarget.copy(this._qTilt).multiply(baseR);
+    hr.rightHandGroup.quaternion.slerp(this._qTarget, k);
 
     hr.setPickupHandPose(Math.max(0, 1 - leftCurl), leftCurl);
     hr.setTriggerFingerCurl(rightCurl);
@@ -590,13 +671,46 @@ export class HotelWorkRig {
       st.carryKind === 'drag_body';
     const showZip = !st.workActive && st.phoneBeat === 'none' && st.bagZipProgress01 > 0;
     const showPhone = !st.workActive && st.phoneBeat !== 'none';
+    const handoffP = st.handoffProgress01 ?? 0;
+    const showHandoff =
+      !st.workActive && st.phoneBeat === 'none' && st.bagZipProgress01 <= 0 && knockP <= 0 && handoffP > 0;
 
-    this.workBlend = THREE.MathUtils.lerp(this.workBlend, st.workActive ? 1 : 0, k);
-    this.shoulderBlend = THREE.MathUtils.lerp(this.shoulderBlend, showShoulder ? 1 : 0, k);
-    this.dragBlend = THREE.MathUtils.lerp(this.dragBlend, showDrag ? 1 : 0, k);
-    this.zipBlend = THREE.MathUtils.lerp(this.zipBlend, showZip ? 1 : 0, k);
-    this.phoneBlend = THREE.MathUtils.lerp(this.phoneBlend, showPhone ? 1 : 0, k);
-    this.knockBlend = THREE.MathUtils.lerp(this.knockBlend, showKnock ? 1 : 0, k);
+    // ONE ANIMATION AT A TIME (Lotty, Nov 30): resolve the single active
+    // channel by priority. On a channel change every other blend SNAPS to
+    // zero — no crossfade overlap, never two animations or two pairs of
+    // hands on screen at once.
+    const channel: typeof this.activeChannel = st.workActive
+      ? 'work'
+      : showPhone
+        ? 'phone'
+        : showKnock
+          ? 'knock'
+          : showHandoff
+            ? 'handoff'
+            : showZip
+              ? 'zip'
+              : showDrag
+                ? 'drag'
+                : showShoulder
+                  ? 'shoulder'
+                  : 'none';
+    if (channel !== this.activeChannel) {
+      this.activeChannel = channel;
+      if (channel !== 'work') this.workBlend = 0;
+      if (channel !== 'shoulder') this.shoulderBlend = 0;
+      if (channel !== 'drag') this.dragBlend = 0;
+      if (channel !== 'zip') this.zipBlend = 0;
+      if (channel !== 'phone') this.phoneBlend = 0;
+      if (channel !== 'knock') this.knockBlend = 0;
+      if (channel !== 'handoff') this.handoffBlend = 0;
+    }
+    this.workBlend = THREE.MathUtils.lerp(this.workBlend, channel === 'work' ? 1 : 0, k);
+    this.shoulderBlend = THREE.MathUtils.lerp(this.shoulderBlend, channel === 'shoulder' ? 1 : 0, k);
+    this.dragBlend = THREE.MathUtils.lerp(this.dragBlend, channel === 'drag' ? 1 : 0, k);
+    this.zipBlend = THREE.MathUtils.lerp(this.zipBlend, channel === 'zip' ? 1 : 0, k);
+    this.phoneBlend = THREE.MathUtils.lerp(this.phoneBlend, channel === 'phone' ? 1 : 0, k);
+    this.knockBlend = THREE.MathUtils.lerp(this.knockBlend, channel === 'knock' ? 1 : 0, k);
+    this.handoffBlend = THREE.MathUtils.lerp(this.handoffBlend, channel === 'handoff' ? 1 : 0, k);
     this.billFlipT = Math.max(0, this.billFlipT - dt * 3.4);
 
     const anyActive =
@@ -605,15 +719,17 @@ export class HotelWorkRig {
       this.dragBlend > 0.02 ||
       this.zipBlend > 0.02 ||
       this.phoneBlend > 0.02 ||
-      this.knockBlend > 0.02;
+      this.knockBlend > 0.02 ||
+      this.handoffBlend > 0.02;
     this.handsMount.visible = anyActive;
 
-    // Grip actions (phone, shoulder-bag carry, knock, drag) need a right hand
-    // that can actually CLOSE. In 'unarmed' stance the kit zeroes the right
-    // finger curl, so switch to the grip-capable 'pistol' stance while any of
-    // them is on screen and back to 'unarmed' for the workbench stages (whose
-    // left-hand pickup poses are calibrated against the unarmed base).
-    const wantGripStance = showPhone || showShoulder || showKnock || showDrag;
+    // Grip actions (phone, shoulder-bag carry, knock, drag, zip, handoff)
+    // need a right hand that can actually CLOSE. In 'unarmed' stance the kit
+    // zeroes the right finger curl, so switch to the grip-capable 'pistol'
+    // stance while any of them is on screen and back to 'unarmed' for the
+    // workbench stages (whose left-hand pickup poses are calibrated against
+    // the unarmed base).
+    const wantGripStance = showPhone || showShoulder || showKnock || showDrag || showZip || showHandoff;
     if (this.handsRig && wantGripStance !== this.gripStanceActive) {
       this.gripStanceActive = wantGripStance;
       this.handsRig.setStance(wantGripStance ? 'pistol' : 'unarmed');
@@ -648,11 +764,18 @@ export class HotelWorkRig {
         this.bladeMesh.position.set(-0.07 + scrapeWave + pulse * 0.04, -0.042, 0.01 - pulse * 0.04);
         this.bladeMesh.rotation.set(0, -0.35 + scrapeWave * 2.0, 0.12);
 
+        // Lotty (Nov 30 playtest): the cocaine mechanism works but the hand
+        // ORIENTATION during it is wrong. The working (right) hand holds the
+        // scraper blade — its tilt now TRACKS the blade's own rotation as it
+        // sweeps (same pattern as the phone handset and the bag neck), so
+        // the hand and the tool it holds can never point different ways.
         this.poseHandsEngine(
           dt, elapsed,
           -0.21, -0.20 + breathe, -0.38, -0.25, 0.22, -0.18,
           -0.02 + scrapeWave + pulse * 0.04, -0.18 + Math.abs(scrapeWave) * 0.5 + breathe, -0.40 - pulse * 0.04,
-          -0.22 + pulse * 0.30, -0.32, 0.16,
+          this.bladeMesh.rotation.x - 0.28 - pulse * 0.10,
+          this.bladeMesh.rotation.y + 0.03,
+          this.bladeMesh.rotation.z + 0.04,
           0.65, 0.82,
         );
 
@@ -670,10 +793,15 @@ export class HotelWorkRig {
           this.baggieSlots[i].visible = i < showSlots;
         }
         const fold = Math.sin(elapsed * 5.2) * 0.026 + pulse * 0.048;
+        // Lotty (Nov 30): both hands converge on the baggie ACTUALLY being
+        // filled — the active slot advances along the row as baggies are
+        // counted, so the hands fold the real bag, not the air at center.
+        const activeSlot = this.baggieSlots[THREE.MathUtils.clamp(st.baggiesCount, 0, this.baggieSlots.length - 1)];
+        const slotX = activeSlot ? activeSlot.position.x : 0;
         this.poseHandsEngine(
           dt, elapsed,
-          -0.11, -0.20 + breathe, -0.38, -0.18, 0.34, -0.26 - fold,
-          0.11, -0.20 + breathe + fold * 0.4, -0.38 - pulse * 0.03, -0.18, -0.34, 0.26 + fold,
+          slotX - 0.055, -0.20 + breathe, -0.38, -0.18, 0.34, -0.26 - fold,
+          slotX + 0.055, -0.20 + breathe + fold * 0.4, -0.38 - pulse * 0.03, -0.18, -0.34, 0.26 + fold,
           0.78, 0.85,
         );
       } else if (isCash) {
@@ -869,6 +997,64 @@ export class HotelWorkRig {
         0.20, 0.95,
         true, true,
       );
+    }
+
+    // --- 7. FAST BAG/MONEY HANDOFF (Lotty, Nov 30: a real handoff animation,
+    // and FAST — the whole exchange plays inside ~0.8s of director time) ---
+    this.handoffGroup.visible = this.handoffBlend > 0.02;
+    if (this.handoffGroup.visible && this.handsRig) {
+      const hr = this.handsRig;
+      const p = THREE.MathUtils.clamp(handoffP, 0, 1);
+      const mode = st.handoffMode ?? 'give';
+      // Reach envelope: out 0..0.38, hold 0.38..0.58, return 0.58..1
+      let reach = 0;
+      if (p < 0.38) {
+        const u = p / 0.38;
+        reach = u * u * (3 - 2 * u);
+      } else if (p < 0.58) {
+        reach = 1;
+      } else {
+        const u = (p - 0.58) / 0.42;
+        reach = 1 - u * u * (3 - 2 * u);
+      }
+      const exchanged = p >= 0.48;
+      const rightCurl = mode === 'give' ? (exchanged ? 0.25 : 0.88) : exchanged ? 0.88 : 0.25;
+      // 'give': after the exchange the left hand comes up holding the cash.
+      const cashIn = mode === 'give' && exchanged ? Math.min(1, (p - 0.48) / 0.2) : 0;
+      this.poseHandsEngine(
+        dt, elapsed,
+        THREE.MathUtils.lerp(-0.28, -0.13, cashIn),
+        THREE.MathUtils.lerp(-0.36, -0.19, cashIn) + breathe,
+        THREE.MathUtils.lerp(-0.28, -0.44, cashIn),
+        -0.15 - cashIn * 0.1, 0.15, -0.1,
+        THREE.MathUtils.lerp(0.26, 0.10, reach),
+        THREE.MathUtils.lerp(-0.34, -0.15, reach) + breathe,
+        THREE.MathUtils.lerp(-0.28, -0.55, reach),
+        -0.10 - 0.55 * reach, 0.08, 0.12,
+        mode === 'give' ? 0.25 + cashIn * 0.6 : 0.25,
+        rightCurl,
+      );
+      // Props ride the posed hands (hand pivot positions are rig-space;
+      // handsMount sits at identity inside the rig root).
+      this.handoffBundleMesh.visible = (mode === 'give' ? !exchanged : exchanged) && reach > 0.25;
+      if (this.handoffBundleMesh.visible) {
+        this.handoffBundleMesh.position.set(
+          hr.rightHandGroup.position.x,
+          hr.rightHandGroup.position.y - 0.03,
+          hr.rightHandGroup.position.z - 0.06,
+        );
+      }
+      this.handoffCashMesh.visible = mode === 'give' && exchanged;
+      if (this.handoffCashMesh.visible) {
+        this.handoffCashMesh.position.set(
+          hr.leftHandGroup.position.x,
+          hr.leftHandGroup.position.y - 0.01,
+          hr.leftHandGroup.position.z - 0.05,
+        );
+      }
+    } else {
+      this.handoffBundleMesh.visible = false;
+      this.handoffCashMesh.visible = false;
     }
   }
 

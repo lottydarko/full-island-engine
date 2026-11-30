@@ -789,21 +789,21 @@ export function buildHotelMap(level = 1, maxAnisotropy = 4): HotelMapData {
   headlightConeGeo.translate(0, 0, 4.25);
 
   // RED & WHITE 1970s Soviet Materials + Rich Interior Class Materials
-  const matWhitePanel = trackMat(new THREE.MeshStandardMaterial({ color: 0xe6e2da, map: textures.panelWhite ?? null, roughness: 0.84, metalness: 0.04 }));
-  const matWallLow = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9d4c8, map: textures.wallpaperLow ?? null, roughness: 0.90, metalness: 0.02 }));
-  const matWallMid = trackMat(new THREE.MeshStandardMaterial({ color: 0xe2d8c5, map: textures.wallpaperMid ?? null, roughness: 0.86, metalness: 0.03 }));
-  const matWallHigh = trackMat(new THREE.MeshStandardMaterial({ color: 0xe8e0d2, map: textures.wallpaperHigh ?? null, roughness: 0.80, metalness: 0.05 }));
-  const matBathroomTile = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9e1dd, map: textures.bathroomTile ?? null, roughness: 0.45, metalness: 0.05 }));
-  const matRoomCarpet = trackMat(new THREE.MeshStandardMaterial({ color: 0x8d453b, map: textures.roomCarpet ?? null, roughness: 0.92 }));
+  const matWhitePanel = trackMat(new THREE.MeshStandardMaterial({ color: 0xe6e2da, map: textures.panelWhite ?? null, bumpMap: textures.panelWhite ?? null, bumpScale: 0.004, roughness: 0.84, metalness: 0.04 }));
+  const matWallLow = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9d4c8, map: textures.wallpaperLow ?? null, bumpMap: textures.wallpaperLow ?? null, bumpScale: 0.005, roughness: 0.90, metalness: 0.02 }));
+  const matWallMid = trackMat(new THREE.MeshStandardMaterial({ color: 0xe2d8c5, map: textures.wallpaperMid ?? null, bumpMap: textures.wallpaperMid ?? null, bumpScale: 0.005, roughness: 0.86, metalness: 0.03 }));
+  const matWallHigh = trackMat(new THREE.MeshStandardMaterial({ color: 0xe8e0d2, map: textures.wallpaperHigh ?? null, bumpMap: textures.wallpaperHigh ?? null, bumpScale: 0.005, roughness: 0.80, metalness: 0.05 }));
+  const matBathroomTile = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9e1dd, map: textures.bathroomTile ?? null, bumpMap: textures.bathroomTile ?? null, bumpScale: 0.003, roughness: 0.45, metalness: 0.05 }));
+  const matRoomCarpet = trackMat(new THREE.MeshStandardMaterial({ color: 0x8d453b, map: textures.roomCarpet ?? null, bumpMap: textures.roomCarpet ?? null, bumpScale: 0.008, roughness: 0.92 }));
   const matArtA = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: textures.artPrintA ?? null, roughness: 0.6 }));
   const matArtB = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, map: textures.artPrintB ?? null, roughness: 0.6 }));
-  const matRedBand = trackMat(new THREE.MeshStandardMaterial({ color: 0xb51f1f, map: textures.panelRed ?? null, roughness: 0.62, metalness: 0.08 }));
+  const matRedBand = trackMat(new THREE.MeshStandardMaterial({ color: 0xb51f1f, map: textures.panelRed ?? null, bumpMap: textures.panelRed ?? null, bumpScale: 0.004, roughness: 0.62, metalness: 0.08 }));
   const matRedSteel = trackMat(new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.55, metalness: 0.42 }));
   const matBrass = trackMat(new THREE.MeshStandardMaterial({ color: 0xd1a74e, roughness: 0.28, metalness: 0.82 }));
   const matCrystal = trackMat(new THREE.MeshStandardMaterial({ color: 0xfff6dc, emissive: 0xffd790, emissiveIntensity: 0.9, roughness: 0.16, metalness: 0.1 }));
   const matVelvetRed = trackMat(new THREE.MeshPhysicalMaterial({ color: 0x7c1518, roughness: 0.90, metalness: 0.02, sheen: 0.72, sheenRoughness: 0.68 }));
   const matPalmLeaf = trackMat(new THREE.MeshStandardMaterial({ color: 0x2d5034, roughness: 0.84, metalness: 0.02 }));
-  const matRawConcrete = trackMat(new THREE.MeshStandardMaterial({ color: 0x8f9294, map: textures.rawConcrete ?? null, roughness: 0.92, metalness: 0.04 }));
+  const matRawConcrete = trackMat(new THREE.MeshStandardMaterial({ color: 0x8f9294, map: textures.rawConcrete ?? null, bumpMap: textures.rawConcrete ?? null, bumpScale: 0.010, roughness: 0.92, metalness: 0.04 }));
   const matDarkConcrete = trackMat(new THREE.MeshStandardMaterial({ color: 0x45494e, roughness: 0.94, metalness: 0.05 }));
   const matAsphalt = trackMat(new THREE.MeshStandardMaterial({ color: 0x25282c, roughness: 0.86, metalness: 0.08 }));
   const matRoadStripe = trackMat(new THREE.MeshStandardMaterial({ color: 0xd8cfc0, roughness: 0.85 }));
@@ -813,9 +813,9 @@ export function buildHotelMap(level = 1, maxAnisotropy = 4): HotelMapData {
   const matEmberGlow = trackMat(new THREE.MeshBasicMaterial({ color: 0xd9260f }));
   const matHeadlightBeam = trackMat(new THREE.MeshBasicMaterial({ color: 0xffeec2, transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide }));
   const matTaillight = trackMat(new THREE.MeshBasicMaterial({ color: 0xe61c1c }));
-  const matLobbyMarble = trackMat(new THREE.MeshStandardMaterial({ color: 0xe5e1d8, map: textures.lobbyMarble ?? null, roughness: 0.30, metalness: 0.12 }));
-  const matCarpetRed = trackMat(new THREE.MeshStandardMaterial({ color: 0x8a1c1e, map: textures.carpetRed ?? null, roughness: 0.92 }));
-  const matCarpetLobby = trackMat(new THREE.MeshStandardMaterial({ color: 0x8e191d, map: textures.carpetLobby ?? null, roughness: 0.88 }));
+  const matLobbyMarble = trackMat(new THREE.MeshStandardMaterial({ color: 0xe5e1d8, map: textures.lobbyMarble ?? null, bumpMap: textures.lobbyMarble ?? null, bumpScale: 0.002, roughness: 0.30, metalness: 0.12 }));
+  const matCarpetRed = trackMat(new THREE.MeshStandardMaterial({ color: 0x8a1c1e, map: textures.carpetRed ?? null, bumpMap: textures.carpetRed ?? null, bumpScale: 0.008, roughness: 0.92 }));
+  const matCarpetLobby = trackMat(new THREE.MeshStandardMaterial({ color: 0x8e191d, map: textures.carpetLobby ?? null, bumpMap: textures.carpetLobby ?? null, bumpScale: 0.008, roughness: 0.88 }));
   const matWoodDark = trackMat(new THREE.MeshStandardMaterial({ color: 0x4d3424, roughness: 0.72, metalness: 0.05 }));
   const matWoodLight = trackMat(new THREE.MeshStandardMaterial({ color: 0x8c6848, roughness: 0.80, metalness: 0.03 }));
   const matDoorWood = trackMat(new THREE.MeshStandardMaterial({ color: 0x5d3926, roughness: 0.68, metalness: 0.05 }));

@@ -134,7 +134,7 @@ export function buildPistol(
   const tritiumRearMat = new THREE.MeshPhysicalMaterial({
     color: 0xc2ffd2,
     emissive: 0x4dff88,
-    emissiveIntensity: 2.1,
+    emissiveIntensity: 1.15,
     roughness: 0.12,
     clearcoat: 1.0,
     clearcoatRoughness: 0.08,
@@ -143,7 +143,7 @@ export function buildPistol(
   const tritiumFrontMat = new THREE.MeshPhysicalMaterial({
     color: 0xdcffe6,
     emissive: 0x72ff9e,
-    emissiveIntensity: 2.8,
+    emissiveIntensity: 1.5,
     roughness: 0.1,
     clearcoat: 1.0,
     clearcoatRoughness: 0.06,
@@ -169,7 +169,7 @@ export function buildPistol(
     const m = new THREE.MeshStandardMaterial({
       color: 0x8dffb8,
       emissive: 0x00ff66,
-      emissiveIntensity: 3.1,
+      emissiveIntensity: 1.5,
       roughness: 0.12,
       metalness: 0.08,
     });
@@ -910,11 +910,13 @@ export function buildPistol(
         // Arcade neon swirl strictly on the BACK of the pistol slide while reloading!
         for (let i = 0; i < rearLedMats.length; i++) {
           const m = rearLedMats[i];
-          const hue = (elapsed * 1.65 - i * 0.24 + 10) % 1.0;
+          // Charge-palette chase (green family only) — a machined gun's
+          // loading lights, not an arcade rainbow (Lotty, Nov 30 punch-up).
+          const hue = 0.31 + 0.09 * (0.5 + 0.5 * Math.sin(elapsed * 2.2 - i * 0.9));
           const chase = 0.5 + 0.5 * Math.sin(elapsed * 16.0 - i * 1.45);
-          m.emissive.setHSL(hue, 1.0, 0.52);
-          m.color.setHSL(hue, 0.92, 0.76);
-          m.emissiveIntensity = 1.9 + chase * 2.8;
+          m.emissive.setHSL(hue, 0.85, 0.46);
+          m.color.setHSL(hue, 0.8, 0.62);
+          m.emissiveIntensity = 1.1 + chase * 1.0;
         }
         return;
       }
@@ -929,10 +931,10 @@ export function buildPistol(
         m.emissive.setHSL(ammoHue, 1.0, 0.50);
         m.color.setHSL(ammoHue, 0.92, 0.74);
         m.emissiveIntensity = isEmpty
-          ? 1.1 + pulse * 3.1
+          ? 0.9 + pulse * 1.4
           : isLow
-            ? 2.2 + pulse * 2.0
-            : 3.1;
+            ? 1.5 + pulse * 0.8
+            : 1.5;
       }
     },
     dispose() {

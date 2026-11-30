@@ -45,7 +45,9 @@ const MAX_BODY_BAGS = 14;
 const MAX_ACTIVE_ZOMBIES_HOTEL = 14;
 const MAX_ACTIVE_SHOOTERS_HOTEL = 12;
 
-export const PHONE_CYCLE_DURATION = 4.2;
+// Lotty (Nov 30): the phone animation was WAY too slow at 4.2s — the whole
+// pick-up/talk/hang-up cycle now plays in ~2.5 seconds.
+export const PHONE_CYCLE_DURATION = 2.5;
 export const KNOCK_WAIT_DURATION = 1.8;
 
 type NpcBehaviorState =
@@ -62,6 +64,7 @@ type NpcBehaviorState =
   | 'maid_check_dumpster'
   | 'drifter_report'
   | 'execution_actor'
+  | 'depart'
   | 'dead';
 
 export interface HotelStairMover {
@@ -103,6 +106,7 @@ interface HotelNpc extends HotelStairMover {
   investigateTimer: number;
   questionTimer: number;
   idleTimer: number;
+  departTimer?: number; // counts down the handoff beat before a contact walks away
   rig: OldHotelHumanRig;
   root: THREE.Group;
   rayBox: THREE.Box3;
@@ -194,8 +198,8 @@ export interface HotelDirectorHandles {
     workActionHeld: boolean,
     playerWeaponDrawn?: boolean,
   ) => HotelUpdateResult;
-  tryInteract: (playerPos: THREE.Vector3) => boolean;
-  tryKnockDoor: (playerPos: THREE.Vector3) => boolean;
+  tryInteract: (playerPos: THREE.Vector3, playerYaw: number) => boolean;
+  tryKnockDoor: (playerPos: THREE.Vector3, playerYaw: number) => boolean;
   tryDropCarried: (playerPos: THREE.Vector3) => boolean;
   tryPoliceRespond: (choice: 'cooperate' | 'refuse') => boolean;
   cycleElevatorFloor: (delta: number) => boolean;
@@ -736,6 +740,21 @@ export function createHotelDirector(
   let phoneCycleTimer = 0;
   let phoneCycleActive = false;
 
+  // Supplier OUTSIDE meet (Lotty, Nov 30): he never enters the hotel and
+  // never comes to your room. After the call he needs 10 seconds to get to
+  // the front entrance, then waits 40 seconds for you to grab the sack —
+  // miss the window and he walks away.
+  const SUPPLIER_ETA_SECONDS = 10;
+  const SUPPLIER_WINDOW_SECONDS = 40;
+  let supplierEtaTimer = 0;
+  let supplierWindowTimer = 0;
+  let supplierNpc: HotelNpc | null = null;
+
+  // Fast bag/money handoff animation timer (Lotty, Nov 30)
+  const HANDOFF_DURATION = 0.8;
+  let handoffTimer = 0;
+  let handoffMode: 'give' | 'take' = 'give';
+
   // Deal Sequence: Knuckle-Knock + Unskippable THE WAIT (1.8s)
   let knockWaitTimer = 0;
   let pendingKnockRoom: HotelRoomDescriptor | null = null;
@@ -1207,6 +1226,81 @@ export function createHotelDirector(
     return npc;
   };
 
+  // Lotty (Nov 30): the supplier meets you ONLY OUTSIDE, on the street in
+  // front of the main entrance — he never enters the hotel, never climbs to
+  // your room. He waits at the kerb until you come down and take the sack.
+  const spawnSupplierOutside = (): HotelNpc => {
+    for (let i = npcs.length - 1; i >= 0; i--) {
+      if (
+        npcs[i].role === 'supplier' &&
+        (!npcs[i].alive || npcs[i].state === 'idle' || npcs[i].state === 'depart')
+      ) {
+        root.remove(npcs[i].root);
+        npcs[i].rig.dispose();
+        npcs.splice(i, 1);
+      }
+    }
+    const npc = spawnHotelNpc(
+      'supplier',
+      0,
+      map.lobbyEntrancePos.x + 1.6,
+      0,
+      map.lobbyEntrancePos.z + 3.4,
+      Math.PI,
+      4100 + npcSeq * 29,
+      'waiting_deal',
+    );
+    npc.targetRoom = null;
+    npc.targetFloor = 0;
+    npc.targetX = npc.x;
+    npc.targetZ = npc.z;
+    return npc;
+  };
+
+  // NPC WALL RESOLUTION (Lotty, Nov 30: enemies and other people clipping
+  // through hotel walls). Circle-vs-OBB push-out against the map's 3D
+  // colliders, limited to boxes whose Y span overlaps the NPC's body and
+  // that are tall enough to be walls — floor slabs and low ledges never
+  // push. Open doors park their collider far below the world, so they never
+  // block; closed and locked doors do. Uses CollisionWorld's own frame
+  // convention (local = (dx·cos − dz·sin, dx·sin + dz·cos)).
+  const resolveNpcWalls = (n: HotelNpc) => {
+    const boxes = map.collisionWorld.boxes3D;
+    const R = 0.32;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (b.maxY - b.minY < 1.0) continue;
+      if (b.maxY < n.y + 0.25 || b.minY > n.y + 1.55) continue;
+      const dx = n.x - b.cx;
+      const dz = n.z - b.cz;
+      const reach = b.radius + R + 0.1;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+      const qx = THREE.MathUtils.clamp(lx, -b.hx, b.hx);
+      const qz = THREE.MathUtils.clamp(lz, -b.hz, b.hz);
+      let pushLX = 0;
+      let pushLZ = 0;
+      if (qx === lx && qz === lz) {
+        // Center inside the box: exit along the smallest penetration axis.
+        const penX = b.hx + R - Math.abs(lx);
+        const penZ = b.hz + R - Math.abs(lz);
+        if (penX < penZ) pushLX = lx >= 0 ? penX : -penX;
+        else pushLZ = lz >= 0 ? penZ : -penZ;
+      } else {
+        const ddx = lx - qx;
+        const ddz = lz - qz;
+        const d2 = ddx * ddx + ddz * ddz;
+        if (d2 >= R * R || d2 === 0) continue;
+        const d = Math.sqrt(d2);
+        pushLX = (ddx / d) * (R - d);
+        pushLZ = (ddz / d) * (R - d);
+      }
+      n.x += pushLX * b.cos + pushLZ * b.sin;
+      n.z += -pushLX * b.sin + pushLZ * b.cos;
+    }
+  };
+
   const triggerPhoneRingNow = () => {
     if (phoneRinging || activeContract) return;
     phoneRinging = true;
@@ -1488,8 +1582,11 @@ export function createHotelDirector(
     }
   };
 
-  const tryKnockDoor = (playerPos: THREE.Vector3): boolean => {
+  const tryKnockDoor = (playerPos: THREE.Vector3, playerYaw: number): boolean => {
     if (workActive || phoneCycleActive || knockWaitTimer > 0 || execPhase !== 'none') return false;
+    // Facing gate (Lotty, Nov 30): you knock the door you are FACING.
+    const kfX = -Math.sin(playerYaw);
+    const kfZ = -Math.cos(playerYaw);
     const floorRooms = map.roomsByFloor[currentFloor] ?? [];
     let closest: HotelRoomDescriptor | null = null;
     let bestD = 2.4;
@@ -1497,10 +1594,13 @@ export function createHotelDirector(
       const rm = floorRooms[i];
       if (rm.doorState !== 'closed' && rm.doorState !== 'locked') continue;
       const d = Math.hypot(playerPos.x - rm.doorPos.x, playerPos.z - rm.doorPos.z);
-      if (d < bestD) {
-        bestD = d;
-        closest = rm;
+      if (d >= bestD) continue;
+      if (d >= 0.7) {
+        const dot = ((rm.doorPos.x - playerPos.x) * kfX + (rm.doorPos.z - playerPos.z) * kfZ) / d;
+        if (dot < 0.35) continue;
       }
+      bestD = d;
+      closest = rm;
     }
     if (!closest) return false;
 
@@ -1684,7 +1784,7 @@ export function createHotelDirector(
 
   let bestAction: InteractAction | null = null;
 
-  const evaluateInteraction = (playerPos: THREE.Vector3) => {
+  const evaluateInteraction = (playerPos: THREE.Vector3, playerYaw: number) => {
     bestAction = null;
     currentPrompt = null;
     if (execPhase !== 'none') {
@@ -1724,6 +1824,21 @@ export function createHotelDirector(
     const py = playerPos.y;
     const pz = playerPos.z;
 
+    // FACING GATE (Lotty, Nov 30): "if u face door ur opening door when u
+    // press action, if ur facing telephone then press action then u
+    // interact with that — u must be facing item ur tryna interact with."
+    // Every targeted action below only counts when its target sits inside
+    // the player's forward cone — never something at their back.
+    const fwdX = -Math.sin(playerYaw);
+    const fwdZ = -Math.cos(playerYaw);
+    const facing = (tx: number, tz: number, minDot = 0.5): boolean => {
+      const dx = tx - px;
+      const dz = tz - pz;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.7) return true; // standing on top of it — no gate
+      return (dx * fwdX + dz * fwdZ) / d >= minDot;
+    };
+
     // 0. Inside working Elevator Cab -> ride up/down
     if (playerInElevatorCab) {
       bestAction = { kind: 'elevator_ride' };
@@ -1753,7 +1868,8 @@ export function createHotelDirector(
     if (carriedBag && carriedBag.kind === 'cocaine_bag') {
       if (
         currentFloor === map.homeRoom.floor &&
-        Math.hypot(px - map.workbenchPos.x, pz - map.workbenchPos.z) < 2.3
+        Math.hypot(px - map.workbenchPos.x, pz - map.workbenchPos.z) < 2.3 &&
+        facing(map.workbenchPos.x, map.workbenchPos.z)
       ) {
         bestAction = { kind: 'deposit_coke_bag' };
         currentPrompt = '[E / X] ВЫЛОЖИТЬ ТОВАР НА СТОЛ (+120г)';
@@ -1767,17 +1883,17 @@ export function createHotelDirector(
     if ((carriedBag && carriedBag.kind === 'body_bag') || draggedNpc) {
       // 3a. Exterior Ground-Level Disposal: Dumpster, Fire Pit, South River
       if (currentFloor === 0) {
-        if (Math.hypot(px - map.dumpsterPos.x, pz - map.dumpsterPos.z) < 3.2) {
+        if (Math.hypot(px - map.dumpsterPos.x, pz - map.dumpsterPos.z) < 3.2 && facing(map.dumpsterPos.x, map.dumpsterPos.z, 0.35)) {
           bestAction = { kind: 'dispose_dumpster' };
           currentPrompt = '[E / X] СПРЯТАТЬ ТЕЛО В МУСОРНЫЙ КОНТЕЙНЕР · [G] БРОСИТЬ';
           return;
         }
-        if (Math.hypot(px - map.firePitPos.x, pz - map.firePitPos.z) < 3.2) {
+        if (Math.hypot(px - map.firePitPos.x, pz - map.firePitPos.z) < 3.2 && facing(map.firePitPos.x, map.firePitPos.z, 0.35)) {
           bestAction = { kind: 'dispose_firepit' };
           currentPrompt = '[E / X] СЖЕЧЬ ТЕЛО В КОСТРЕ (БЕЗ СЛЕДОВ) · [G] БРОСИТЬ';
           return;
         }
-        if (Math.hypot(px - map.riverPos.x, pz - map.riverPos.z) < 4.5) {
+        if (Math.hypot(px - map.riverPos.x, pz - map.riverPos.z) < 4.5 && facing(map.riverPos.x, map.riverPos.z, 0.35)) {
           bestAction = { kind: 'dispose_river' };
           currentPrompt = '[E / X] СБРОСИТЬ ТЕЛО В РЕКУ · [G] БРОСИТЬ';
           return;
@@ -1789,7 +1905,7 @@ export function createHotelDirector(
       for (let i = 0; i < floorRooms.length; i++) {
         const rm = floorRooms[i];
         if (!rm.hasOpenWindow || !rm.windowPos) continue;
-        if (Math.hypot(px - rm.windowPos.x, pz - rm.windowPos.z) < 2.35) {
+        if (Math.hypot(px - rm.windowPos.x, pz - rm.windowPos.z) < 2.35 && facing(rm.windowPos.x, rm.windowPos.z)) {
           bestAction = { kind: 'throw_out_window', room: rm };
           currentPrompt = `[E / X] ВЫБРОСИТЬ ТЕЛО В ОКНО (${rm.roomNumber}) · [G] БРОСИТЬ`;
           return;
@@ -1800,7 +1916,7 @@ export function createHotelDirector(
         for (let i = 0; i < floorRooms.length; i++) {
           const rm = floorRooms[i];
           const d = Math.hypot(px - rm.closetPos.x, pz - rm.closetPos.z);
-          if (d < 2.15 && Math.abs(py - rm.closetPos.y) < 1.6) {
+          if (d < 2.15 && Math.abs(py - rm.closetPos.y) < 1.6 && facing(rm.closetPos.x, rm.closetPos.z)) {
             bestAction = { kind: 'stash_body_closet', room: rm };
             currentPrompt = `[E / X] СПРЯТАТЬ МЕШОК В ШКАФ (${rm.roomNumber})`;
             return;
@@ -1815,7 +1931,7 @@ export function createHotelDirector(
 
     // 4. Call Elevator on current floor
     const callPos = map.elevator.callPositionsByFloor[currentFloor];
-    if (callPos && Math.hypot(px - callPos.x, pz - callPos.z) < 2.35 && Math.abs(py - callPos.y) < 1.6) {
+    if (callPos && Math.hypot(px - callPos.x, pz - callPos.z) < 2.35 && Math.abs(py - callPos.y) < 1.6 && facing(callPos.x, callPos.z, 0.35)) {
       bestAction = { kind: 'elevator_call', floor: currentFloor };
       const atHere = map.elevator.currentFloor === currentFloor && map.elevator.doorOpenFrac > 0.7;
       currentPrompt = atHere
@@ -1830,6 +1946,7 @@ export function createHotelDirector(
       if (!n.alive || Math.abs(n.y - py) > 1.8) continue;
       if (Math.hypot(px - n.x, pz - n.z) > 2.75) continue;
       if (n.role === 'buyer' && activeContract && activeContract.accepted && !activeContract.completed) {
+        if (!facing(n.x, n.z)) continue;
         const dealRoom = map.rooms.find((r) => r.roomNumber === activeContract!.roomNumber) ?? null;
         if (dealRoom && dealRoom.doorState !== 'closed') {
           currentPrompt = `ЗАКРОЙ ДВЕРЬ НОМЕРА ${dealRoom.roomNumber} ЗА СОБОЙ`;
@@ -1842,9 +1959,10 @@ export function createHotelDirector(
             : `НУЖНО ${activeContract.baggiesNeeded} ПАК. (У ТЕБЯ ${baggies}) · РАБОТАЙ В ${map.homeRoom.roomNumber}`;
         return;
       }
-      if (n.role === 'supplier' && resupplyInFlight) {
+      if (n.role === 'supplier' && resupplyInFlight && supplierWindowTimer > 0 && n === supplierNpc) {
+        if (!facing(n.x, n.z)) continue;
         bestAction = { kind: 'collect_resupply', npc: n };
-        currentPrompt = '[E / X] ЗАБРАТЬ МЕШОК С ТОВАРОМ НА ПЛЕЧО (+120г)';
+        currentPrompt = `[E / X] ЗАБРАТЬ МЕШОК С ТОВАРОМ НА ПЛЕЧО (+120г) · ОСТАЛОСЬ ${Math.ceil(supplierWindowTimer)} СЕК`;
         return;
       }
     }
@@ -1854,7 +1972,7 @@ export function createHotelDirector(
       const floorRooms = map.roomsByFloor[currentFloor] ?? [];
       for (let i = 0; i < floorRooms.length; i++) {
         const rm = floorRooms[i];
-        if (Math.hypot(px - rm.phonePos.x, pz - rm.phonePos.z) < 2.2) {
+        if (Math.hypot(px - rm.phonePos.x, pz - rm.phonePos.z) < 2.2 && facing(rm.phonePos.x, rm.phonePos.z)) {
           bestAction = { kind: 'answer_phone', room: rm };
           currentPrompt = `[E / X] ПОДНЯТЬ ТРУБКУ (${rm.roomNumber})`;
           return;
@@ -1865,13 +1983,13 @@ export function createHotelDirector(
     // 7. Home Room 101: Resupply Phone, Workbench, and Stash Cabinet
     if (currentFloor === map.homeRoom.floor) {
       const distPhone = Math.hypot(px - map.homeRoom.phonePos.x, pz - map.homeRoom.phonePos.z);
-      if (distPhone < 1.9 && !phoneRinging && !resupplyInFlight) {
+      if (distPhone < 1.9 && !phoneRinging && !resupplyInFlight && facing(map.homeRoom.phonePos.x, map.homeRoom.phonePos.z)) {
         bestAction = { kind: 'call_resupply', room: map.homeRoom };
         currentPrompt = '[E / X] ТЕЛЕФОН · ЗАКАЗАТЬ ПОСТАВКУ ПОСТАВЩИКУ';
         return;
       }
       const distCab = Math.hypot(px - map.homeCabinetPos.x, pz - map.homeCabinetPos.z);
-      if (distCab < 1.55) {
+      if (distCab < 1.55 && facing(map.homeCabinetPos.x, map.homeCabinetPos.z)) {
         bestAction = { kind: 'toggle_home_cabinet' };
         currentPrompt = workbenchStashed
           ? '[E / X] ДОСТАТЬ ВЕСЫ И ТОВАР ИЗ ТУМБЫ'
@@ -1879,7 +1997,7 @@ export function createHotelDirector(
         return;
       }
       const distBench = Math.hypot(px - map.workbenchPos.x, pz - map.workbenchPos.z);
-      if (distBench < 2.2) {
+      if (distBench < 2.2 && facing(map.workbenchPos.x, map.workbenchPos.z)) {
         bestAction = { kind: 'work_bench' };
         if (workbenchStashed) {
           currentPrompt = 'СТОЛ ЧИСТ · ВЕСЫ СПРЯТАНЫ В ТУМБЕ';
@@ -1900,7 +2018,7 @@ export function createHotelDirector(
     for (let i = 0; i < looseBags.length; i++) {
       const b = looseBags[i];
       if (!b.active || b.hiddenInCloset || b.inDumpster || b.carried) continue;
-      if (Math.abs(b.y - py) < 1.6 && Math.hypot(px - b.x, pz - b.z) < 2.1) {
+      if (Math.abs(b.y - py) < 1.6 && Math.hypot(px - b.x, pz - b.z) < 2.1 && facing(b.x, b.z)) {
         bestAction = { kind: 'pickup_bag', bag: b };
         currentPrompt =
           b.kind === 'cocaine_bag'
@@ -1915,7 +2033,7 @@ export function createHotelDirector(
     for (let i = 0; i < zombies.agents.length; i++) {
       const z = zombies.agents[i];
       if (z.alive || Math.abs(z.y - py) > 1.5) continue;
-      if (Math.hypot(px - z.x, pz - z.z) < 2.2) {
+      if (Math.hypot(px - z.x, pz - z.z) < 2.2 && facing(z.x, z.z)) {
         bestAction = { kind: 'bag_corpse', source: 'zombie', id: `zombie_${z.id}`, x: z.x, y: z.y, z: z.z };
         currentPrompt = '[E / X] УПАКОВАТЬ ТЕЛО В МЕШОК';
         return;
@@ -1925,7 +2043,7 @@ export function createHotelDirector(
     for (let i = 0; i < shooters.agents.length; i++) {
       const s = shooters.agents[i];
       if (s.alive || Math.abs(s.y - py) > 1.5) continue;
-      if (Math.hypot(px - s.x, pz - s.z) < 2.2) {
+      if (Math.hypot(px - s.x, pz - s.z) < 2.2 && facing(s.x, s.z)) {
         bestAction = { kind: 'bag_corpse', source: 'shooter', id: s.key, x: s.x, y: s.y, z: s.z };
         currentPrompt = '[E / X] УПАКОВАТЬ ТЕЛО В МЕШОК';
         return;
@@ -1934,7 +2052,7 @@ export function createHotelDirector(
     for (let i = 0; i < npcs.length; i++) {
       const n = npcs[i];
       if (n.alive || Math.abs(n.y - py) > 1.5) continue;
-      if (Math.hypot(px - n.x, pz - n.z) < 2.2) {
+      if (Math.hypot(px - n.x, pz - n.z) < 2.2 && facing(n.x, n.z)) {
         bestAction = { kind: 'bag_corpse', source: 'npc', id: n.id, x: n.x, y: n.y, z: n.z };
         currentPrompt = '[E / X] УПАКОВАТЬ ТЕЛО В МЕШОК';
         return;
@@ -1948,7 +2066,7 @@ export function createHotelDirector(
     for (let i = 0; i < floorRooms.length; i++) {
       const rm = floorRooms[i];
       const d = Math.hypot(px - rm.doorPos.x, pz - rm.doorPos.z);
-      if (d < bestDoorDist) {
+      if (d < bestDoorDist && facing(rm.doorPos.x, rm.doorPos.z, 0.35)) {
         bestDoorDist = d;
         bestDoor = rm;
       }
@@ -2002,12 +2120,12 @@ export function createHotelDirector(
     }
   };
 
-  const tryInteract = (playerPos: THREE.Vector3): boolean => {
+  const tryInteract = (playerPos: THREE.Vector3, playerYaw: number): boolean => {
     if (execPhase !== 'none') return false;
     if (policeInterrogationActive) return tryPoliceRespond('cooperate');
     if (workActive) return tryWorkPulse();
-    if (phoneCycleActive || bagZipTimer > 0 || knockWaitTimer > 0) return false;
-    evaluateInteraction(playerPos);
+    if (phoneCycleActive || bagZipTimer > 0 || knockWaitTimer > 0 || handoffTimer > 0) return false;
+    evaluateInteraction(playerPos, playerYaw);
     if (!bestAction) return false;
 
     const act = bestAction;
@@ -2039,7 +2157,7 @@ export function createHotelDirector(
         activeContract && activeContract.accepted && activeContract.roomNumber === act.room.roomNumber,
       );
       if (isDealDoor && !activeContract!.knockedAndInvited && act.room.doorState === 'closed') {
-        return tryKnockDoor(playerPos);
+        return tryKnockDoor(playerPos, playerYaw);
       }
       if (act.room.doorState === 'locked') {
         audio.playHandleRattle();
@@ -2074,17 +2192,22 @@ export function createHotelDirector(
     }
 
     if (act.kind === 'call_resupply') {
+      // Lotty (Nov 30): the supplier meets you ONLY OUTSIDE. The call starts
+      // a 10-second ETA — he appears at the front entrance, waits 40
+      // seconds for you to come down and grab the sack, then walks away.
       resupplyInFlight = true;
       startPhoneCallCycle();
-      spawnTravelingContact('supplier', map.homeRoom);
+      supplierEtaTimer = SUPPLIER_ETA_SECONDS;
+      supplierWindowTimer = 0;
+      supplierNpc = null;
       audio.playSoftClick(560, 0.07, 0.08);
       speakVoice(
         'C1',
-        `Courier is entering the lobby now. Room ${map.homeRoom.roomNumber}. Separate my share first when you count.`,
-        `Курьер уже входит в холл. Номер ${map.homeRoom.roomNumber}. Сначала отложи мою долю.`,
+        `Ten seconds. Front entrance, OUTSIDE. Quick hands, no talk — and separate my share first when you count.`,
+        `Десять секунд. Главный вход, СНАРУЖИ. Быстрые руки, без разговоров — и сначала отложи мою долю.`,
         'telecom',
       );
-      showBanner('ПОСТАВКА ЗАКАЗАНА · КУРЬЕР ИДЁТ ИЗ ХОЛЛА');
+      showBanner('ПОСТАВКА ЗАКАЗАНА · ПОСТАВЩИК БУДЕТ У ВХОДА ЧЕРЕЗ 10 СЕК');
       return true;
     }
 
@@ -2122,8 +2245,18 @@ export function createHotelDirector(
       pendingCashToCount += activeContract.payoutCash;
       dealsCompleted++;
       activeContract.completed = true;
-      act.npc.state = 'room_idle';
+      // Lotty (Nov 30): the bag/money handoff plays in your hands — fast —
+      // then the buyer WALKS AWAY: he opens the door himself, goes down the
+      // stairs and out of the hotel. Nobody lingers after a transaction.
+      handoffTimer = HANDOFF_DURATION;
+      handoffMode = 'give';
+      act.npc.state = 'depart';
+      act.npc.departTimer = HANDOFF_DURATION;
       act.npc.targetRoom = null;
+      const dealRoomDone = map.rooms.find((r) => r.roomNumber === activeContract!.roomNumber) ?? null;
+      if (dealRoomDone && dealRoomDone.doorState === 'closed') {
+        map.setRoomDoorState(dealRoomDone.roomNumber, 'open');
+      }
       audio.playSoftClick(880, 0.07, 0.09);
       speakVoice(
         'D3',
@@ -2139,7 +2272,14 @@ export function createHotelDirector(
 
     if (act.kind === 'collect_resupply') {
       resupplyInFlight = false;
-      act.npc.state = 'idle';
+      supplierWindowTimer = 0;
+      if (supplierNpc === act.npc) supplierNpc = null;
+      // Lotty (Nov 30): fast handoff animation, then the supplier walks
+      // away down the street — the transaction is over when the sack is.
+      handoffTimer = HANDOFF_DURATION;
+      handoffMode = 'take';
+      act.npc.state = 'depart';
+      act.npc.departTimer = HANDOFF_DURATION;
       act.npc.targetRoom = null;
       const sack = spawnLooseBagAt('cocaine_bag', playerPos.x, playerPos.y, playerPos.z, currentFloor);
       carriedBag = sack;
@@ -2414,6 +2554,7 @@ export function createHotelDirector(
     phoneCycleActive ||
     bagZipTimer > 0 ||
     knockWaitTimer > 0 ||
+    handoffTimer > 0 ||
     execPhase !== 'none';
 
   // --- MAIN PER-FRAME UPDATE ---
@@ -2822,6 +2963,44 @@ export function createHotelDirector(
       }
     }
 
+    // 2c. Supplier OUTSIDE meet timers (Lotty, Nov 30): 10s ETA to the
+    // front entrance, then a 40s window to grab the sack before he leaves.
+    if (handoffTimer > 0) handoffTimer = Math.max(0, handoffTimer - clampedDt);
+    if (supplierEtaTimer > 0) {
+      supplierEtaTimer -= clampedDt;
+      if (supplierEtaTimer <= 0) {
+        supplierEtaTimer = 0;
+        supplierNpc = spawnSupplierOutside();
+        supplierWindowTimer = SUPPLIER_WINDOW_SECONDS;
+        showBanner('ПОСТАВЩИК У ВХОДА · 40 СЕК ЧТОБЫ ЗАБРАТЬ МЕШОК', 3.4);
+        speakVoice(
+          'C1B',
+          'I am outside. Forty seconds. Move.',
+          'Я снаружи. Сорок секунд. Двигайся.',
+          'telecom',
+        );
+      }
+    } else if (supplierWindowTimer > 0) {
+      supplierWindowTimer -= clampedDt;
+      if (supplierWindowTimer <= 0) {
+        supplierWindowTimer = 0;
+        if (supplierNpc && supplierNpc.alive && supplierNpc.state !== 'depart') {
+          supplierNpc.state = 'depart';
+          supplierNpc.departTimer = 0;
+          showBanner('ПОСТАВЩИК УШЁЛ · ОКНО ЗАКРЫТО · ПОЗВОНИ ЕЩЁ РАЗ', 3.2);
+        }
+        if (supplierNpc && !supplierNpc.alive) supplierNpc = null;
+        resupplyInFlight = false;
+      }
+    }
+    if (supplierNpc && !supplierNpc.alive) {
+      // He got killed at the kerb — the deal is off, the window is gone.
+      supplierNpc = null;
+      supplierWindowTimer = 0;
+      supplierEtaTimer = 0;
+      resupplyInFlight = false;
+    }
+
     // 3. Defect #5: Full 4-Beat Phone Cycle Timer (ALWAYS completes cleanly, never sticks!)
     let phoneBeat: HotelPhoneBeat = 'none';
     let phoneProgress01 = 0;
@@ -2902,6 +3081,8 @@ export function createHotelDirector(
       phoneBeat,
       phoneProgress01,
       knockProgress01,
+      handoffProgress01: handoffTimer > 0 ? 1 - handoffTimer / HANDOFF_DURATION : 0,
+      handoffMode,
       walkSpeed01: THREE.MathUtils.clamp(playerSpeedMps / 6.0, 0, 1),
     });
 
@@ -2947,6 +3128,48 @@ export function createHotelDirector(
 
       let speed = 0;
       let pose: HotelCastPoseState = 'idle';
+
+      // DEPART (Lotty, Nov 30): after ANY transaction the other party walks
+      // away — the handoff beat plays first (he stands and faces you), then
+      // stairs down, then out of the hotel and gone from the world.
+      if (n.state === 'depart') {
+        if ((n.departTimer ?? 0) > 0) {
+          n.departTimer = (n.departTimer ?? 0) - clampedDt;
+          n.yaw = Math.atan2(playerPos.x - n.x, playerPos.z - n.z);
+          pose = 'idle';
+        } else if (n.floor > 0) {
+          const st = stepNpcStairTraversal(n, 0, 2.6, clampedDt, map);
+          speed = st.speed;
+          pose = st.pose;
+        } else {
+          const exitX = n.role === 'supplier' ? 10.5 : map.lobbyEntrancePos.x;
+          const exitZ = n.role === 'supplier' ? 17.5 : map.lobbyEntrancePos.z + 2.6;
+          const dx = exitX - n.x;
+          const dz = exitZ - n.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 0.7) {
+            n.x += (dx / d) * 2.6 * clampedDt;
+            n.z += (dz / d) * 2.6 * clampedDt;
+            n.yaw = Math.atan2(dx, dz);
+            speed = 2.6;
+            pose = 'walk';
+          } else {
+            root.remove(n.root);
+            n.rig.dispose();
+            if (supplierNpc === n) supplierNpc = null;
+            npcs.splice(i, 1);
+            i--;
+            continue;
+          }
+        }
+        resolveNpcWalls(n);
+        n.root.position.set(n.x, n.y, n.z);
+        n.root.rotation.set(0, n.yaw, 0);
+        n.rayBox.min.set(n.x - 0.36, n.y, n.z - 0.36);
+        n.rayBox.max.set(n.x + 0.36, n.y + 1.76, n.z + 0.36);
+        applyOldHotelHumanPose(n.rig, pose, elapsed, speed);
+        continue;
+      }
 
       if (n.role === 'concierge') {
         const dx = playerPos.x - n.x;
@@ -3329,6 +3552,8 @@ export function createHotelDirector(
       }
 
       // Apply transform, raycast bounds & organic weighted procedural fabric animation!
+      // Wall resolution first (Lotty, Nov 30): nobody clips through walls.
+      if (n !== draggedNpc) resolveNpcWalls(n);
       n.root.position.set(n.x, n.y, n.z);
       n.root.rotation.set(0, n.yaw, 0);
       n.rayBox.min.set(n.x - 0.36, n.y, n.z - 0.36);
@@ -3345,7 +3570,7 @@ export function createHotelDirector(
     }
 
     // 11. Evaluate context prompt & publish clean Numbers-Guide HUD snapshot (ZERO waypoints/pins!)
-    evaluateInteraction(playerPos);
+    evaluateInteraction(playerPos, playerYaw);
 
     const inHomeRoom =
       currentFloor === map.homeRoom.floor &&
@@ -3428,7 +3653,11 @@ export function createHotelDirector(
       // cycle timer lives in this director and always completes, so the lock
       // always releases (defect #5's never-sticks guarantee still holds).
       lockPlayerControl:
-        workActive || execPhase !== 'none' || policeInterrogationActive || phoneCycleActive,
+        workActive ||
+        execPhase !== 'none' ||
+        policeInterrogationActive ||
+        phoneCycleActive ||
+        handoffTimer > 0,
     };
   };
 

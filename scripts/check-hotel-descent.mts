@@ -496,7 +496,7 @@ function verifyPhoneCycleUnstuck(map: HotelMapData): string[] {
   const pp = map.homeRoom.phonePos;
   const phonePos = new THREE.Vector3(pp.x, pp.y, pp.z);
   director.update(DT, 0.1, phonePos, 0, 0, false, false);
-  const answered = director.tryInteract(phonePos);
+  const answered = director.tryInteract(phonePos, 0);
   if (!answered || !director.isPhoneCycleActive()) {
     failures.push('Defect #5: failed to start 4-beat phone cycle on ringing phone');
   }

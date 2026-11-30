@@ -718,7 +718,7 @@ function addRearFuturisticLedPanel(
     const mat = new THREE.MeshStandardMaterial({
       color: 0x7effa8,
       emissive: 0x00ff66,
-      emissiveIntensity: 3.4,
+      emissiveIntensity: 1.5,
       roughness: 0.12,
       metalness: 0.08,
     });
@@ -783,11 +783,11 @@ function addRearFuturisticLedPanel(
       if (isReloading) {
         for (let i = 0; i < 4; i++) {
           const m = ledMats[i];
-          const hue = (elapsed * 1.65 - i * 0.22 + 10) % 1.0;
+          const hue = 0.31 + 0.09 * (0.5 + 0.5 * Math.sin(elapsed * 2.2 - i * 0.9));
           const chase = 0.5 + 0.5 * Math.sin(elapsed * 16.0 - i * 1.45);
-          m.emissive.setHSL(hue, 1.0, 0.52);
-          m.color.setHSL(hue, 0.92, 0.76);
-          m.emissiveIntensity = 2.0 + chase * 3.0;
+          m.emissive.setHSL(hue, 0.85, 0.46);
+          m.color.setHSL(hue, 0.8, 0.62);
+          m.emissiveIntensity = 1.1 + chase * 1.0;
         }
         return;
       }
@@ -798,7 +798,7 @@ function addRearFuturisticLedPanel(
         const m = ledMats[i];
         m.emissive.setHSL(hue, 1.0, 0.5);
         m.color.setHSL(hue, 0.92, 0.74);
-        m.emissiveIntensity = isEmpty ? 1.4 + pulse * 3.4 : low ? 2.4 + pulse * 2.2 : 3.3;
+        m.emissiveIntensity = isEmpty ? 0.9 + pulse * 1.5 : low ? 1.5 + pulse * 0.8 : 1.5;
       }
     },
   };
@@ -2682,19 +2682,19 @@ function buildFuturisticGunInternal(opts: KitWeaponBuildOptions): NormalizedKitW
       if (isReloading) {
         for (let i = 0; i < rearLedMats.length; i++) {
           const m = rearLedMats[i];
-          const hue = (elapsed * 1.65 - i * 0.22 + 10) % 1.0;
+          const hue = 0.31 + 0.09 * (0.5 + 0.5 * Math.sin(elapsed * 2.2 - i * 0.9));
           const chase = 0.5 + 0.5 * Math.sin(elapsed * 16.0 - i * 1.45);
-          m.emissive.setHSL(hue, 1.0, 0.52);
-          m.color.setHSL(hue, 0.92, 0.76);
-          m.emissiveIntensity = 2.0 + chase * 3.0;
+          m.emissive.setHSL(hue, 0.85, 0.46);
+          m.color.setHSL(hue, 0.8, 0.62);
+          m.emissiveIntensity = 1.1 + chase * 1.0;
         }
         for (let i = 0; i < barLedMats.length; i++) {
           const m = barLedMats[i];
-          const swirlHue = (elapsed * 1.65 - i * 0.16 + 10) % 1.0;
+          const swirlHue = 0.31 + 0.09 * (0.5 + 0.5 * Math.sin(elapsed * 2.2 - i * 0.6));
           const chase = 0.5 + 0.5 * Math.sin(elapsed * 16.0 - i * 1.05);
-          m.emissive.setHSL(swirlHue, 1.0, 0.52);
-          m.color.setHSL(swirlHue, 0.92, 0.76);
-          m.emissiveIntensity = 1.8 + chase * 2.8;
+          m.emissive.setHSL(swirlHue, 0.85, 0.46);
+          m.color.setHSL(swirlHue, 0.8, 0.62);
+          m.emissiveIntensity = 1.0 + chase * 0.9;
         }
         if (ledGlowLight) ledGlowLight.intensity = 0.04;
         return;
@@ -2707,10 +2707,10 @@ function buildFuturisticGunInternal(opts: KitWeaponBuildOptions): NormalizedKitW
         m.emissive.setHSL(ammoHue, 1.0, 0.5);
         m.color.setHSL(ammoHue, 0.92, 0.74);
         m.emissiveIntensity = isEmpty
-          ? 1.4 + pulse * 3.2
+          ? 0.9 + pulse * 1.5
           : isLow
-            ? 2.4 + pulse * 2.2
-            : 3.1 + slowPulse * 0.3 + currentFireGlow * 1.1;
+            ? 1.5 + pulse * 0.8
+            : 1.5 + slowPulse * 0.15 + currentFireGlow * 0.6;
       }
       if (ledGlowLight) {
         if (currentFireGlow > 0.38) ledGlowLight.color.setHex(0xff6218);
@@ -2723,7 +2723,7 @@ function buildFuturisticGunInternal(opts: KitWeaponBuildOptions): NormalizedKitW
         if (frac >= threshold) {
           m.emissive.setHSL(ammoHue, 1.0, 0.5);
           m.color.setHSL(ammoHue, 0.92, 0.74);
-          m.emissiveIntensity = (isLow ? 2.4 + pulse * 2.1 : 3.0) + currentFireGlow * 1.3;
+          m.emissiveIntensity = (isLow ? 1.5 + pulse * 0.8 : 1.5) + currentFireGlow * 0.7;
         } else {
           m.emissive.setHSL(0.0, 1.0, 0.45);
           m.color.setHex(0x4a1616);

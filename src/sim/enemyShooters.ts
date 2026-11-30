@@ -282,6 +282,35 @@ export function buildEnemyShooterSystem(
   geos.sniperLaser.rotateX(Math.PI * 0.5);
   geos.sniperLaser.translate(0, 0, 0.5);
 
+  // TEXTURE PUNCH-UP (Lotty, Nov 30): enemy cloth was flat color — a
+  // procedural woven-fabric noise now drives bump + roughness variation on
+  // every coat/pants/vest/skin material, so the shooters catch light like
+  // real cloth instead of reading as smooth plastic.
+  const fabricNoise = ((): THREE.CanvasTexture | null => {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 2600; i++) {
+      const g = 96 + Math.floor(Math.random() * 64);
+      ctx.fillStyle = `rgb(${g},${g},${g})`;
+      ctx.fillRect(Math.floor(Math.random() * 128), Math.floor(Math.random() * 128), 2, 1);
+    }
+    for (let y = 0; y < 128; y += 3) {
+      ctx.fillStyle = 'rgba(52,52,52,0.20)';
+      ctx.fillRect(0, y, 128, 1);
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(3, 3);
+    t.needsUpdate = true;
+    return t;
+  })();
+
   const makeCoatMat = (hex: number) =>
     new THREE.MeshPhysicalMaterial({
       color: hex,
@@ -290,6 +319,9 @@ export function buildEnemyShooterSystem(
       sheen: 0.52,
       sheenRoughness: 0.78,
       sheenColor: new THREE.Color(hex).lerp(new THREE.Color(0xffffff), 0.3),
+      bumpMap: fabricNoise,
+      bumpScale: 0.006,
+      roughnessMap: fabricNoise,
     });
 
   const jacketMats: Record<ShooterFaction, THREE.MeshPhysicalMaterial> = {
@@ -301,11 +333,11 @@ export function buildEnemyShooterSystem(
   };
 
   const mats = {
-    vest: new THREE.MeshPhysicalMaterial({ color: 0x181d23, roughness: 0.72, metalness: 0.18, sheen: 0.35 }),
+    vest: new THREE.MeshPhysicalMaterial({ color: 0x181d23, roughness: 0.72, metalness: 0.18, sheen: 0.35, bumpMap: fabricNoise, bumpScale: 0.005, roughnessMap: fabricNoise }),
     sniperCloak: makeCoatMat(0x161b22),
     pants: makeCoatMat(0x1e232a),
-    boot: new THREE.MeshStandardMaterial({ color: 0x0e1013, roughness: 0.52, metalness: 0.18 }),
-    skin: new THREE.MeshStandardMaterial({ color: 0xd1a78c, roughness: 0.72, metalness: 0.02 }),
+    boot: new THREE.MeshStandardMaterial({ color: 0x0e1013, roughness: 0.52, metalness: 0.18, bumpMap: fabricNoise, bumpScale: 0.003 }),
+    skin: new THREE.MeshStandardMaterial({ color: 0xd1a78c, roughness: 0.72, metalness: 0.02, bumpMap: fabricNoise, bumpScale: 0.002 }),
     helmet: new THREE.MeshStandardMaterial({ color: 0x283038, roughness: 0.52, metalness: 0.32 }),
     goggles: new THREE.MeshStandardMaterial({
       color: 0x101318,

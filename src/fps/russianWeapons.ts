@@ -61,7 +61,7 @@ function addRearFuturisticLedPanel(
     const mat = new THREE.MeshStandardMaterial({
       color: 0x7effa8,
       emissive: 0x00ff66,
-      emissiveIntensity: 3.4,
+      emissiveIntensity: 1.5,
       roughness: 0.12,
       metalness: 0.08,
     });
@@ -127,11 +127,11 @@ function addRearFuturisticLedPanel(
         // Arcade neon swirl chasing clockwise around all 4 rear LEDs!
         for (let i = 0; i < 4; i++) {
           const m = ledMats[i];
-          const hue = (elapsed * 1.65 - i * 0.22 + 10) % 1.0;
+          const hue = 0.31 + 0.09 * (0.5 + 0.5 * Math.sin(elapsed * 2.2 - i * 0.9));
           const chase = 0.5 + 0.5 * Math.sin(elapsed * 16.0 - i * 1.45);
-          m.emissive.setHSL(hue, 1.0, 0.52);
-          m.color.setHSL(hue, 0.92, 0.76);
-          m.emissiveIntensity = 2.0 + chase * 3.0;
+          m.emissive.setHSL(hue, 0.85, 0.46);
+          m.color.setHSL(hue, 0.8, 0.62);
+          m.emissiveIntensity = 1.1 + chase * 1.0;
         }
         return;
       }
@@ -144,10 +144,10 @@ function addRearFuturisticLedPanel(
         m.emissive.setHSL(hue, 1.0, 0.50);
         m.color.setHSL(hue, 0.92, 0.74);
         m.emissiveIntensity = isEmpty
-          ? 1.4 + pulse * 3.4
+          ? 0.9 + pulse * 1.5
           : low
-            ? 2.4 + pulse * 2.2
-            : 3.3;
+            ? 1.5 + pulse * 0.8
+            : 1.5;
       }
     },
   };
@@ -388,7 +388,7 @@ export function buildRusticRussianSmg(
   const nixieAmberMat = new THREE.MeshStandardMaterial({
     color: 0xffc67a,
     emissive: 0xff6210,
-    emissiveIntensity: 3.4,
+    emissiveIntensity: 1.9,
     roughness: 0.15,
     metalness: 0.05,
   });
@@ -396,7 +396,7 @@ export function buildRusticRussianSmg(
   const phosphorGreenMat = new THREE.MeshStandardMaterial({
     color: 0xb6ffce,
     emissive: 0x22ff6a,
-    emissiveIntensity: 2.8,
+    emissiveIntensity: 1.6,
     roughness: 0.15,
     metalness: 0.05,
   });

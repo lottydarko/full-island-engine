@@ -1027,8 +1027,8 @@ export class WallRunEngine {
           director: this.demo2Director?.getSoakCounts(),
         }),
         triggerPhone: () => this.hotelDirector?.triggerPhoneRingNow(),
-        interact: () => this.hotelDirector?.tryInteract(this._playerPos),
-        knock: () => this.hotelDirector?.tryKnockDoor(this._playerPos),
+        interact: () => this.hotelDirector?.tryInteract(this._playerPos, this.player.getState().yaw),
+        knock: () => this.hotelDirector?.tryKnockDoor(this._playerPos, this.player.getState().yaw),
         drop: () => this.hotelDirector?.tryDropCarried(this._playerPos),
         callElevator: (floor: number) => this.hotelMap?.commandElevatorToFloor(floor),
         cycleElevator: (delta: 1 | -1) => this.hotelDirector?.cycleElevatorFloor(delta),
@@ -1743,9 +1743,9 @@ export class WallRunEngine {
         return;
       }
       if (e.code === 'KeyE') {
-        this.hotelDirector.tryInteract(this._playerPos);
+        this.hotelDirector.tryInteract(this._playerPos, this.player.getState().yaw);
       } else if (e.code === 'KeyK') {
-        this.hotelDirector.tryKnockDoor(this._playerPos);
+        this.hotelDirector.tryKnockDoor(this._playerPos, this.player.getState().yaw);
       } else if (e.code === 'KeyG') {
         this.hotelDirector.tryDropCarried(this._playerPos);
       } else if (e.code === 'ArrowUp' || e.code === 'PageUp') {
@@ -2657,7 +2657,7 @@ export class WallRunEngine {
               }
             } else {
               if (padXDown && !this._padInteractWas) {
-                this.hotelDirector.tryInteract(this._playerPos);
+                this.hotelDirector.tryInteract(this._playerPos, this.player.getState().yaw);
               }
             }
             this._padInteractWas = padXDown;
