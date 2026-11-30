@@ -20,6 +20,12 @@ import type { MeleeHitKind } from './zombieSystem';
 
 export type ShooterRole = 'ground' | 'sniper' | 'guard';
 export type ShooterFaction = 'rival' | 'voronov' | 'korsakov' | 'sokolov' | 'friendly';
+/**
+ * Wave role variety (Lotty, Nov 30, 2026): 'standard' = existing behavior;
+ * 'holder' keeps range, 'flanker' works the sides, 'rusher' charges with a
+ * knife (no gun). Only the warehouse/summit waves pass non-standard roles.
+ */
+export type ShooterBehavior = 'standard' | 'holder' | 'flanker' | 'rusher';
 
 export interface EnemyShooterUpdateCtx {
   playerPos: THREE.Vector3;
@@ -35,6 +41,8 @@ export interface EnemyShooterUpdateCtx {
   getFloorY?: (x: number, curY: number, z: number) => number;
   isFactionHostile?: (faction: ShooterFaction) => boolean;
   sniperPerches?: ReadonlyArray<{ x: number; y: number; z: number; yaw?: number }>;
+  /** Cover stance points (ends of cover-height boxes) for skilled shooter AI. */
+  coverPoints?: ReadonlyArray<{ x: number; y: number; z: number }>;
   /** Disable teleport relocation so enterable sniper nests can be cleared on foot. */
   disableSniperRelocate?: boolean;
   /** Optional floor-streaming gate: agents returning false sleep (paused AI, hidden). */
@@ -82,6 +90,36 @@ export interface EnemyShooterAgent {
   strafeSign: -1 | 1;
   strafeTimer: number;
   gaitPhase: number;
+  // --- Mini-game expansion (Nov 30, 2026): roles, skill, cover AI, ragdoll ---
+  behavior: ShooterBehavior;
+  skilled: boolean;
+  /** 0 none · 1 moving to cover · 2 ducked at cover · 3 peeking/firing */
+  coverState: 0 | 1 | 2 | 3;
+  coverPointIdx: number;
+  coverTimer: number;
+  coverBaseX: number;
+  coverBaseZ: number;
+  coverDuck: number;
+  peeksLeft: number;
+  flankSign: -1 | 1;
+  flankStuckT: number;
+  flankWpDist: number;
+  noLosT: number;
+  lungeCd: number;
+  lungeWind: number;
+  knifeVisual: THREE.Group | null;
+  // Procedural ragdoll settle (layered over the canned fall)
+  ragInit: boolean;
+  ragSettled: boolean;
+  ragT: number;
+  ragImpX: number;
+  ragImpZ: number;
+  ragImpStr: number;
+  ragSlideVx: number;
+  ragSlideVz: number;
+  ragCur: Float32Array;
+  ragTgt: Float32Array;
+  ragVel: Float32Array;
   bodyScale: number;
   bloodPoolRadius: number;
   alerted: boolean;
@@ -111,6 +149,9 @@ export interface EnemyShooterSpawnOpts {
   role?: ShooterRole;
   faction?: ShooterFaction;
   stunSec?: number;
+  /** Wave role variety + skill tuning (warehouse/summit waves only). */
+  behavior?: ShooterBehavior;
+  skilled?: boolean;
 }
 
 export interface EnemyShooterSystemHandles {
@@ -274,7 +315,7 @@ export function buildEnemyShooterSystem(
     helmet: new THREE.SphereGeometry(0.128, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
     goggles: gogglesGeo,
     bloodPool: new THREE.CircleGeometry(1, 14),
-    bloodDrop: new THREE.SphereGeometry(0.034, 6, 5),
+    bloodDrop: new THREE.SphereGeometry(0.024, 6, 5),
     sniperLaser: new THREE.CylinderGeometry(0.012, 0.012, 1, 5),
     sniperGlint: new THREE.OctahedronGeometry(0.085, 0),
   };
@@ -347,16 +388,18 @@ export function buildEnemyShooterSystem(
       metalness: 0.55,
     }),
     bloodPool: new THREE.MeshStandardMaterial({
-      color: 0x3b0509,
+      // Realism pass (Nov 30, 2026): deeper, darker red — pooled blood reads
+      // near-black maroon, not arcade red.
+      color: 0x270306,
       roughness: 0.14,
       metalness: 0.08,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       depthWrite: false,
     }),
     bloodDrop: new THREE.MeshStandardMaterial({
-      color: 0x4b080d,
-      roughness: 0.35,
+      color: 0x38050a,
+      roughness: 0.32,
       metalness: 0.05,
     }),
     sniperLaser: new THREE.MeshBasicMaterial({
@@ -370,6 +413,94 @@ export function buildEnemyShooterSystem(
       transparent: true,
       opacity: 0.9,
     }),
+  };
+
+  // Rusher knife (shared, built once): a plain fighting knife from the same
+  // weapon family language — dark grip, bright flat blade. Built from
+  // tapered cylinders only (this file obeys the NO MORE BLOCKS law).
+  const knifeBladeGeo = new THREE.CylinderGeometry(0.004, 0.034, 0.34, 4);
+  knifeBladeGeo.scale(1, 1, 0.26);
+  knifeBladeGeo.translate(0, -0.22, 0);
+  const knifeGripGeo = new THREE.CylinderGeometry(0.024, 0.027, 0.13, 8);
+  knifeGripGeo.translate(0, -0.03, 0);
+  const knifeBladeMat = new THREE.MeshStandardMaterial({
+    color: 0xb9c1c9,
+    roughness: 0.28,
+    metalness: 0.85,
+  });
+  const knifeGripMat = new THREE.MeshStandardMaterial({
+    color: 0x1c1a17,
+    roughness: 0.8,
+    metalness: 0.1,
+  });
+  const makeKnifeVisual = (): THREE.Group => {
+    const g = new THREE.Group();
+    const blade = new THREE.Mesh(knifeBladeGeo, knifeBladeMat);
+    blade.castShadow = true;
+    const grip = new THREE.Mesh(knifeGripGeo, knifeGripMat);
+    grip.castShadow = true;
+    g.add(blade);
+    g.add(grip);
+    return g;
+  };
+
+  // Cover claims for the skilled cover AI: coverPointIdx -> agent id.
+  const coverClaims = new Map<number, number>();
+  const releaseCoverClaim = (ag: EnemyShooterAgent) => {
+    if (ag.coverPointIdx >= 0 && coverClaims.get(ag.coverPointIdx) === ag.id) {
+      coverClaims.delete(ag.coverPointIdx);
+    }
+    ag.coverPointIdx = -1;
+    ag.coverState = 0;
+    ag.coverDuck = 0;
+  };
+
+  /** Claim the best free cover point: nearest (far=false) or farthest from
+   *  the player (far=true, for pressured holders). Same-floor points only. */
+  const tryClaimCover = (
+    ag: EnemyShooterAgent,
+    points: ReadonlyArray<{ x: number; y: number; z: number }>,
+    px: number,
+    pz: number,
+    far: boolean,
+  ): boolean => {
+    let best = -1;
+    let bestScore = far ? -Infinity : Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (Math.abs(p.y - ag.y) > 1.3) continue;
+      const claim = coverClaims.get(i);
+      if (claim !== undefined && claim !== ag.id) continue;
+      const dA = Math.hypot(p.x - ag.x, p.z - ag.z);
+      if (dA > 18) continue;
+      const dP = Math.hypot(p.x - px, p.z - pz);
+      const score = far ? dP - dA * 0.25 : dA;
+      if (far ? score > bestScore : score < bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+    if (best < 0) return false;
+    releaseCoverClaim(ag);
+    coverClaims.set(best, ag.id);
+    ag.coverPointIdx = best;
+    ag.coverState = 1;
+    ag.coverTimer = 4.5;
+    ag.burstLeft = 0;
+    return true;
+  };
+
+  /** End a cover peek: step back behind the box; release after last peek. */
+  const endPeek = (ag: EnemyShooterAgent) => {
+    ag.x = ag.coverBaseX;
+    ag.z = ag.coverBaseZ;
+    ag.peeksLeft--;
+    if (ag.peeksLeft <= 0) {
+      releaseCoverClaim(ag);
+    } else {
+      ag.coverState = 2;
+      ag.coverTimer = 0.45 + rand() * 0.6;
+    }
   };
 
   const bloodGroup = new THREE.Group();
@@ -398,16 +529,25 @@ export function buildEnemyShooterSystem(
       dropCursor = (dropCursor + 1) % droplets.length;
       d.active = true;
       d.life = 0;
-      d.maxLife = 0.26 + rand() * 0.24;
+      d.maxLife = 0.3 + rand() * 0.26;
       d.mesh.position.set(
-        wx + (rand() - 0.5) * 0.18,
-        wy + (rand() - 0.5) * 0.22,
-        wz + (rand() - 0.5) * 0.18,
+        wx + (rand() - 0.5) * 0.14,
+        wy + (rand() - 0.5) * 0.18,
+        wz + (rand() - 0.5) * 0.14,
       );
-      d.vx = dirX * (2.0 + rand() * 2.2) + (rand() - 0.5) * 1.9;
-      d.vy = 1.0 + rand() * 1.8;
-      d.vz = dirZ * (2.0 + rand() * 2.2) + (rand() - 0.5) * 1.9;
-      d.mesh.scale.setScalar(0.7 + rand() * 0.8);
+      // Realism pass: spatter travels WITH the shot (directional cone),
+      // barely fountains upward — gravity in the droplet update arcs it down.
+      d.vx = dirX * (2.6 + rand() * 2.9) + (rand() - 0.5) * 1.05;
+      d.vy = 0.15 + rand() * 1.05;
+      d.vz = dirZ * (2.6 + rand() * 2.9) + (rand() - 0.5) * 1.05;
+      // Finer droplets, stretched along their velocity into streaks
+      const s = 0.34 + rand() * 0.36;
+      d.mesh.scale.set(s * 0.62, s * 0.62, s * 1.9);
+      d.mesh.lookAt(
+        d.mesh.position.x + d.vx,
+        d.mesh.position.y + d.vy,
+        d.mesh.position.z + d.vz,
+      );
       d.mesh.visible = true;
     }
   }
@@ -535,17 +675,84 @@ export function buildEnemyShooterSystem(
       );
     }
 
+    // COVER DUCK (skilled AI): crouch behind the cover box — pelvis drops,
+    // knees fold, spine hunches. Eased by the AI (ag.coverDuck 0..1).
+    if (ag.coverDuck > 0.01) {
+      const duck = ag.coverDuck;
+      ag.pelvisPivot.position.y -= 0.37 * duck;
+      ag.leftKneePivot.rotation.x += 0.58 * duck;
+      ag.rightKneePivot.rotation.x += 0.58 * duck;
+      ag.leftHipPivot.rotation.x -= 0.34 * duck;
+      ag.rightHipPivot.rotation.x -= 0.34 * duck;
+      ag.spinePivot.rotation.x += 0.30 * duck;
+      ag.headPivot.rotation.x -= 0.18 * duck;
+    }
+
+    // KNIFE RUSHER: blade arm carried high, pumps while charging; rears
+    // back hard during the lunge wind-up.
+    if (ag.behavior === 'rusher') {
+      if (ag.lungeWind > 0) {
+        ag.rightShoulderPivot.rotation.set(-2.5, -0.12, 0.18);
+        ag.spinePivot.rotation.x -= 0.12;
+      } else {
+        ag.rightShoulderPivot.rotation.set(-1.04 + stride * 0.28, -0.08, 0.1);
+      }
+      ag.leftShoulderPivot.rotation.set(stride * 0.55 - 0.12, 0.1, -0.08);
+    }
+
     ag.root.position.set(ag.x, ag.y, ag.z);
     ag.root.rotation.set(0, ag.yaw, 0);
   }
 
   function poseDyingShooter(ag: EnemyShooterAgent, dt: number) {
+    // RAGDOLL INIT (once, on first dying frame): seed the settle springs
+    // from the killing blow's impulse. Channels: 0/2 hip swing, 1/3 knee
+    // fold, 4/5 arm flop, 6 spine twist, 7 head loll. Perf cap: if many
+    // bodies are already settling, this one snaps straight to its rest pose.
+    if (!ag.ragInit) {
+      ag.ragInit = true;
+      let settling = 0;
+      for (let i = 0; i < agents.length; i++) {
+        const o = agents[i];
+        if (o !== ag && o.dying && o.ragInit && !o.ragSettled) settling++;
+      }
+      const str = ag.ragImpStr;
+      ag.ragSlideVx = ag.ragImpX * 1.15 * str;
+      ag.ragSlideVz = ag.ragImpZ * 1.15 * str;
+      ag.ragTgt[0] = (rand() - 0.5) * 0.7;
+      ag.ragTgt[1] = 0.2 + rand() * 0.85;
+      ag.ragTgt[2] = (rand() - 0.5) * 0.7;
+      ag.ragTgt[3] = 0.15 + rand() * 0.9;
+      ag.ragTgt[4] = (0.3 + rand() * 0.85) * (rand() < 0.5 ? -1 : 1);
+      ag.ragTgt[5] = (0.3 + rand() * 0.85) * (rand() < 0.5 ? -1 : 1);
+      ag.ragTgt[6] = (rand() - 0.5) * 0.7;
+      ag.ragTgt[7] = 0.15 + rand() * 0.45;
+      for (let c = 0; c < 8; c++) {
+        ag.ragVel[c] = (rand() - 0.5) * (1.6 + str * 2.4);
+        ag.ragCur[c] = 0;
+      }
+      if (settling >= 10) {
+        ag.ragT = 2.0;
+        for (let c = 0; c < 8; c++) ag.ragCur[c] = ag.ragTgt[c];
+      }
+    }
+
     ag.deathProgress = Math.min(1, ag.deathProgress + dt / 0.56);
     const u = ag.deathProgress;
     const fall01 = u < 0.85 ? (u / 0.85) ** 2 : 1.0 - Math.sin(((u - 0.85) / 0.15) * Math.PI) * 0.025;
     const curPitch = ag.fallDir * (Math.PI * 0.5) * fall01;
     const cosP = Math.max(0, Math.cos(curPitch));
     const pelvisY = 0.115 + (STAND_HIP_Y - 0.115) * cosP;
+
+    // Body slides along the killing impulse while it falls
+    if (u < 1 && (Math.abs(ag.ragSlideVx) > 0.02 || Math.abs(ag.ragSlideVz) > 0.02)) {
+      const sc = clampInside(ag.x + ag.ragSlideVx * dt, ag.z + ag.ragSlideVz * dt);
+      ag.x = sc.x;
+      ag.z = sc.z;
+      const damp = Math.exp(-3.4 * dt);
+      ag.ragSlideVx *= damp;
+      ag.ragSlideVz *= damp;
+    }
 
     ag.pelvisPivot.position.set(0, pelvisY, ag.fallDir * 0.14 * Math.sin(Math.abs(curPitch)));
     ag.pelvisPivot.rotation.set(curPitch, 0, ag.fallRoll * 0.20 * fall01);
@@ -558,10 +765,36 @@ export function buildEnemyShooterSystem(
     ag.leftShoulderPivot.rotation.set(0, 0, (-0.54 - ag.fallRoll * 0.2) * fall01);
     ag.rightShoulderPivot.rotation.set(0, 0, (0.56 + ag.fallRoll * 0.2) * fall01);
 
+    // RAGDOLL SETTLE (after the canned fall): damped springs flop the limbs
+    // into a natural rest pose with a slight overshoot, then freeze static.
+    if (u >= 1 && !ag.ragSettled) {
+      ag.ragT += dt;
+      const stiff = 30;
+      const dampC = 7.5;
+      for (let c = 0; c < 8; c++) {
+        const acc = (ag.ragTgt[c] - ag.ragCur[c]) * stiff - ag.ragVel[c] * dampC;
+        ag.ragVel[c] += acc * dt;
+        ag.ragCur[c] += ag.ragVel[c] * dt;
+      }
+      const bounce = Math.exp(-2.6 * ag.ragT) * Math.sin(ag.ragT * 16) * 0.028;
+      ag.pelvisPivot.position.y = pelvisY + Math.abs(bounce);
+      ag.leftHipPivot.rotation.set(ag.ragCur[0], 0, -0.10);
+      ag.leftKneePivot.rotation.set(0.14 + ag.ragCur[1], 0, 0);
+      ag.rightHipPivot.rotation.set(ag.ragCur[2], 0, 0.12);
+      ag.rightKneePivot.rotation.set(0.18 + ag.ragCur[3], 0, 0);
+      ag.leftShoulderPivot.rotation.set(0, 0, -0.54 - ag.fallRoll * 0.2 + ag.ragCur[4]);
+      ag.rightShoulderPivot.rotation.set(0, 0, 0.56 + ag.fallRoll * 0.2 + ag.ragCur[5]);
+      ag.spinePivot.rotation.set(0, ag.ragCur[6], ag.fallRoll * 0.08);
+      ag.headPivot.rotation.set(ag.ragCur[7], ag.fallRoll * 0.35, 0);
+      if (ag.ragT > 1.6) ag.ragSettled = true;
+    }
+
     if (u > 0.42 && ag.bloodPoolRadius >= 0) {
       ag.bloodPool.visible = true;
       ag.bloodPool.position.set(0, 0.006, ag.fallDir * 0.38 * ag.bodyScale);
-      ag.bloodPoolRadius = THREE.MathUtils.lerp(ag.bloodPoolRadius, 0.72, 1 - Math.exp(-1.4 * dt));
+      // The pool keeps spreading under a settled body (realism pass)
+      const poolTarget = u >= 1 ? 0.98 : 0.72;
+      ag.bloodPoolRadius = THREE.MathUtils.lerp(ag.bloodPoolRadius, poolTarget, 1 - Math.exp(-1.4 * dt));
       ag.bloodPool.scale.setScalar(ag.bloodPoolRadius);
     }
     ag.root.position.set(ag.x, ag.y, ag.z);
@@ -576,6 +809,8 @@ export function buildEnemyShooterSystem(
     const c0 = clampInside(rawX, rawZ);
     const spawnY = opts?.y ?? 0;
     const role: ShooterRole = opts?.role ?? 'ground';
+    const behavior: ShooterBehavior = opts?.behavior ?? 'standard';
+    const skilled = opts?.skilled ?? false;
     const faction: ShooterFaction = opts?.faction ?? 'rival';
     const res =
       role === 'sniper'
@@ -678,6 +913,16 @@ export function buildEnemyShooterSystem(
     gunVisual.root.rotation.set(1.26, 0.06, 0);
     rightShoulderPivot.add(gunVisual.root);
 
+    // Knife rushers carry NO gun — blade in the gun hand instead.
+    let knifeVisual: THREE.Group | null = null;
+    if (behavior === 'rusher') {
+      gunVisual.root.visible = false;
+      knifeVisual = makeKnifeVisual();
+      knifeVisual.position.set(-0.08, -0.36, 0.16);
+      knifeVisual.rotation.set(1.05, 0, 0);
+      rightShoulderPivot.add(knifeVisual);
+    }
+
     let sniperLaser: THREE.Mesh | null = null;
     let sniperGlint: THREE.Mesh | null = null;
     if (role === 'sniper') {
@@ -740,11 +985,38 @@ export function buildEnemyShooterSystem(
       sniperCooldown: 0.5 + rand() * 0.5,
       relocateCooldown: 0,
       burstLeft: 0,
-      burstCooldown: 0.7 + rand() * 0.7,
+      burstCooldown: skilled ? 0.25 + rand() * 0.3 : 0.7 + rand() * 0.7,
       fireCooldown: 0,
       strafeSign: rand() < 0.5 ? -1 : 1,
       strafeTimer: 1.5 + rand() * 1.8,
       gaitPhase: rand() * Math.PI * 2,
+      behavior,
+      skilled,
+      coverState: 0,
+      coverPointIdx: -1,
+      coverTimer: 0,
+      coverBaseX: 0,
+      coverBaseZ: 0,
+      coverDuck: 0,
+      peeksLeft: 0,
+      flankSign: rand() < 0.5 ? -1 : 1,
+      flankStuckT: 0,
+      flankWpDist: 0,
+      noLosT: 0,
+      lungeCd: 0,
+      lungeWind: 0,
+      knifeVisual,
+      ragInit: false,
+      ragSettled: false,
+      ragT: 0,
+      ragImpX: 0,
+      ragImpZ: 0,
+      ragImpStr: 0.7,
+      ragSlideVx: 0,
+      ragSlideVz: 0,
+      ragCur: new Float32Array(8),
+      ragTgt: new Float32Array(8),
+      ragVel: new Float32Array(8),
       bodyScale,
       bloodPoolRadius: 0.06,
       alerted: faction === 'rival' || role === 'sniper',
@@ -1112,7 +1384,125 @@ export function buildEnemyShooterSystem(
       const vertDist = Math.abs(py - ag.y);
       const engaged = hostile && (has3DLOS || (distXZ < 28 && vertDist < 3.6));
 
-      if (engaged && ag.staggerTimer <= 0.02) {
+      if (has3DLOS) ag.noLosT = 0;
+      else ag.noLosT += dt;
+      ag.coverDuck +=
+        ((ag.coverState === 2 ? 1 : ag.coverState === 3 ? 0.15 : 0) - ag.coverDuck) *
+        Math.min(1, dt * 10);
+
+      // ============ ROLE / SKILL BEHAVIORS (warehouse + summit waves) ============
+      // Shooter skill sets the pace: rushers charge, holders keep range,
+      // flankers work the sides, and skilled gunmen fight from cover —
+      // snap to a box end, duck, lean out to fire, duck back, reposition.
+      let behaviorDrove = false;
+      if (ag.behavior === 'rusher') {
+        behaviorDrove = true;
+        if (ag.lungeCd > 0) ag.lungeCd -= dt;
+        if (ag.lungeWind > 0) {
+          ag.lungeWind -= dt;
+          if (ag.lungeWind <= 0) {
+            if (distXZ <= 2.35 && vertDist < 2.2) {
+              ctx.onPlayerHit?.(13, ag.faction, ag.role);
+            }
+            ag.lungeCd = 0.95;
+          }
+        } else if (hostile && distXZ < 36 && vertDist < 3.4) {
+          if (distXZ > 1.55) {
+            moveX = toPlayerX;
+            moveZ = toPlayerZ;
+            moveSpeed = 4.55;
+          } else if (ag.lungeCd <= 0 && ag.staggerTimer <= 0.02) {
+            ag.lungeWind = 0.2;
+          }
+        }
+      } else if (ag.skilled && ctx.coverPoints && ag.coverState !== 0) {
+        behaviorDrove = true;
+        const cp = ctx.coverPoints[ag.coverPointIdx];
+        if (ag.coverState === 1) {
+          if (!cp) {
+            releaseCoverClaim(ag);
+          } else {
+            ag.coverTimer -= dt;
+            const dxC = cp.x - ag.x;
+            const dzC = cp.z - ag.z;
+            const dC = Math.hypot(dxC, dzC);
+            if (dC < 0.55 || ag.coverTimer <= 0) {
+              ag.x = cp.x;
+              ag.z = cp.z;
+              ag.coverBaseX = cp.x;
+              ag.coverBaseZ = cp.z;
+              ag.coverState = 2;
+              ag.coverTimer = 0.5 + rand() * 0.55;
+              ag.peeksLeft = 2 + Math.floor(rand() * 2);
+            } else {
+              moveX = dxC / (dC || 1);
+              moveZ = dzC / (dC || 1);
+              moveSpeed = 3.9;
+            }
+          }
+        } else if (ag.coverState === 2) {
+          ag.coverTimer -= dt;
+          if (ag.coverTimer <= 0) {
+            // Lean out around the corner: step sideways past the box edge
+            const perpX = -toPlayerZ * ag.strafeSign;
+            const perpZ = toPlayerX * ag.strafeSign;
+            const cand = collisionWorld.resolveCircleAtY(
+              ag.coverBaseX + perpX * 0.66,
+              ag.y,
+              ag.coverBaseZ + perpZ * 0.66,
+              SHOOTER_RADIUS,
+              1.74,
+            );
+            const cl = clampInside(cand.x, cand.z);
+            ag.x = cl.x;
+            ag.z = cl.z;
+            ag.coverState = 3;
+            ag.coverTimer = 2.4;
+            ag.burstCooldown = Math.min(ag.burstCooldown, 0.12);
+          }
+        } else if (ag.coverState === 3) {
+          ag.coverTimer -= dt;
+          if (ag.coverTimer <= 0) endPeek(ag);
+        }
+      } else if (ag.behavior === 'holder' && engaged && ag.staggerTimer <= 0.02) {
+        behaviorDrove = true;
+        if (distXZ < 8 && ag.skilled && ctx.coverPoints && ag.coverState === 0) {
+          tryClaimCover(ag, ctx.coverPoints, px, pz, true);
+        }
+        if (distXZ < 12) {
+          moveX = -toPlayerX * 0.85 + -toPlayerZ * ag.strafeSign * 0.45;
+          moveZ = -toPlayerZ * 0.85 + toPlayerX * ag.strafeSign * 0.45;
+          moveSpeed = 3.4;
+        } else if (distXZ > 27) {
+          moveX = toPlayerX;
+          moveZ = toPlayerZ;
+          moveSpeed = 3.3;
+        } else {
+          moveX = -toPlayerZ * ag.strafeSign;
+          moveZ = toPlayerX * ag.strafeSign;
+          moveSpeed = 1.7;
+        }
+      } else if (ag.behavior === 'flanker' && engaged && ag.staggerTimer <= 0.02) {
+        const bearing = Math.atan2(ag.x - px, ag.z - pz);
+        const wpX = px + Math.sin(bearing + ag.flankSign * 1.05) * 11;
+        const wpZ = pz + Math.cos(bearing + ag.flankSign * 1.05) * 11;
+        const dWp = Math.hypot(wpX - ag.x, wpZ - ag.z);
+        if (Math.abs(dWp - ag.flankWpDist) < 0.02) ag.flankStuckT += dt;
+        else ag.flankStuckT = 0;
+        ag.flankWpDist = dWp;
+        if (ag.flankStuckT > 1.4) {
+          ag.flankSign = ag.flankSign === 1 ? -1 : 1;
+          ag.flankStuckT = 0;
+        }
+        if (distXZ > 9.5 && dWp > 1.6) {
+          behaviorDrove = true;
+          moveX = wpX - ag.x;
+          moveZ = wpZ - ag.z;
+          moveSpeed = 3.7;
+        }
+      }
+
+      if (!behaviorDrove && engaged && ag.staggerTimer <= 0.02) {
         if (!has3DLOS || distXZ > 16.5) {
           moveX = toPlayerX;
           moveZ = toPlayerZ;
@@ -1151,9 +1541,17 @@ export function buildEnemyShooterSystem(
         ag.gaitPhase += dt * moveSpeed * 3.1;
       }
 
-      const canShoot = hostile && has3DLOS && dist3D < 32 && ag.staggerTimer <= 0.04;
+      const canShoot =
+        hostile &&
+        has3DLOS &&
+        dist3D < 32 &&
+        ag.staggerTimer <= 0.04 &&
+        ag.behavior !== 'rusher' &&
+        ag.coverState !== 1 &&
+        ag.coverState !== 2;
       if (canShoot) {
-        ag.aimRamp = Math.min(1, ag.aimRamp + dt * 2.2);
+        // Skilled shooters acquire fast — reaction time is the pace lever
+        ag.aimRamp = Math.min(1, ag.aimRamp + dt * (ag.skilled ? 4.0 : 2.2));
       } else {
         ag.aimRamp = Math.max(0.15, ag.aimRamp - dt * 1.8);
         ag.burstLeft = 0;
@@ -1168,6 +1566,13 @@ export function buildEnemyShooterSystem(
           ag.root.updateMatrixWorld(true);
           ag.gunVisual.muzzleAnchor.getWorldPosition(_muzzleWorld);
           _aimTarget.set(px, targetY, pz);
+          if (ag.skilled) {
+            // Lead the player's movement a little — skilled, not aimbot:
+            // honest LOS still gates every shot above.
+            const leadT = Math.min(0.5, dist3D / 55) * 0.75;
+            _aimTarget.x += pvx * leadT;
+            _aimTarget.z += pvz * leadT;
+          }
           _shotDir.subVectors(_aimTarget, _muzzleWorld).normalize();
 
           triggerEnemyCarbineFlash(ag.gunVisual, lightPool, _muzzleWorld);
@@ -1182,7 +1587,7 @@ export function buildEnemyShooterSystem(
             dir: _shotDir,
             shooterKind: 'shooter',
             shooterId: ag.key,
-            spreadRad: 0.052,
+            spreadRad: ag.skilled ? 0.021 : 0.052,
             rayTargets: shotRayTargets,
             collisionWorld,
             fxPool,
@@ -1201,13 +1606,32 @@ export function buildEnemyShooterSystem(
           }
 
           if (ag.burstLeft === 0) {
-            ag.burstCooldown = 1.25 + rand() * 0.95;
+            // Disciplined bursts for skilled shooters: shorter reset
+            ag.burstCooldown = ag.skilled ? 0.55 + rand() * 0.4 : 1.25 + rand() * 0.95;
+            if (ag.coverState === 3) {
+              endPeek(ag);
+            } else if (
+              ag.skilled &&
+              ag.coverState === 0 &&
+              ctx.coverPoints &&
+              ctx.coverPoints.length > 0 &&
+              rand() < 0.7
+            ) {
+              // Fight from cover: break off and snap to a box end
+              tryClaimCover(ag, ctx.coverPoints, px, pz, false);
+            }
           }
         }
       } else if (canShoot && ag.aimRamp >= 0.95) {
         ag.burstCooldown -= dt;
         if (ag.burstCooldown <= 0) {
-          ag.burstLeft = ag.weaponId === 'full_auto_carbine' ? 4 : 3;
+          ag.burstLeft = ag.skilled
+            ? ag.weaponId === 'full_auto_carbine'
+              ? 5
+              : 4
+            : ag.weaponId === 'full_auto_carbine'
+              ? 4
+              : 3;
           ag.fireCooldown = 0;
         }
       }
@@ -1282,7 +1706,7 @@ export function buildEnemyShooterSystem(
     const bx = hitPoint ? hitPoint.x : ag.x;
     const by = hitPoint ? hitPoint.y : ag.y + 1.15 * ag.bodyScale;
     const bz = hitPoint ? hitPoint.z : ag.z;
-    spawnBloodBurst(bx, by, bz, ag.hp <= 0 ? 11 : 6, shooterPos);
+    spawnBloodBurst(bx, by, bz, ag.hp <= 0 ? 17 : 9, shooterPos);
 
     if (ag.hp <= 0) {
       ag.hp = 0;
@@ -1290,6 +1714,20 @@ export function buildEnemyShooterSystem(
       ag.dying = true;
       ag.deathProgress = 0;
       ag.fallDir = hitFromFront ? -1 : 1;
+      releaseCoverClaim(ag);
+      // Ragdoll impulse: the body is thrown along the shot's travel
+      if (shooterPos) {
+        const ix = ag.x - shooterPos.x;
+        const iz = ag.z - shooterPos.z;
+        const il = Math.hypot(ix, iz) || 1;
+        ag.ragImpX = ix / il;
+        ag.ragImpZ = iz / il;
+        ag.ragImpStr = 1.0;
+      } else {
+        ag.ragImpX = -Math.sin(ag.yaw);
+        ag.ragImpZ = -Math.cos(ag.yaw);
+        ag.ragImpStr = 0.7;
+      }
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
       if (ag.sniperGlint) ag.sniperGlint.visible = false;
       pruneCorpses();
@@ -1318,6 +1756,10 @@ export function buildEnemyShooterSystem(
       ag.bloodPoolRadius = -1; // quiet non-bleeding choke collapse
       ag.knockbackVx = 0;
       ag.knockbackVz = 0;
+      releaseCoverClaim(ag);
+      ag.ragImpX = -Math.sin(ag.yaw);
+      ag.ragImpZ = -Math.cos(ag.yaw);
+      ag.ragImpStr = 0.15; // quiet slump — barely any throw
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
       if (ag.sniperGlint) ag.sniperGlint.visible = false;
       return true;
@@ -1330,6 +1772,16 @@ export function buildEnemyShooterSystem(
     ag.alerted = true;
     ag.burstLeft = 0;
     ag.sniperLockSec = Math.max(0, ag.sniperLockSec - 1.3);
+    // BASH (blunt kinds): a real stun — breaks aim, breaks a rusher's
+    // charge mid-stride, and takes him out of his cover peek.
+    const isBladeHit =
+      kind === 'chest_stab' || kind === 'overhead' || kind === 'underhand' || kind === 'slash';
+    if (!isBladeHit) {
+      ag.stunTimer = Math.max(ag.stunTimer, 0.5);
+      ag.lungeWind = 0;
+      ag.aimRamp = 0.15;
+      if (ag.coverState === 3) endPeek(ag);
+    }
 
     if (kind === 'head_left' || kind === 'head_right') {
       ag.staggerDuration = 0.48;
@@ -1375,7 +1827,8 @@ export function buildEnemyShooterSystem(
         : ag.y + 1.12 * ag.bodyScale;
     const isBlade =
       kind === 'chest_stab' || kind === 'overhead' || kind === 'underhand' || kind === 'slash';
-    spawnBloodBurst(ag.x, hitHeight, ag.z, isBlade ? (ag.hp <= 0 ? 12 : 8) : 4, shooterPos);
+    // Bash impacts bleed heavier than bullet hits (realism pass)
+    spawnBloodBurst(ag.x, hitHeight, ag.z, isBlade ? (ag.hp <= 0 ? 20 : 12) : ag.hp <= 0 ? 14 : 8, shooterPos);
 
     if (ag.hp <= 0) {
       ag.hp = 0;
@@ -1383,6 +1836,18 @@ export function buildEnemyShooterSystem(
       ag.dying = true;
       ag.deathProgress = 0;
       ag.fallDir = kind === 'chest_stab' || kind === 'overhead' ? 1 : -1;
+      releaseCoverClaim(ag);
+      // Ragdoll impulse from the blow: a bash throws the body MUCH harder
+      // than a bullet — that's the severity Lotty asked to see.
+      const kbLen = Math.hypot(knockbackVelX, knockbackVelZ);
+      if (kbLen > 0.01) {
+        ag.ragImpX = knockbackVelX / kbLen;
+        ag.ragImpZ = knockbackVelZ / kbLen;
+      } else {
+        ag.ragImpX = -Math.sin(ag.yaw);
+        ag.ragImpZ = -Math.cos(ag.yaw);
+      }
+      ag.ragImpStr = isBlade ? 1.5 : 2.3;
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
       if (ag.sniperGlint) ag.sniperGlint.visible = false;
       pruneCorpses();
@@ -1420,6 +1885,7 @@ export function buildEnemyShooterSystem(
     }
     agents.length = 0;
     agentsByKey.clear();
+    coverClaims.clear();
     for (let i = 0; i < droplets.length; i++) {
       droplets[i].active = false;
       droplets[i].mesh.visible = false;
@@ -1432,6 +1898,10 @@ export function buildEnemyShooterSystem(
     Object.values(geos).forEach((g) => g.dispose());
     Object.values(mats).forEach((m) => m.dispose());
     Object.values(jacketMats).forEach((m) => m.dispose());
+    knifeBladeGeo.dispose();
+    knifeGripGeo.dispose();
+    knifeBladeMat.dispose();
+    knifeGripMat.dispose();
     root.clear();
   };
 

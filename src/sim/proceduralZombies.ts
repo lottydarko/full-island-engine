@@ -476,10 +476,18 @@ export function buildProceduralZombieSystem(
         wy + (rand() - 0.5) * 0.28,
         wz + (rand() - 0.5) * 0.22,
       );
-      d.vx = dirX * (1.8 + rand() * 2.4) + (rand() - 0.5) * 2.0;
-      d.vy = 1.1 + rand() * 2.0;
-      d.vz = dirZ * (1.8 + rand() * 2.4) + (rand() - 0.5) * 2.0;
-      d.mesh.scale.setScalar(0.75 + rand() * 0.9);
+      // Realism pass: directional spatter along the shot, low fountain,
+      // finer droplets stretched along their velocity
+      d.vx = dirX * (2.4 + rand() * 2.6) + (rand() - 0.5) * 1.0;
+      d.vy = 0.15 + rand() * 1.0;
+      d.vz = dirZ * (2.4 + rand() * 2.6) + (rand() - 0.5) * 1.0;
+      const zs = 0.36 + rand() * 0.36;
+      d.mesh.scale.set(zs * 0.62, zs * 0.62, zs * 1.9);
+      d.mesh.lookAt(
+        d.mesh.position.x + d.vx,
+        d.mesh.position.y + d.vy,
+        d.mesh.position.z + d.vz,
+      );
       d.mesh.visible = true;
     }
   }

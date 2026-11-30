@@ -1399,11 +1399,12 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
   });
 
   const bloodPoolMat = new THREE.MeshStandardMaterial({
-    color: 0x3f060a,
+    // Realism pass (Nov 30, 2026): deeper, darker red, matching shooters
+    color: 0x270306,
     roughness: 0.22,
     metalness: 0.08,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -1411,8 +1412,8 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
   });
 
   const bloodDropMat = new THREE.MeshStandardMaterial({
-    color: 0x4d080c,
-    roughness: 0.26,
+    color: 0x38050a,
+    roughness: 0.3,
     metalness: 0.05,
   });
 

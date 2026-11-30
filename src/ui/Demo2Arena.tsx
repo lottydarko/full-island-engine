@@ -58,6 +58,8 @@ function getInitialMapId(): DemoMapId {
   if (typeof window === 'undefined') return 'hotel';
   const m = new URLSearchParams(window.location.search).get('map');
   if (m === 'cityscape') return 'cityscape';
+  if (m === 'warehouse') return 'warehouse';
+  if (m === 'skyscraper' || m === 'tower') return 'skyscraper';
   if (m === 'archive_hall' || m === 'archive') return 'archive_hall';
   return 'hotel';
 }
@@ -310,12 +312,18 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
             </div>
           ) : (
             <div className="text-4xl font-bold tracking-[0.35em] text-[#f4efe6] drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
-              {selectedMap === 'cityscape' ? 'THE CITYSCAPE' : 'АРХИВ · ЗАЛ'}
+              {selectedMap === 'cityscape'
+                ? 'THE CITYSCAPE'
+                : selectedMap === 'warehouse'
+                  ? 'СКЛАД · WAREHOUSE'
+                  : selectedMap === 'skyscraper'
+                    ? 'БАШНЯ · SKYSCRAPER'
+                    : 'АРХИВ · ЗАЛ'}
             </div>
           )}
 
           {/* Map selector */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 px-4">
             <button
               type="button"
               data-testid="map-hotel"
@@ -352,6 +360,30 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
             >
               CITYSCAPE · РАЙОН
             </button>
+            <button
+              type="button"
+              data-testid="map-warehouse"
+              onClick={() => handleSelectMap('warehouse')}
+              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
+                selectedMap === 'warehouse'
+                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
+                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
+              }`}
+            >
+              СКЛАД · WAREHOUSE
+            </button>
+            <button
+              type="button"
+              data-testid="map-skyscraper"
+              onClick={() => handleSelectMap('skyscraper')}
+              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
+                selectedMap === 'skyscraper'
+                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
+                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
+              }`}
+            >
+              БАШНЯ · SKYSCRAPER
+            </button>
             {onOpenBehaviorLab && (
               <button
                 type="button"
@@ -380,7 +412,11 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
               ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · RT/ЛКМ ОГОНЬ · E/X ТЕЛЕФОН / СТОЛ / МЕШОК / ШКАФ · T СИГАРЕТА'
               : selectedMap === 'cityscape'
                 ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · Y АВТО · X/E ДЕЙСТВИЕ · T СИГАРЕТА · F/G ЗАНАЧКА'
-                : 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · T / УДЕРЖ. RB СИГАРЕТА · 1–8 ОРУЖИЕ'}
+                : selectedMap === 'warehouse'
+                  ? 'WASD · A/ПРОБЕЛ ПРЫЖОК И ПОДТЯГИВАНИЕ · LB/Q УКРЫТИЕ СЛЕВА · RB/E УКРЫТИЕ СПРАВА · LT/ПКМ ВЫГЛЯНУТЬ И ОГОНЬ · RS БЛИЖНИЙ БОЙ'
+                  : selectedMap === 'skyscraper'
+                    ? 'WASD · A/ПРОБЕЛ ПРЫЖОК, СТЕНЫ И ПОДТЯГИВАНИЕ · ЦЕЛЬ — ВЕРШИНА БАШНИ'
+                    : 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · T / УДЕРЖ. RB СИГАРЕТА · 1–8 ОРУЖИЕ'}
           </div>
         </div>
       )}

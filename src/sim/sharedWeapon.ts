@@ -369,7 +369,7 @@ export class SharedWeaponFxPool {
   private cursor = 0;
 
   constructor(poolSize = 36) {
-    const tracerGeo = new THREE.CylinderGeometry(0.014, 0.014, 1.0, 5);
+    const tracerGeo = new THREE.CylinderGeometry(0.008, 0.008, 1.0, 5);
     tracerGeo.rotateX(Math.PI * 0.5);
     const tracerMat = new THREE.MeshBasicMaterial({
       color: '#fde68a',
@@ -404,9 +404,20 @@ export class SharedWeaponFxPool {
     const dz = end.z - start.z;
     const len = Math.max(0.25, Math.hypot(dx, dy, dz));
 
-    entry.mesh.position.set((start.x + end.x) * 0.5, (start.y + end.y) * 0.5, (start.z + end.z) * 0.5);
-    entry.mesh.lookAt(end);
-    entry.mesh.scale.set(1, 1, Math.min(len, 18));
+    // REALISM PASS (Nov 30, 2026): a tracer is a SHORT bright segment just
+    // ahead of the muzzle that dies in ~50 ms — not a laser line stretched
+    // across the whole shot. Fire reads as gunfire, not geometry.
+    const segLen = Math.min(len, 2.0);
+    const inv = 1 / len;
+    const dirX = dx * inv;
+    const dirY = dy * inv;
+    const dirZ = dz * inv;
+    const cx = start.x + dirX * (segLen * 0.5 + 0.12);
+    const cy = start.y + dirY * (segLen * 0.5 + 0.12);
+    const cz = start.z + dirZ * (segLen * 0.5 + 0.12);
+    entry.mesh.position.set(cx, cy, cz);
+    entry.mesh.lookAt(cx + dirX, cy + dirY, cz + dirZ);
+    entry.mesh.scale.set(1, 1, segLen);
     entry.mesh.visible = true;
 
     if (withFlash) {
@@ -417,8 +428,8 @@ export class SharedWeaponFxPool {
       entry.flash.visible = false;
     }
 
-    entry.life = 0.075;
-    entry.maxLife = 0.075;
+    entry.life = 0.05;
+    entry.maxLife = 0.05;
   }
 
   public update(dt: number): void {
@@ -429,8 +440,14 @@ export class SharedWeaponFxPool {
       if (e.life <= 0) {
         e.mesh.visible = false;
         e.flash.visible = false;
-      } else if (e.life < e.maxLife * 0.5) {
-        e.flash.visible = false;
+      } else {
+        // Thin out as it dies (shared material — fade via cross-section)
+        const thin = Math.max(0.25, e.life / e.maxLife);
+        e.mesh.scale.x = thin;
+        e.mesh.scale.y = thin;
+        if (e.life < e.maxLife * 0.5) {
+          e.flash.visible = false;
+        }
       }
     }
   }

@@ -31,7 +31,7 @@ import type {
 } from './fpsWeaponView';
 
 export type DemoPhase = 'idle' | 'combat' | 'breather' | 'gameover';
-export type DemoMapId = 'hotel' | 'archive_hall' | 'cityscape';
+export type DemoMapId = 'hotel' | 'archive_hall' | 'cityscape' | 'warehouse' | 'skyscraper';
 
 export interface HotelHudSnapshot {
   level: number;
@@ -290,8 +290,22 @@ export interface Demo2DirectorHost extends DemoWeaponsHost {
     snipers: ReadonlyArray<{ x: number; y: number; z: number; yaw: number }>;
   } | null;
   getEnemyShooters?: () => EnemyShooterSystemHandles | null;
+  /** Warehouse wave spawns (ground + perches) for shooter-only waves. */
+  getShooterWaveSpawns?: () => ReadonlyArray<{
+    x: number;
+    y: number;
+    z: number;
+    perch: boolean;
+  }> | null;
+  /** Roof/summit finale: ready when the player reaches the top zone. */
+  getFinaleState?: () => {
+    ready: boolean;
+    spawns: ReadonlyArray<{ x: number; y: number; z: number; perch: boolean }>;
+  } | null;
   getCigarettePickups?: () => CigarettePickupManager | null;
   getMapId?: () => DemoMapId;
+  /** Warehouse cover context: while true, RB means "take cover", not smoke. */
+  isCoverContext?: () => boolean;
   onUseStash?: () => boolean | void;
   onRespawn?: () => void;
   onKitSoundEvent?: (payload: PlayerSoundEventPayload) => void;
@@ -304,6 +318,7 @@ const MAX_CONCURRENT_ALIVE = 24;
 const STREAM_SPAWN_INTERVAL_SEC = 1.05;
 const WATCHDOG_STALL_SEC = 3.0;
 const BREATHER_SEC = 6;
+const WAREHOUSE_BREATHER_SEC = 3; // fast pace on the warehouse map
 const MAX_HEALTH = 100;
 
 // Cigarettes & Dopamine tuning: 7 cigarettes per green pack; RB smokes 1 cigarette for dopamine.
@@ -382,6 +397,8 @@ export class Demo2Director {
   private spawnCooldown = 0;
   private timeSinceLastSpawn = 0;
   private breatherT = 0;
+  /** Roof/summit finale (warehouse + skyscraper): none → active → done. */
+  private finaleState: 'none' | 'active' | 'done' = 'none';
   private bannerText: string | null = null;
   private bannerUntil = 0;
   private _fwdScratch = new THREE.Vector3();
@@ -811,6 +828,7 @@ export class Demo2Director {
   resetForMapSwitch(): void {
     this.countedDead.clear();
     this.countedDeadShooters.clear();
+    this.finaleState = 'none';
     this.aliveShootersThisWave = 0;
     this.snipersSpawned = false;
     this.wave = 0;
@@ -830,7 +848,13 @@ export class Demo2Director {
     this.vehicleSpeedKmh = 0;
     if (this.started) {
       this.phase = 'combat';
-      if (this.host.getMapId?.() !== 'hotel') {
+      if (this.host.getMapId?.() === 'skyscraper') {
+        // Pure climb: no waves — the summit finale is the only fight
+        this.wave = 0;
+        this.waveTotal = 0;
+        this.waveSpawned = 0;
+        this.showBanner('БАШНЯ · НАВЕРХ');
+      } else if (this.host.getMapId?.() !== 'hotel') {
         this.startWave(1);
       } else {
         this.wave = 1;
@@ -908,6 +932,13 @@ export class Demo2Director {
       this.waveTotal = 0;
       this.waveSpawned = 0;
       this.showBanner('ГОСТИНИЦА · ЭТАЖ 1');
+    } else if (this.host.getMapId?.() === 'skyscraper') {
+      this.phase = 'combat';
+      this.wave = 0;
+      this.waveTotal = 0;
+      this.waveSpawned = 0;
+      this.finaleState = 'none';
+      this.showBanner('БАШНЯ · НАВЕРХ');
     } else {
       this.startWave(1);
     }
@@ -1053,6 +1084,10 @@ export class Demo2Director {
   }
 
   private startWave(n: number) {
+    if (this.host.getMapId?.() === 'warehouse') {
+      this.startShooterWave(n);
+      return;
+    }
     this.wave = n;
     this.phase = 'combat';
     this.waveTotal = WAVE_BASE + WAVE_STEP * (n - 1);
@@ -1154,6 +1189,107 @@ export class Demo2Director {
 
     this.aliveThisWave = this.waveSpawned;
     this.showBanner(`ВОЛНА ${n}`);
+    this.quips.tryPlay('wave_start');
+  }
+
+  // ============ WAREHOUSE: SHOOTER-ONLY WAVES (no zombies, no police) ============
+  private startShooterWave(n: number) {
+    this.wave = n;
+    this.phase = 'combat';
+    this.waveTotal = Math.min(6 + 3 * (n - 1), 24);
+    this.waveSpawned = 0;
+    this.spawnCooldown = 0.5;
+    this.timeSinceLastSpawn = 0;
+    const opening = Math.min(5, this.waveTotal);
+    for (let i = 0; i < opening; i++) {
+      this.spawnNextWarehouseShooter();
+    }
+    const shooters = this.host.getEnemyShooters?.();
+    this.aliveShootersThisWave = shooters ? shooters.getAliveCount() : 0;
+    this.aliveThisWave = 0;
+    this.showBanner(`ВОЛНА ${n}`);
+    this.quips.tryPlay('wave_start');
+  }
+
+  private spawnNextWarehouseShooter(): boolean {
+    if (this.waveSpawned >= this.waveTotal) return false;
+    const shooters = this.host.getEnemyShooters?.();
+    const spawns = this.host.getShooterWaveSpawns?.();
+    if (!shooters || !spawns || spawns.length === 0) return false;
+    const playerPos = this.host.getPlayerPosition();
+    // Far-from-player preference: scan a few candidates, keep the farthest
+    let best: { x: number; y: number; z: number; perch: boolean } | null = null;
+    let bestD = -1;
+    for (let k = 0; k < 5; k++) {
+      const cand = spawns[(this.waveSpawned * 3 + k * 2 + this.wave) % spawns.length];
+      const d = Math.hypot(cand.x - playerPos.x, cand.z - playerPos.z);
+      if (d > bestD) {
+        bestD = d;
+        best = cand;
+      }
+    }
+    if (!best) return false;
+    // Too close — retry next tick, UNLESS the field is empty (never soft-lock)
+    if (bestD < 9 && shooters.getAliveCount() > 0) return false;
+    // Role mix: ~1 in 5 knife rushers (slightly more on later waves),
+    // holders take perches, flankers + standard gunmen are the bulk.
+    const idx = this.waveSpawned;
+    const rusherEvery = Math.max(4, 6 - Math.floor(this.wave / 3));
+    let behavior: 'standard' | 'holder' | 'flanker' | 'rusher';
+    if (idx % rusherEvery === rusherEvery - 1) behavior = 'rusher';
+    else if (best.perch || idx % 5 === 0) behavior = 'holder';
+    else if (idx % 5 === 1 || idx % 5 === 3) behavior = 'flanker';
+    else behavior = 'standard';
+    const valid = this.host.collisionWorld.resolveCircleAtY(best.x, best.y, best.z, 0.45);
+    const agent = shooters.spawnShooterAt(valid.x, valid.z, {
+      y: best.y,
+      hp: behavior === 'rusher' ? 70 : Math.round(85 * (1 + 0.08 * (this.wave - 1))),
+      weaponId: idx % 2 === 0 ? 'service_carbine' : 'full_auto_carbine',
+      facingYaw: Math.atan2(playerPos.x - valid.x, playerPos.z - valid.z),
+      role: 'ground',
+      faction: idx % 3 === 0 ? 'voronov' : idx % 3 === 1 ? 'korsakov' : 'rival',
+      behavior,
+      skilled: true,
+    });
+    if (!agent) return false;
+    this.waveSpawned++;
+    return true;
+  }
+
+  /** ROOF / SUMMIT FINALE: one big skilled wave at the top of the map. */
+  private startFinale(
+    spawns: ReadonlyArray<{ x: number; y: number; z: number; perch: boolean }>,
+    isTower: boolean,
+  ) {
+    const shooters = this.host.getEnemyShooters?.();
+    if (!shooters || spawns.length === 0) {
+      this.finaleState = 'done';
+      return;
+    }
+    const playerPos = this.host.getPlayerPosition();
+    const count = Math.min(spawns.length + 4, isTower ? 11 : 12);
+    for (let i = 0; i < count; i++) {
+      const sp = spawns[i % spawns.length];
+      let behavior: 'standard' | 'holder' | 'flanker' | 'rusher';
+      if (i % 5 === 4) behavior = 'rusher';
+      else if (i % 5 === 0) behavior = 'holder';
+      else if (i % 5 === 1 || i % 5 === 3) behavior = 'flanker';
+      else behavior = 'standard';
+      const dupOffset = i >= spawns.length ? (i - spawns.length + 1) * 1.4 : 0;
+      const valid = this.host.collisionWorld.resolveCircleAtY(sp.x + dupOffset, sp.y, sp.z, 0.45);
+      shooters.spawnShooterAt(valid.x, valid.z, {
+        y: sp.y,
+        hp: behavior === 'rusher' ? 70 : 95,
+        weaponId: i % 2 === 0 ? 'full_auto_carbine' : 'service_carbine',
+        facingYaw: Math.atan2(playerPos.x - valid.x, playerPos.z - valid.z),
+        role: 'ground',
+        faction: i % 3 === 0 ? 'korsakov' : 'rival',
+        behavior,
+        skilled: true,
+      });
+    }
+    this.finaleState = 'active';
+    this.showBanner(isTower ? 'ФИНАЛ · ВЕРШИНА' : 'ФИНАЛ · КРЫША');
     this.quips.tryPlay('wave_start');
   }
 
@@ -1290,9 +1426,10 @@ export class Demo2Director {
         }
         this.padYWas = yDown;
 
-        // RB (button 5) smokes 1 cigarette for dopamine (NEVER reloads!)
+        // RB (button 5) smokes 1 cigarette for dopamine (NEVER reloads!) —
+        // except in warehouse cover context, where RB takes the right corner
         const rbDown = pad.buttons[5]?.pressed ?? false;
-        if (rbDown && !this.padRbWas && canFight) {
+        if (rbDown && !this.padRbWas && canFight && !this.host.isCoverContext?.()) {
           this.tryStartSmoke();
         }
         this.padRbWas = rbDown;
@@ -1501,9 +1638,55 @@ export class Demo2Director {
     this.aliveShootersThisWave = aliveShooters;
 
     const isHotel = this.host.getMapId?.() === 'hotel';
+    const isWarehouse = this.host.getMapId?.() === 'warehouse';
+    const isTower = this.host.getMapId?.() === 'skyscraper';
     if (this.phase === 'combat') {
       this.aliveThisWave = alive;
-      if (!isHotel) {
+      // FINALE trigger: reaching the warehouse roof / skyscraper summit
+      if ((isWarehouse || isTower) && this.finaleState === 'none') {
+        const fs = this.host.getFinaleState?.();
+        if (fs && fs.ready && fs.spawns.length > 0) {
+          this.startFinale(fs.spawns, isTower);
+        }
+      }
+      if (this.finaleState === 'active' && (isWarehouse || isTower)) {
+        if (aliveShooters === 0) {
+          this.finaleState = 'done';
+          this.showBanner(isTower ? 'ВЕРШИНА ЗАЧИЩЕНА' : 'КРЫША ЗАЧИЩЕНА');
+          this.quips.tryPlay('wave_clear');
+          if (isWarehouse) {
+            this.phase = 'breather';
+            this.breatherT = WAREHOUSE_BREATHER_SEC;
+          }
+        }
+      } else if (isWarehouse) {
+        // Shooter-only streaming (fast cadence — skill sets the pace)
+        const unspawned = Math.max(0, this.waveTotal - this.waveSpawned);
+        if (unspawned > 0) {
+          this.spawnCooldown -= dt;
+          if (this.spawnCooldown <= 0 && aliveShooters < 14) {
+            this.spawnNextWarehouseShooter();
+            this.spawnCooldown = 0.7;
+          }
+        }
+        if (
+          this.waveSpawned >= this.waveTotal &&
+          this.aliveShootersThisWave === 0 &&
+          this.wave > 0
+        ) {
+          this.phase = 'breather';
+          this.breatherT = WAREHOUSE_BREATHER_SEC;
+          if (this.cigarettes === 0) {
+            this.cigarettes = CIGARETTES_PER_PACK;
+          } else {
+            this.cigarettes = Math.min(35, this.cigarettes + 2);
+          }
+          this.showBanner('ВОЛНА ЗАЧИЩЕНА');
+          this.quips.tryPlay('wave_clear');
+        }
+      } else if (isTower) {
+        // Pure climb — no waves; the summit finale above is the only fight
+      } else if (!isHotel) {
         const unspawned = Math.max(0, this.waveTotal - this.waveSpawned);
 
         if (unspawned > 0) {
@@ -1564,7 +1747,10 @@ export class Demo2Director {
     }
 
     if (this.health <= 0 && this.phase !== 'gameover') {
-      if (this.host.getMapId?.() === 'cityscape') {
+      if (
+        this.host.getMapId?.() === 'cityscape' ||
+        this.host.getMapId?.() === 'skyscraper'
+      ) {
         this.health = MAX_HEALTH;
         this.lastHealth = MAX_HEALTH;
         this.lowHealthQuipped = false;
@@ -1629,7 +1815,9 @@ export class Demo2Director {
     const quip = this.quips.active;
     const activeSub = subtitleBus.getActive();
     const toSpawn =
-      this.phase === 'combat' ? Math.max(0, this.waveTotal - this.waveSpawned) : 0;
+      this.phase === 'combat' && this.finaleState !== 'active'
+        ? Math.max(0, this.waveTotal - this.waveSpawned)
+        : 0;
     const alive =
       this.phase === 'combat' ? this.aliveThisWave + this.aliveShootersThisWave : 0;
     const safeCigs = Number.isFinite(this.cigarettes) ? Math.max(0, Math.round(this.cigarettes)) : 0;
