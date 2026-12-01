@@ -255,6 +255,14 @@ export interface ZombieSystemHandles {
     knockbackVelZ: number,
     shooterPos?: THREE.Vector3,
   ) => boolean;
+  getMeleeTargetStatus?: (agentKey: string) => {
+    downed: boolean;
+    staggered: boolean;
+    headY: number;
+    bodyScale: number;
+  } | null;
+  pinDownedTarget?: (agentKey: string, durationSec: number, bashLift01?: number) => void;
+  getMeleeTargetHeadPos?: (agentKey: string, out: THREE.Vector3) => boolean;
   getSummary: () => {
     ready: boolean;
     total: number;

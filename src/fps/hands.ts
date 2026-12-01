@@ -137,6 +137,8 @@ export interface RealisticHandsRig {
   setLeftHandReloadPose: (openBlend: number, slidePinchBlend: number) => void;
   /** Opens left hand wide on reach (reach01) then wraps fingers snugly around a 66mm drink can / item (grab01) */
   setPickupHandPose: (reach01: number, grab01: number) => void;
+  /** Opens left hand on reach (grip01) and wraps splayed gloved fingers & opposing thumb snugly around an enemy skull dome */
+  setHeadBashGripPose: (grip01: number, slam01: number) => void;
   /** Presses right thumb down onto the top rubber switch of the plain flashlight */
   setFlashlightThumbPress: (press01: number) => void;
   /** Calm car passenger pose: left fingers rest relaxed down, right index & middle hold cigarette cleanly between them */
@@ -2278,6 +2280,40 @@ export function buildRealisticHands(
         0.26,
         g,
       );
+    },
+    setHeadBashGripPose(grip01: number, slam01: number) {
+      const g = THREE.MathUtils.clamp(grip01, 0, 1);
+      const s = THREE.MathUtils.clamp(slam01, 0, 1);
+      const lBase = getLeftBase();
+
+      // Open wide on reach, then clamp splayed fingertips deep onto the spherical skull cranium.
+      const tension = s * 0.14;
+      const mcp = THREE.MathUtils.lerp(lBase.idx.mcpX, 0.44 + tension, g);
+      const pip = THREE.MathUtils.lerp(lBase.idx.pipX, 0.78 + tension * 0.9, g);
+      const dip = THREE.MathUtils.lerp(lBase.idx.dipX, 0.62 + tension * 0.8, g);
+
+      left.index.mcp.rotation.set(mcp, THREE.MathUtils.lerp(lBase.idx.mcpY, 0.18, g), 0);
+      left.index.pip.rotation.x = pip;
+      left.index.dip.rotation.x = dip;
+
+      left.middle.mcp.rotation.set(mcp + 0.04 * g, THREE.MathUtils.lerp(lBase.mid.mcpY, 0.04, g), 0);
+      left.middle.pip.rotation.x = pip + 0.05 * g;
+      left.middle.dip.rotation.x = dip + 0.04 * g;
+
+      left.ring.mcp.rotation.set(mcp + 0.08 * g, THREE.MathUtils.lerp(lBase.rng.mcpY, -0.08, g), 0);
+      left.ring.pip.rotation.x = pip + 0.06 * g;
+      left.ring.dip.rotation.x = dip + 0.04 * g;
+
+      left.pinky.mcp.rotation.set(mcp + 0.12 * g, THREE.MathUtils.lerp(lBase.pnk.mcpY, -0.20, g), 0);
+      left.pinky.pip.rotation.x = pip + 0.04 * g;
+      left.pinky.dip.rotation.x = dip;
+
+      // Opposing left thumb clamps firmly into the side/temple of the skull
+      left.thumbBase.rotation.x = THREE.MathUtils.lerp(lBase.thm.baseX, 0.48 + tension * 0.5, g);
+      left.thumbBase.rotation.y = THREE.MathUtils.lerp(lBase.thm.baseY, -0.36, g);
+      left.thumbBase.rotation.z = THREE.MathUtils.lerp(lBase.thm.baseZ, -0.16, g);
+      left.thumb.mcp.rotation.x = THREE.MathUtils.lerp(lBase.thm.mcpX, 0.36 + tension * 0.4, g);
+      left.thumb.pip.rotation.x = THREE.MathUtils.lerp(lBase.thm.pipX, 0.34, g);
     },
     setCarCigaretteFingers(
       smokeLift01: number,

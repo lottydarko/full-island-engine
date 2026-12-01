@@ -97,6 +97,8 @@ export interface DemoHudState {
   cigarettes: number;
   cigarettePackLeft: number;
   cigarettePackSize: number;
+  cigInHand: boolean;
+  cigBurn01: number;
   isSmoking: boolean;
   adsBlend: number;
   jumpCharge01: number;
@@ -348,14 +350,12 @@ const START_CIGARETTES = CIGARETTES_PER_PACK; // 7 (1 full green pack)
 const CIG_DRAW_BURN_SEC = 10.0;
 const CIG_LIGHT_SEC = 0.55; // Raise + light before the first draw lands
 const CIG_TOSS_SEC = 0.6; // Quick fast toss of the finished butt
-const CIG_REST_END_SEC = 2.2; // Lowered this long after release → session ends (cigarette kept, burn persists)
 // CIGARETTE = THE HEALTH MECHANIC (Lotty, Nov 30, 2026): health comes back
 // in proportion to the DRAW — 4.5 HP per draw-second at full lift, so one
 // full cigarette (10 draw-seconds) returns ≈45 HP, and a cut-short drag
 // returns cut-short health. Passive regen stays slow on purpose: cover + a
 // smoke break is how you heal on the floor.
 const SMOKE_HEAL_PER_DRAW_SEC = 4.5;
-const CIG_MIN_PUFF_SEC = 0.65; // Minimum quick-tap puff duration
 const CIG_SWAP_SEC = 0.54; // Animated dip down to grab & light next cigarette from pack
 const START_DOPAMINE = 78;
 const DOPAMINE_CIG_GAIN = 36;
@@ -723,7 +723,7 @@ export class Demo2Director {
   tryStartSmoke(): boolean {
     const canFight = this.phase === 'combat' || this.phase === 'breather';
     if (!this.started || !canFight || this.inVehicle || this.hijacking) return false;
-    if (this.cigarettes <= 0) return false;
+    if (this.cigarettes <= 0 && !this.cigInHand) return false;
 
     if (!this.isSmoking) {
       this.isSmoking = true;
@@ -1453,70 +1453,72 @@ export class Demo2Director {
 
       switch (this.smokeStage) {
         case 'light': {
+          // Release mid-light stows immediately back to last weapon (no toss).
+          if (!held) {
+            this.isSmoking = false;
+            this.smokeTimer = 0;
+            this.smokeReleaseTimer = 0;
+            break;
+          }
           // Raise + light: lift climbs partway, the lighter flares.
           liftTarget = 0.55;
           lighting = Math.sin(THREE.MathUtils.clamp(this.smokeTimer / CIG_LIGHT_SEC, 0, 1) * Math.PI);
           if (this.smokeTimer >= CIG_LIGHT_SEC) {
-            // A quick tap still earns its minimum puff in 'draw' before the
-            // hand may lower to 'rest'.
-            this.smokeStage = held || this.smokeDrawSec < CIG_MIN_PUFF_SEC ? 'draw' : 'rest';
+            this.smokeStage = 'draw';
             this.smokeTimer = 0;
             this.smokeReleaseTimer = 0;
           }
           break;
         }
         case 'draw': {
+          if (!held) {
+            // STOW LAW: releasing RB/T mid-cigarette stows it immediately,
+            // returns hands to last weapon, remembers cigBurn01, never tosses.
+            this.isSmoking = false;
+            this.smokeStage = 'light';
+            this.smokeTimer = 0;
+            this.smokeReleaseTimer = 0;
+            if (this.cigBurn01 > 0.12) this.ashTapTimer = 0.28;
+            break;
+          }
           liftTarget = 1;
-          // THE DRAW: burn + heal accrue only while held (a quick tap still
-          // earns its minimum puff before the hand may lower).
-          const minPuffDone = this.smokeDrawSec >= CIG_MIN_PUFF_SEC;
-          if (held || !minPuffDone) {
-            const liftNow = this.smokeLiftBlend;
-            this.smokeDrawSec += dt;
-            this.cigBurn01 = Math.min(1, this.cigBurn01 + dt / CIG_DRAW_BURN_SEC);
-            if (!this.smokePuffApplied && this.cigBurn01 > 0.02) {
-              // First real draw on this cigarette: dopamine lands.
-              this.smokePuffApplied = true;
-              this.dopamine = Math.min(100, this.dopamine + DOPAMINE_CIG_GAIN);
-              this.host.onKitSoundEvent?.({
-                event: 'weapon_lower',
-                weaponId: SLOT_KIT_WEAPON_IDS[this.slot] ?? 'unarmed',
-                source: 'kbm',
-                intensity: 0.35,
-              });
-            }
-            // SMOKE HEAL: in proportion to the draw — 4.5 HP per draw-second
-            // at full lift ≈ 45 HP across one full cigarette.
-            if (liftNow > 0 && this.health > 0 && this.health < MAX_HEALTH) {
-              this.health = Math.min(MAX_HEALTH, this.health + SMOKE_HEAL_PER_DRAW_SEC * liftNow * dt);
-              this.lastHealth = this.health;
-              if (this.health >= 50) this.lowHealthQuipped = false;
-            }
+          const liftNow = this.smokeLiftBlend;
+          this.smokeDrawSec += dt;
+          this.cigBurn01 = Math.min(1, this.cigBurn01 + dt / CIG_DRAW_BURN_SEC);
+          if (!this.smokePuffApplied && this.cigBurn01 > 0.02) {
+            // First real draw on this cigarette: dopamine lands.
+            this.smokePuffApplied = true;
+            this.dopamine = Math.min(100, this.dopamine + DOPAMINE_CIG_GAIN);
+            this.host.onKitSoundEvent?.({
+              event: 'weapon_lower',
+              weaponId: SLOT_KIT_WEAPON_IDS[this.slot] ?? 'unarmed',
+              source: 'kbm',
+              intensity: 0.35,
+            });
+          }
+          // SMOKE HEAL: in proportion to the draw — 4.5 HP per draw-second
+          // at full lift ≈ 45 HP across one full cigarette.
+          if (liftNow > 0 && this.health > 0 && this.health < MAX_HEALTH) {
+            this.health = Math.min(MAX_HEALTH, this.health + SMOKE_HEAL_PER_DRAW_SEC * liftNow * dt);
+            this.lastHealth = this.health;
+            if (this.health >= 50) this.lowHealthQuipped = false;
           }
           if (this.cigBurn01 >= 1) {
             // Burned to the filter: quick fast toss of the butt.
             this.smokeStage = 'toss';
             this.smokeTimer = 0;
             this.cigInHand = false;
-          } else if (!held && minPuffDone) {
-            this.smokeStage = 'rest';
-            this.smokeTimer = 0;
-            this.smokeReleaseTimer = 0;
-            // He taps the ash off as the hand comes down from a real draw.
-            if (this.cigBurn01 > 0.12) this.ashTapTimer = 0.38;
           }
           break;
         }
         case 'rest': {
-          // Released: hand lowers to a hold, burn PAUSED. Re-hold resumes;
-          // left lowered too long, the session ends (cigarette kept).
-          liftTarget = 0.25;
-          this.smokeReleaseTimer += dt;
           if (held) {
             this.smokeStage = 'draw';
             this.smokeTimer = 0;
-          } else if (this.smokeReleaseTimer >= CIG_REST_END_SEC) {
+          } else {
             this.isSmoking = false;
+            this.smokeStage = 'light';
+            this.smokeTimer = 0;
           }
           break;
         }
@@ -1529,6 +1531,7 @@ export class Demo2Director {
               this.smokeStage = 'swap';
             } else {
               this.isSmoking = false;
+              this.smokeStage = 'light';
             }
           }
           break;
@@ -1536,6 +1539,12 @@ export class Demo2Director {
         case 'swap': {
           // Dip to the pack; at the bottom a fresh cigarette is taken and
           // the burn resets — chain-smoking while the input stays held.
+          if (!held) {
+            this.isSmoking = false;
+            this.smokeStage = 'light';
+            this.smokeTimer = 0;
+            break;
+          }
           liftTarget = 0;
           const u = THREE.MathUtils.clamp(this.smokeTimer / CIG_SWAP_SEC, 0, 1);
           swapDip = Math.sin(u * Math.PI);
@@ -1547,7 +1556,7 @@ export class Demo2Director {
             this.smokePuffApplied = false;
           }
           if (this.smokeTimer >= CIG_SWAP_SEC) {
-            this.smokeStage = held ? 'draw' : 'rest';
+            this.smokeStage = 'draw';
             this.smokeTimer = 0;
             this.smokeReleaseTimer = 0;
           }
@@ -1563,7 +1572,11 @@ export class Demo2Director {
 
     // Damped presentation blends (the rig poses off these, never off the raw
     // stage) — they also carry the exit fade after a session ends.
-    const aRate = this.smokeStage === 'toss' && this.smokeTimer > CIG_TOSS_SEC * 0.45 ? 5.5 : 9.0;
+    const aRate = !this.isSmoking
+      ? 13.0
+      : this.smokeStage === 'toss' && this.smokeTimer > CIG_TOSS_SEC * 0.45
+        ? 5.5
+        : 9.0;
     this.smokeActiveBlend = THREE.MathUtils.damp(this.smokeActiveBlend, this.isSmoking ? 1 : 0, aRate, dt);
     this.smokeLiftBlend = THREE.MathUtils.damp(this.smokeLiftBlend, this.isSmoking ? liftTarget : 0, 10.0, dt);
     if (this.smokeActiveBlend < 0.004 && !this.isSmoking) this.smokeActiveBlend = 0;
@@ -1665,7 +1678,7 @@ export class Demo2Director {
           this.padRbSmokeDelayTimer -= dt;
           if (this.padRbSmokeDelayTimer <= 0) {
             this.padRbSmokeDelayTimer = -1;
-            if (!lbDown && canFight) {
+            if (!lbDown && rbDown && canFight) {
               this.tryStartSmoke();
             }
           }
@@ -2109,6 +2122,8 @@ export class Demo2Director {
       cigarettes: safeCigs,
       cigarettePackLeft: packLeft,
       cigarettePackSize: packSize,
+      cigInHand: this.cigInHand,
+      cigBurn01: this.cigBurn01,
       isSmoking: this.isSmoking,
       adsBlend: this.adsBlend,
       jumpCharge01: this.jumpCharge01,

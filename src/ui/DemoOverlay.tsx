@@ -616,14 +616,26 @@ export function DemoOverlay({
           </div>
           <div className="flex items-center justify-between mt-1.5 text-[10px] font-mono-hud tracking-wider">
             <span className="text-slate-300">СИГАРЕТЫ ×{cigsCount}</span>
-            <span className={hud.isSmoking ? 'text-amber-300' : 'text-slate-400'}>
+            <span className={hud.isSmoking ? 'text-amber-300' : hud.cigInHand ? 'text-amber-200/80' : 'text-slate-400'}>
               {hud.isSmoking
-                ? 'ЗАТЯЖКА…'
-                : cigsCount > 0
-                  ? `${packLeft}/${packSize} · T / RB`
-                  : 'ПУСТО'}
+                ? `ЗАТЯЖКА · ${Math.max(1, Math.round((1 - hud.cigBurn01) * 100))}%`
+                : hud.cigInHand
+                  ? `НАЧАТА ${Math.max(1, Math.round((1 - hud.cigBurn01) * 100))}% · T / RB`
+                  : cigsCount > 0
+                    ? `${packLeft}/${packSize} · T / RB`
+                    : 'ПУСТО'}
             </span>
           </div>
+          {hud.cigInHand && (
+            <div className="mt-1 h-1 bg-slate-900/90 border border-white/15 flex overflow-hidden">
+              <div className="h-full w-[24%] bg-amber-600/85" />
+              <div
+                className="h-full bg-[#e8dfd0] transition-[width] duration-75"
+                style={{ width: `${Math.max(4, (1 - hud.cigBurn01) * 76)}%` }}
+              />
+              {hud.isSmoking && <div className="h-full w-1 bg-orange-500" />}
+            </div>
+          )}
         </div>
         {!hud.inVehicle && (
           <div className="flex items-center justify-between text-[10px] font-mono-hud tracking-[0.22em] text-slate-400">

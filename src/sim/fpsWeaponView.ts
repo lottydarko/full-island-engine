@@ -62,11 +62,83 @@ export type MeleeAnimMode =
   | 'unarmed_shove'
   | 'stealth_choke'
   | 'head_bash'
+  | 'head_stomp'
   | 'lens_wipe';
 
 export interface MeleeHandsAnimState {
   mode: MeleeAnimMode;
   progress01: number;
+  targetCamX?: number;
+  targetCamY?: number;
+  targetCamZ?: number;
+  slam01?: number;
+}
+
+const _hbForward = new THREE.Vector3(0.06, -0.38, -0.92).normalize();
+const _hbXRaw = new THREE.Vector3(-0.98, 0.08, -0.18);
+const _hbX = _hbXRaw.clone().addScaledVector(_hbForward, -_hbXRaw.dot(_hbForward)).normalize();
+const _hbY = new THREE.Vector3().crossVectors(_hbForward, _hbX).normalize();
+const _hbBasis = new THREE.Matrix4().makeBasis(_hbX, _hbY, _hbForward);
+const HEAD_BASH_GRAB_QUAT = new THREE.Quaternion().setFromRotationMatrix(_hbBasis);
+const HEAD_BASH_PALM_OFF = new THREE.Vector3(0.0, -0.052, 0.072).applyQuaternion(HEAD_BASH_GRAB_QUAT);
+
+export function applyHeadBashHandsPose(
+  hands: RealisticHandsRig,
+  mode: 'head_bash' | 'head_stomp',
+  u: number,
+  pivotPos: THREE.Vector3,
+  leftRestPos: THREE.Vector3,
+  leftRestQuat: THREE.Quaternion,
+  rightRestPos: THREE.Vector3,
+  rightRestQuat: THREE.Quaternion,
+  canonRightQuat: THREE.Quaternion,
+  targetCamPos: THREE.Vector3 | null,
+  slam01: number,
+  tmpVec: THREE.Vector3,
+): void {
+  if (mode === 'head_bash') {
+    // Reach quickly in the first 8%, then keep the left hand visibly gripped on the skull through every beat.
+    const reach = THREE.MathUtils.smoothstep(u, 0, 0.08);
+    // Other hand (right hand) is put away completely out of frame.
+    hands.rightHandGroup.position
+      .copy(rightRestPos)
+      .lerp(tmpVec.set(0.36, -0.64, 0.26), reach);
+    hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(canonRightQuat, reach);
+    hands.setRightElbowPose(-0.36 * reach, -0.32 * reach, 0.48 * reach);
+
+    if (targetCamPos) {
+      const gx = THREE.MathUtils.clamp(targetCamPos.x, -0.24, 0.24);
+      const gy = THREE.MathUtils.clamp(targetCamPos.y + 0.074, -0.46, 0.04);
+      const gz = THREE.MathUtils.clamp(targetCamPos.z + 0.012, -0.64, -0.20);
+      tmpVec.set(
+        gx - HEAD_BASH_PALM_OFF.x - pivotPos.x,
+        gy - HEAD_BASH_PALM_OFF.y - pivotPos.y,
+        gz - HEAD_BASH_PALM_OFF.z - pivotPos.z,
+      );
+    } else {
+      tmpVec.set(-0.02, -0.04 - 0.11 * slam01, -0.15 - 0.045 * slam01);
+    }
+    hands.leftHandGroup.position.copy(leftRestPos).lerp(tmpVec, reach);
+    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(HEAD_BASH_GRAB_QUAT, reach);
+    hands.setLeftElbowPose((-0.44 - 0.18 * slam01) * reach, 0.14 * reach, -0.22 * reach);
+    hands.setHeadBashGripPose(reach, slam01);
+  } else {
+    // head_stomp finisher: other hand stays stowed out of frame while the grabbing hand pulls clear.
+    const brace = 1 - THREE.MathUtils.smoothstep(u, 0.72, 1);
+    const kickImpact = u > 0.32 ? Math.sin(Math.min(1, (u - 0.32) / 0.35) * Math.PI) : 0;
+    hands.rightHandGroup.position
+      .copy(rightRestPos)
+      .lerp(tmpVec.set(0.36, -0.64, 0.26), brace);
+    hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(canonRightQuat, brace);
+    hands.setRightElbowPose(-0.36 * brace, -0.32 * brace, 0.48 * brace);
+
+    hands.leftHandGroup.position
+      .copy(leftRestPos)
+      .lerp(tmpVec.set(-0.20, -0.24 - 0.05 * kickImpact, -0.02), brace);
+    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(HEAD_BASH_GRAB_QUAT, brace * 0.4);
+    hands.setLeftElbowPose(-0.25 * brace, 0.14 * brace, -0.24 * brace);
+    hands.setPickupHandPose(0.55 * brace, 0.25 * brace);
+  }
 }
 
 export interface ShortCombatKnifeRig {
@@ -416,6 +488,9 @@ export function createFpsWeaponView(
   let vehicleAnimProgress = 0;
   let meleeAnimMode: MeleeAnimMode = 'none';
   let meleeAnimProgress = 0;
+  let meleeTargetCamValid = false;
+  const meleeTargetCamPos = new THREE.Vector3();
+  let meleeSlam01 = 0;
 
   // BLOODY GLOVES + JACKET (Muse pass, item 11): ONE bloodiness parameter
   // (0..1) drives the shared hand-rig materials — skin + glove leather at
@@ -1274,27 +1349,40 @@ export function createFpsWeaponView(
           meleePosY = -0.24 * drive;
           meleePosZ = 0.06 * drive;
           meleeRotX = -0.52 * drive;
-        } else if (meleeAnimMode === 'head_bash') {
+        } else if (meleeAnimMode === 'head_bash' || meleeAnimMode === 'head_stomp') {
           // GRAVITY MELEE (item 10): the gun DROPS OUT OF FRAME for the whole
           // sequence — both hands leave it to grab the head (deliberate
           // exception to the two-hands-on-gun law, per Lotty's ruling).
-          const env = Math.sin(Math.PI * Math.min(1, u * 1.1));
-          meleePosX = 0.05 * env;
-          meleePosY = -0.52 * env;
-          meleePosZ = 0.15 * env;
-          meleeRotX = -0.4 * env;
-          meleeRotZ = 0.24 * env;
+          // Drop ONLY the weapon mesh so the hands stay clearly visible in
+          // the lower-center viewport instead of sinking off-screen with the pivot.
+          const isStomp = meleeAnimMode === 'head_stomp';
+          const env = isStomp
+            ? 1 - THREE.MathUtils.smoothstep(u, 0.72, 1)
+            : THREE.MathUtils.smoothstep(u, 0, 0.08);
+          meleePosX = -hipX * env;
+          meleePosY = (-0.102 - hipY) * env - 0.02 * env;
+          meleePosZ = (-0.31 - hipZ) * env + 0.04 * env;
+          activeSlot.mesh.position.set(0.18 * env, -0.72 * env, 0.26 * env);
+          activeSlot.mesh.rotation.set(-0.50 * env, 0, 0.30 * env);
         } else if (meleeAnimMode === 'lens_wipe') {
           // LENS WIPE (presentation pass): the gun dips low-right, one-handed,
           // while the free LEFT hand comes up to the lens (hands block below).
           // A shallower dip than the head-bash — the gun never leaves frame.
+          activeSlot.mesh.position.set(0, 0, 0);
+          activeSlot.mesh.rotation.set(0, 0, 0);
           const env = Math.sin(Math.PI * Math.min(1, u * 1.05));
           meleePosX = 0.10 * env;
           meleePosY = -0.30 * env;
           meleePosZ = 0.10 * env;
           meleeRotX = -0.30 * env;
           meleeRotZ = 0.18 * env;
+        } else {
+          activeSlot.mesh.position.set(0, 0, 0);
+          activeSlot.mesh.rotation.set(0, 0, 0);
         }
+      } else {
+        activeSlot.mesh.position.set(0, 0, 0);
+        activeSlot.mesh.rotation.set(0, 0, 0);
       }
 
       weaponPivot.position.set(
@@ -1528,42 +1616,21 @@ export function createFpsWeaponView(
             .add(_tmpOffset.set(-0.08 * drive, 0.14 * drive, -0.30 * drive));
           kitHands.rightHandGroup.quaternion.copy(_kitRightRestQuat);
           kitHands.setRightElbowPose(-0.48 * drive, -0.20 * drive, 0.35 * drive);
-        } else if (meleeAnimMode === 'head_bash') {
-          // BOTH HANDS OFF THE GUN: twin-hand grab clamped on the victim's
-          // head, then SLAM cycles — 3 bash beats across the sequence; the
-          // hands plunge down/forward at each beat and never release between
-          // beats. Posed on the real Hands Engine chains (same pattern as
-          // the stealth choke's twin-hand pose, driven down instead of up).
-          const reach =
-            THREE.MathUtils.smoothstep(u, 0, 0.14) *
-            (1 - THREE.MathUtils.smoothstep(u, 0.93, 1));
-          const beatPhase = Math.min(u, 0.999) * 3;
-          const beatFrac = beatPhase - Math.floor(beatPhase);
-          const slamSin = Math.sin(Math.PI * Math.min(1, beatFrac * 1.5));
-          const slam = slamSin * slamSin;
-          const grabY = -0.17 * reach - 0.085 * slam;
-          const grabZ = -0.31 * reach - 0.035 * slam;
-          kitHands.leftHandGroup.position
-            .copy(_kitLeftRestPos)
-            .add(_tmpOffset.set(0.105 * reach, grabY, grabZ));
-          _leftHandRotEuler.set(-0.88 * reach, 0.18 * reach, -0.22 * reach);
-          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
-          kitHands.leftHandGroup.quaternion.multiplyQuaternions(
+        } else if (meleeAnimMode === 'head_bash' || meleeAnimMode === 'head_stomp') {
+          applyHeadBashHandsPose(
+            kitHands,
+            meleeAnimMode,
+            u,
+            weaponPivot.position,
+            _kitLeftRestPos,
             _kitLeftRestQuat,
-            _leftHandShiftQuat,
-          );
-          kitHands.setLeftElbowPose(-0.58 * reach, 0.16 * reach, -0.32 * reach);
-          kitHands.rightHandGroup.position
-            .copy(_kitRightRestPos)
-            .add(_tmpOffset.set(-0.105 * reach, grabY, grabZ));
-          _leftHandRotEuler.set(-0.88 * reach, -0.18 * reach, 0.22 * reach);
-          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
-          kitHands.rightHandGroup.quaternion.multiplyQuaternions(
+            _kitRightRestPos,
             _kitRightRestQuat,
-            _leftHandShiftQuat,
+            _kitRightRestQuat,
+            meleeTargetCamValid ? meleeTargetCamPos : null,
+            meleeSlam01,
+            _tmpOffset,
           );
-          kitHands.setRightElbowPose(-0.58 * reach, -0.16 * reach, 0.32 * reach);
-          kitHands.setPickupHandPose(0.12 * reach, 0.94 * reach);
         } else if (meleeAnimMode === 'lens_wipe') {
           // THE WIPE: free LEFT hand rises to the lens, palm open to the
           // camera, and sweeps left→right across the frame in ONE swipe —
@@ -1731,6 +1798,13 @@ export function createFpsWeaponView(
     setMeleeAnimState: (st: MeleeHandsAnimState) => {
       meleeAnimMode = st.mode;
       meleeAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
+      if (st.targetCamX !== undefined && st.targetCamY !== undefined && st.targetCamZ !== undefined) {
+        meleeTargetCamValid = true;
+        meleeTargetCamPos.set(st.targetCamX, st.targetCamY, st.targetCamZ);
+      } else {
+        meleeTargetCamValid = false;
+      }
+      meleeSlam01 = st.slam01 !== undefined ? THREE.MathUtils.clamp(st.slam01, 0, 1) : 0;
     },
     addHandBlood: (amount: number) => {
       handBlood01 = Math.min(1, handBlood01 + Math.max(0, amount));

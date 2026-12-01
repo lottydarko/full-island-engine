@@ -644,23 +644,23 @@ function paintFabricCanvas(
   ctx.fillRect(0, 0, size, size);
 
   // Subtle vertical cloth drapery folds
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < 24; i++) {
     const x = r() * size;
-    const w = 16 + r() * 44;
+    const w = 14 + r() * 42;
     const fold = ctx.createLinearGradient(x, 0, x + w, 0);
     fold.addColorStop(0, 'rgba(0,0,0,0)');
-    fold.addColorStop(0.5, rgbStr(ar, ag, ab, 0.24 + r() * 0.18));
+    fold.addColorStop(0.5, rgbStr(ar * 0.72, ag * 0.72, ab * 0.72, 0.34 + r() * 0.24));
     fold.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = fold;
     ctx.fillRect(x, 0, w, size);
   }
 
   // Crisp woven canvas/denim weave
-  ctx.fillStyle = 'rgba(0,0,0,0.075)';
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
   for (let y = 0; y < size; y += 4) {
     ctx.fillRect(0, y, size, 1.5);
   }
-  ctx.fillStyle = 'rgba(255,255,255,0.035)';
+  ctx.fillStyle = 'rgba(255,255,255,0.045)';
   for (let x = 0; x < size; x += 6) {
     ctx.fillRect(x, 0, 1.5, size);
   }
@@ -1377,11 +1377,11 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       { kind: 'pants', bottomGrimeStrength: 0.80, topShadowStrength: 0.44 },
     );
 
-    const skinBR = deriveBumpAndRoughCanvases(skinCanvas, { baseRoughByte: 158, contrast: 1.9, invertRough: true });
-    const faceBR = deriveBumpAndRoughCanvases(faceCanvas, { baseRoughByte: 152, contrast: 2.2, invertRough: true });
-    const jacketBR = deriveBumpAndRoughCanvases(jacketCanvas, { baseRoughByte: 224, contrast: 2.1, invertRough: true });
-    const shirtBR = deriveBumpAndRoughCanvases(shirtCanvas, { baseRoughByte: 228, contrast: 2.0, invertRough: true });
-    const pantsBR = deriveBumpAndRoughCanvases(pantsCanvas, { baseRoughByte: 226, contrast: 2.1, invertRough: true });
+    const skinBR = deriveBumpAndRoughCanvases(skinCanvas, { baseRoughByte: 150, contrast: 2.3, invertRough: true });
+    const faceBR = deriveBumpAndRoughCanvases(faceCanvas, { baseRoughByte: 146, contrast: 2.5, invertRough: true });
+    const jacketBR = deriveBumpAndRoughCanvases(jacketCanvas, { baseRoughByte: 230, contrast: 2.5, invertRough: true });
+    const shirtBR = deriveBumpAndRoughCanvases(shirtCanvas, { baseRoughByte: 232, contrast: 2.4, invertRough: true });
+    const pantsBR = deriveBumpAndRoughCanvases(pantsCanvas, { baseRoughByte: 230, contrast: 2.5, invertRough: true });
 
     const skinTex = toSrgbTex(skinCanvas, 1, 1);
     const skinBumpTex = toLinearTex(skinBR.bump, 1, 1);
@@ -1425,10 +1425,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: skinTex,
       roughnessMap: skinRoughTex,
       bumpMap: skinBumpTex,
-      bumpScale: 0.018,
-      roughness: 0.6,
+      bumpScale: 0.026,
+      roughness: 0.56,
       metalness: 0.03,
-      envMapIntensity: 0.45,
+      envMapIntensity: 0.34,
       vertexColors: true,
     });
 
@@ -1436,10 +1436,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: faceTex,
       roughnessMap: faceRoughTex,
       bumpMap: faceBumpTex,
-      bumpScale: 0.03,
-      roughness: 0.58,
+      bumpScale: 0.038,
+      roughness: 0.54,
       metalness: 0.03,
-      envMapIntensity: 0.32,
+      envMapIntensity: 0.26,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1449,10 +1449,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: jacketTex,
       roughnessMap: jacketRoughTex,
       bumpMap: jacketBumpTex,
-      bumpScale: 0.024,
-      roughness: 0.85,
+      bumpScale: 0.034,
+      roughness: 0.88,
       metalness: 0.02,
-      envMapIntensity: 0.38,
+      envMapIntensity: 0.28,
       vertexColors: true,
     });
 
@@ -1460,10 +1460,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: jacketTex,
       roughnessMap: jacketRoughTex,
       bumpMap: jacketBumpTex,
-      bumpScale: 0.019,
-      roughness: 0.85,
+      bumpScale: 0.026,
+      roughness: 0.88,
       metalness: 0.01,
-      envMapIntensity: 0.38,
+      envMapIntensity: 0.28,
       side: THREE.DoubleSide,
     });
 
@@ -1471,10 +1471,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: shirtTex,
       roughnessMap: shirtRoughTex,
       bumpMap: shirtBumpTex,
-      bumpScale: 0.021,
-      roughness: 0.85,
+      bumpScale: 0.028,
+      roughness: 0.88,
       metalness: 0.01,
-      envMapIntensity: 0.38,
+      envMapIntensity: 0.28,
       vertexColors: true,
     });
 
@@ -1482,10 +1482,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: pantsTex,
       roughnessMap: pantsRoughTex,
       bumpMap: pantsBumpTex,
-      bumpScale: 0.024,
-      roughness: 0.85,
+      bumpScale: 0.032,
+      roughness: 0.88,
       metalness: 0.02,
-      envMapIntensity: 0.38,
+      envMapIntensity: 0.28,
       vertexColors: true,
     });
 

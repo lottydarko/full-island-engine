@@ -21,6 +21,8 @@ const INITIAL_HUD: DemoHudState = {
   cigarettes: 7,
   cigarettePackLeft: 7,
   cigarettePackSize: 7,
+  cigInHand: false,
+  cigBurn01: 0,
   isSmoking: false,
   adsBlend: 0,
   jumpCharge01: 0,
@@ -188,6 +190,8 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
             prev.comedownSec === nextHud.comedownSec &&
             prev.cigarettes === nextHud.cigarettes &&
             prev.cigarettePackLeft === nextHud.cigarettePackLeft &&
+            prev.cigInHand === nextHud.cigInHand &&
+            Math.abs(prev.cigBurn01 - nextHud.cigBurn01) < 0.015 &&
             prev.isSmoking === nextHud.isSmoking &&
             prev.inVehicle === nextHud.inVehicle &&
             prev.hijacking === nextHud.hijacking &&

@@ -235,6 +235,7 @@ export interface EnemyShooterAgent {
   knockdownMax: number;
   knockdownDir: -1 | 1;
   knockdownRoll: number;
+  bashLift01: number;
   ragFallVy: number;
   ragTumbleZ: number;
   ragChainHits: number;
@@ -246,6 +247,12 @@ export interface EnemyShooterAgent {
   headVz: number;
   headRx: number;
   headRz: number;
+  recentHitImpX: number;
+  recentHitImpZ: number;
+  recentHitImpAccum: number;
+  closeDmgAccum: number;
+  closeHeadDmgAccum: number;
+  severedLimbsMask: number;
   bodyScale: number;
   bloodPoolRadius: number;
   alerted: boolean;
@@ -318,6 +325,14 @@ export interface EnemyShooterSystemHandles {
     knockbackVelZ: number,
     shooterPos?: THREE.Vector3,
   ) => boolean;
+  getMeleeTargetStatus: (agentKey: string) => {
+    downed: boolean;
+    staggered: boolean;
+    headY: number;
+    bodyScale: number;
+  } | null;
+  pinDownedTarget: (agentKey: string, durationSec: number, bashLift01?: number) => void;
+  getMeleeTargetHeadPos: (agentKey: string, out: THREE.Vector3) => boolean;
   getAliveCount: (role?: ShooterRole) => number;
   getSniperExposure01: () => number;
   spawnSniperWave: (
@@ -518,24 +533,76 @@ export function buildEnemyShooterSystem(
   const fabricNoise = ((): THREE.CanvasTexture | null => {
     if (typeof document === 'undefined') return null;
     const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#dcdcdc';
+    ctx.fillRect(0, 0, 256, 256);
+    // Heavy woven grit + dark crease folds + mud/grime blotches
+    for (let i = 0; i < 4800; i++) {
+      const g = 138 + Math.floor(Math.random() * 112);
+      ctx.fillStyle = `rgb(${g},${g},${g})`;
+      ctx.fillRect(Math.floor(Math.random() * 256), Math.floor(Math.random() * 256), 2, 1);
+    }
+    for (let i = 0; i < 28; i++) {
+      const gx = Math.random() * 256;
+      const gy = Math.random() * 256;
+      const gr = 14 + Math.random() * 36;
+      const grad = ctx.createRadialGradient(gx, gy, 2, gx, gy, gr);
+      grad.addColorStop(0, 'rgba(38,34,30,0.48)');
+      grad.addColorStop(1, 'rgba(38,34,30,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx - gr, gy - gr, gr * 2, gr * 2);
+    }
+    for (let y = 0; y < 256; y += 4) {
+      ctx.fillStyle = 'rgba(30,30,32,0.28)';
+      ctx.fillRect(0, y, 256, 1.5);
+    }
+    // Stitched vertical seams + horizontal pocket/hem shadow lines
+    ctx.fillStyle = 'rgba(20,20,22,0.44)';
+    ctx.fillRect(36, 0, 3, 256);
+    ctx.fillRect(216, 0, 3, 256);
+    ctx.fillRect(0, 124, 256, 4);
+    ctx.fillRect(0, 226, 256, 6);
+    const botAo = ctx.createLinearGradient(0, 165, 0, 256);
+    botAo.addColorStop(0, 'rgba(0,0,0,0)');
+    botAo.addColorStop(1, 'rgba(18,16,14,0.58)');
+    ctx.fillStyle = botAo;
+    ctx.fillRect(0, 165, 256, 91);
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(2, 2);
+    t.needsUpdate = true;
+    return t;
+  })();
+
+  const skinGrimeTex = (() => {
+    const c = document.createElement('canvas');
     c.width = 128;
     c.height = 128;
     const ctx = c.getContext('2d');
     if (!ctx) return null;
-    ctx.fillStyle = '#808080';
+    ctx.fillStyle = '#e6e0da';
     ctx.fillRect(0, 0, 128, 128);
-    for (let i = 0; i < 2600; i++) {
-      const g = 96 + Math.floor(Math.random() * 64);
-      ctx.fillStyle = `rgb(${g},${g},${g})`;
-      ctx.fillRect(Math.floor(Math.random() * 128), Math.floor(Math.random() * 128), 2, 1);
+    for (let i = 0; i < 18; i++) {
+      const gx = Math.random() * 128;
+      const gy = Math.random() * 128;
+      const gr = 8 + Math.random() * 20;
+      const grad = ctx.createRadialGradient(gx, gy, 1, gx, gy, gr);
+      grad.addColorStop(0, 'rgba(72,48,38,0.42)');
+      grad.addColorStop(1, 'rgba(72,48,38,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx - gr, gy - gr, gr * 2, gr * 2);
     }
-    for (let y = 0; y < 128; y += 3) {
-      ctx.fillStyle = 'rgba(52,52,52,0.20)';
-      ctx.fillRect(0, y, 128, 1);
-    }
+    // Lower jaw / brow shadow gradient for face crunch
+    const jawAo = ctx.createLinearGradient(0, 76, 0, 128);
+    jawAo.addColorStop(0, 'rgba(0,0,0,0)');
+    jawAo.addColorStop(1, 'rgba(32,20,16,0.52)');
+    ctx.fillStyle = jawAo;
+    ctx.fillRect(0, 76, 128, 52);
     const t = new THREE.CanvasTexture(c);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(3, 3);
     t.needsUpdate = true;
     return t;
   })();
@@ -543,14 +610,16 @@ export function buildEnemyShooterSystem(
   const makeCoatMat = (hex: number) =>
     new THREE.MeshPhysicalMaterial({
       color: hex,
-      roughness: 0.84,
-      metalness: 0.06,
-      sheen: 0.72,
-      sheenRoughness: 0.74,
-      sheenColor: new THREE.Color(hex).lerp(new THREE.Color(0xffffff), 0.34),
+      map: fabricNoise,
+      roughness: 0.88,
+      metalness: 0.05,
+      sheen: 0.16,
+      sheenRoughness: 0.88,
+      sheenColor: new THREE.Color(hex).lerp(new THREE.Color(0xffffff), 0.18),
       bumpMap: fabricNoise,
-      bumpScale: 0.011,
+      bumpScale: 0.026,
       roughnessMap: fabricNoise,
+      envMapIntensity: 0.35,
       side: THREE.DoubleSide,
     });
 
@@ -565,27 +634,29 @@ export function buildEnemyShooterSystem(
   // Per-agent variation pool (graphics punch-up): three skin tones, two
   // helmet finishes, two vest wears — picked per spawn so a wave never reads
   // as clones of one man. All shared materials; zero extra draw calls.
-  const skinMats = [0xd1a78c, 0xb98a68, 0x8a5f43].map(
+  const skinMats = [0xc29478, 0xa87858, 0x7b5239].map(
     (hex) =>
       new THREE.MeshStandardMaterial({
         color: hex,
-        roughness: 0.66,
+        map: skinGrimeTex,
+        roughness: 0.74,
         metalness: 0.02,
-        bumpMap: fabricNoise,
-        bumpScale: 0.003,
+        bumpMap: skinGrimeTex,
+        bumpScale: 0.012,
+        envMapIntensity: 0.32,
       }),
   );
   const helmetMats = [
-    new THREE.MeshStandardMaterial({ color: 0x283038, roughness: 0.52, metalness: 0.32 }),
-    new THREE.MeshStandardMaterial({ color: 0x3a4149, roughness: 0.36, metalness: 0.52 }),
+    new THREE.MeshStandardMaterial({ color: 0x222830, map: fabricNoise, roughness: 0.44, metalness: 0.38, bumpMap: fabricNoise, bumpScale: 0.012 }),
+    new THREE.MeshStandardMaterial({ color: 0x343a42, map: fabricNoise, roughness: 0.32, metalness: 0.56, bumpMap: fabricNoise, bumpScale: 0.014 }),
   ];
 
   const mats = {
-    vest: new THREE.MeshPhysicalMaterial({ color: 0x181d23, roughness: 0.72, metalness: 0.18, sheen: 0.35, bumpMap: fabricNoise, bumpScale: 0.008, roughnessMap: fabricNoise }),
-    vestWorn: new THREE.MeshPhysicalMaterial({ color: 0x272d33, roughness: 0.8, metalness: 0.12, sheen: 0.3, bumpMap: fabricNoise, bumpScale: 0.008, roughnessMap: fabricNoise }),
-    sniperCloak: makeCoatMat(0x161b22),
-    pants: makeCoatMat(0x1e232a),
-    boot: new THREE.MeshStandardMaterial({ color: 0x0e1013, roughness: 0.46, metalness: 0.2, bumpMap: fabricNoise, bumpScale: 0.003 }),
+    vest: new THREE.MeshPhysicalMaterial({ color: 0x15191e, map: fabricNoise, roughness: 0.80, metalness: 0.16, sheen: 0.12, bumpMap: fabricNoise, bumpScale: 0.022, roughnessMap: fabricNoise, envMapIntensity: 0.32 }),
+    vestWorn: new THREE.MeshPhysicalMaterial({ color: 0x262b31, map: fabricNoise, roughness: 0.86, metalness: 0.10, sheen: 0.10, bumpMap: fabricNoise, bumpScale: 0.024, roughnessMap: fabricNoise, envMapIntensity: 0.30 }),
+    sniperCloak: makeCoatMat(0x13171d),
+    pants: makeCoatMat(0x1a1e24),
+    boot: new THREE.MeshStandardMaterial({ color: 0x0d0f12, map: fabricNoise, roughness: 0.48, metalness: 0.22, bumpMap: fabricNoise, bumpScale: 0.010 }),
     skin: skinMats[0],
     helmet: helmetMats[0],
     goggles: new THREE.MeshStandardMaterial({
@@ -855,6 +926,55 @@ export function buildEnemyShooterSystem(
     new THREE.TetrahedronGeometry(0.11),
     new THREE.BoxGeometry(0.2, 0.05, 0.08),
   ];
+  const goreChunkMat = new THREE.MeshStandardMaterial({
+    color: 0x45080a,
+    roughness: 0.24,
+    metalness: 0.08,
+  });
+  const severedArmGeo = new THREE.CylinderGeometry(0.042, 0.032, 0.32, 8);
+  const severedLegGeo = new THREE.CylinderGeometry(0.058, 0.044, 0.44, 8);
+  const severedLimbPool: DebrisChunk[] = [];
+  for (let i = 0; i < 20; i++) {
+    const mesh = new THREE.Mesh(i % 2 === 0 ? severedArmGeo : severedLegGeo, goreChunkMat);
+    mesh.castShadow = true;
+    mesh.visible = false;
+    explosionRoot.add(mesh);
+    severedLimbPool.push({
+      mesh,
+      vx: 0, vy: 0, vz: 0, rx: 0, rz: 0,
+      active: false, settleT: 0, floorY: 0,
+      nearHead: false, whooshed: false, hitDone: false,
+    });
+  }
+  let severedLimbCursor = 0;
+  const launchSeveredLimb = (
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    impStr: number,
+    floorY: number,
+    isLeg: boolean,
+  ) => {
+    const c = severedLimbPool[severedLimbCursor];
+    severedLimbCursor = (severedLimbCursor + 1) % severedLimbPool.length;
+    c.mesh.geometry = isLeg ? severedLegGeo : severedArmGeo;
+    c.mesh.position.set(x, y, z);
+    const spd = 2.2 + impStr * 1.45 + rand() * 1.6;
+    c.vx = dirX * spd + (rand() - 0.5) * 1.8;
+    c.vy = 2.1 + rand() * 1.9;
+    c.vz = dirZ * spd + (rand() - 0.5) * 1.8;
+    c.rx = (rand() - 0.5) * 11;
+    c.rz = (rand() - 0.5) * 11;
+    c.floorY = floorY;
+    c.nearHead = false;
+    c.whooshed = false;
+    c.hitDone = false;
+    c.settleT = 0;
+    c.active = true;
+    c.mesh.visible = true;
+  };
   const debrisPool: DebrisChunk[] = [];
   for (let i = 0; i < 16; i++) {
     const mesh = new THREE.Mesh(debrisGeos[i % 3], debrisMats[i % 3]);
@@ -1238,6 +1358,11 @@ export function buildEnemyShooterSystem(
     // from the killing blow's impulse. Channels: 0/2 hip swing, 1/3 knee
     // fold, 4/5 arm flop, 6 spine twist, 7 head loll. Perf cap: if many
     // bodies are already settling, this one snaps straight to its rest pose.
+    if (ag.deathProgress < 0.92) {
+      ag.rayBox.min.set(ag.x - 0.45, ag.y, ag.z - 0.45);
+      ag.rayBox.max.set(ag.x + 0.45, ag.y + 1.05 * ag.bodyScale, ag.z + 0.45);
+    }
+
     if (!ag.ragInit) {
       ag.ragInit = true;
       let settling = 0;
@@ -1246,10 +1371,9 @@ export function buildEnemyShooterSystem(
         if (o !== ag && o.dying && o.ragInit && !o.ragSettled) settling++;
       }
       const str = ag.ragImpStr;
-      // Muse gore pass: shooters were tuned visibly tamer than zombies —
-      // slide/velocity/amplitudes raised to parity (a bit exaggerated).
-      ag.ragSlideVx = ag.ragImpX * (1.3 + str * 1.5);
-      ag.ragSlideVz = ag.ragImpZ * (1.3 + str * 1.5);
+      // Muse gore pass + Deliverable 3B: shooters inherit cumulative shot impulse.
+      ag.ragSlideVx = ag.ragImpX * (1.5 + str * 1.65);
+      ag.ragSlideVz = ag.ragImpZ * (1.5 + str * 1.65);
       ag.ragTgt[0] = (rand() - 0.5) * 0.85;
       ag.ragTgt[1] = 0.2 + rand() * 1.0;
       ag.ragTgt[2] = (rand() - 0.5) * 0.85;
@@ -1388,15 +1512,20 @@ export function buildEnemyShooterSystem(
     };
     const down01 = smooth(elapsedKd / 0.22) * (ag.knockdownT < 0.55 ? smooth(ag.knockdownT / 0.55) : 1);
     if (down01 <= 0.001) return;
-    const pitch = ag.knockdownDir * (Math.PI * 0.5) * down01;
+    const lift = THREE.MathUtils.clamp(ag.bashLift01, 0, 1) * down01;
+    const pitch = ag.knockdownDir * (Math.PI * 0.5 - 0.42 * lift) * down01;
     const cosP = Math.max(0, Math.cos(pitch));
     ag.pelvisPivot.position.set(
       0,
       0.115 + (STAND_HIP_Y - 0.115) * cosP,
       ag.knockdownDir * 0.14 * Math.sin(Math.abs(pitch)),
     );
-    ag.pelvisPivot.rotation.set(pitch, 0, ag.knockdownRoll * down01);
-    ag.headPivot.rotation.set(0.32 * down01, 0, ag.knockdownRoll * 0.45 * down01);
+    ag.pelvisPivot.rotation.set(pitch, 0, ag.knockdownRoll * down01 * (1 - lift * 0.85));
+    ag.headPivot.rotation.set(
+      0.32 * down01 * (1 - lift) - 0.14 * lift,
+      0,
+      ag.knockdownRoll * 0.45 * down01 * (1 - lift),
+    );
     ag.leftHipPivot.rotation.x = 0.45 * down01;
     ag.leftKneePivot.rotation.x = 0.55 * down01;
     ag.rightHipPivot.rotation.x = -0.3 * down01;
@@ -1726,6 +1855,7 @@ export function buildEnemyShooterSystem(
       knockdownMax: 1,
       knockdownDir: -1,
       knockdownRoll: 0,
+      bashLift01: 0,
       ragFallVy: 0,
       ragTumbleZ: 0,
       ragChainHits: 0,
@@ -1737,6 +1867,12 @@ export function buildEnemyShooterSystem(
       headVz: 0,
       headRx: 0,
       headRz: 0,
+      recentHitImpX: 0,
+      recentHitImpZ: 0,
+      recentHitImpAccum: 0,
+      closeDmgAccum: 0,
+      closeHeadDmgAccum: 0,
+      severedLimbsMask: 0,
       bodyScale,
       bloodPoolRadius: 0.06,
       alerted: faction === 'rival' || role === 'sniper',
@@ -2204,6 +2340,45 @@ export function buildEnemyShooterSystem(
         }
       }
     }
+    // Severed limb chunks: exact C4 debris-chunk physics (gravity, floor bounce,
+    // wall deflection, settle as battlefield gore before pool recycle).
+    for (let i = 0; i < severedLimbPool.length; i++) {
+      const c = severedLimbPool[i];
+      if (!c.active) continue;
+      const p = c.mesh.position;
+      const speed2 = c.vx * c.vx + c.vy * c.vy + c.vz * c.vz;
+      if (speed2 < 0.45 && p.y <= c.floorY + 0.08) {
+        c.settleT += dt;
+        if (c.settleT > 10) {
+          c.active = false;
+          c.mesh.visible = false;
+        }
+        continue;
+      }
+      const floorHere = floorSamplerCache ? floorSamplerCache(p.x, p.y, p.z) : c.floorY;
+      c.floorY = floorHere;
+      c.vy -= DEBRIS_GRAVITY * dt;
+      p.x += c.vx * dt;
+      p.y += c.vy * dt;
+      p.z += c.vz * dt;
+      if (p.y < floorHere + 0.05) {
+        p.y = floorHere + 0.05;
+        c.vy = Math.abs(c.vy) > 1.2 ? -c.vy * 0.36 : 0;
+        c.vx *= 0.65;
+        c.vz *= 0.65;
+        c.rx *= 0.52;
+        c.rz *= 0.52;
+      }
+      const res = collisionWorld.resolveCircleAtY(p.x, floorHere, p.z, 0.11, 1.1);
+      if (res.x !== p.x || res.z !== p.z) {
+        p.x = res.x;
+        p.z = res.z;
+        c.vx *= -0.32;
+        c.vz *= -0.32;
+      }
+      c.mesh.rotation.x += c.rx * dt;
+      c.mesh.rotation.z += c.rz * dt;
+    }
   };
 
   const update = (dt: number, elapsed: number, ctx: EnemyShooterUpdateCtx) => {
@@ -2479,6 +2654,23 @@ export function buildEnemyShooterSystem(
         ag.knockbackVz = 0;
       }
 
+      if (ag.recentHitImpAccum > 0) {
+        const impDecay = Math.exp(-2.2 * dt);
+        ag.recentHitImpX *= impDecay;
+        ag.recentHitImpZ *= impDecay;
+        ag.recentHitImpAccum *= impDecay;
+        if (ag.recentHitImpAccum < 0.02) {
+          ag.recentHitImpX = 0;
+          ag.recentHitImpZ = 0;
+          ag.recentHitImpAccum = 0;
+        }
+      }
+      if (ag.closeDmgAccum > 0 || ag.closeHeadDmgAccum > 0) {
+        const cDecay = Math.exp(-1.1 * dt);
+        ag.closeDmgAccum *= cDecay;
+        ag.closeHeadDmgAccum *= cDecay;
+      }
+
       // SPECTRUM TICKS: face-protect reflex envelope (fast snap up ~0.18 s —
       // a reflex, not a pose), magazine reload countdown, cord-pose decay.
       if (ag.shieldT > 0) {
@@ -2514,6 +2706,8 @@ export function buildEnemyShooterSystem(
       // parallel to the stun branch; he cannot act while down.
       if (ag.knockdownT > 0) {
         ag.knockdownT = Math.max(0, ag.knockdownT - dt);
+        ag.bashLift01 *= Math.exp(-12 * dt);
+        if (ag.bashLift01 < 0.005) ag.bashLift01 = 0;
         poseLivingShooter(ag, 0, elapsed);
         poseShooterKnockdown(ag);
         updateEnemyCarbineVisual(ag.gunVisual, dt, elapsed, 0.05, ag.id);
@@ -2521,6 +2715,7 @@ export function buildEnemyShooterSystem(
         ag.rayBox.max.set(ag.x + 0.38, ag.y + 1.45 * ag.bodyScale, ag.z + 0.38);
         continue;
       }
+      if (ag.bashLift01 > 0) ag.bashLift01 = 0;
 
       const hostile = ctx.isFactionHostile
         ? ctx.isFactionHostile(ag.faction)
@@ -3286,12 +3481,54 @@ export function buildEnemyShooterSystem(
     updateExplosionFx(dt, ctx);
   };
 
+  const trySeverShooterLimb = (
+    ag: EnemyShooterAgent,
+    preferredMask: number,
+    dirX: number,
+    dirZ: number,
+    impStr: number,
+    shooterPos?: THREE.Vector3,
+  ): boolean => {
+    const order = [
+      preferredMask,
+      preferredMask === 1 ? 2 : preferredMask === 2 ? 1 : preferredMask === 4 ? 8 : 4,
+      1, 2, 4, 8,
+    ];
+    let bit = 0;
+    for (let i = 0; i < order.length; i++) {
+      const candidate = order[i];
+      if (candidate && (ag.severedLimbsMask & candidate) === 0) {
+        bit = candidate;
+        break;
+      }
+    }
+    if (bit === 0) return false;
+    ag.severedLimbsMask |= bit;
+    const isLeg = bit === 4 || bit === 8;
+    const sideSign = bit === 1 || bit === 4 ? 1 : -1;
+    if (bit === 1) ag.leftElbowPivot.visible = false;
+    else if (bit === 2) ag.rightElbowPivot.visible = false;
+    else if (bit === 4) ag.leftKneePivot.visible = false;
+    else ag.rightKneePivot.visible = false;
+
+    const sideOff = sideSign * 0.22 * ag.bodyScale;
+    const sx = ag.x + Math.cos(ag.yaw) * sideOff;
+    const sz = ag.z - Math.sin(ag.yaw) * sideOff;
+    const fallFactor = ag.dying ? Math.max(0.22, 1 - ag.deathProgress * 0.85) : 1;
+    const sy = ag.y + (isLeg ? 0.56 : 1.08) * ag.bodyScale * fallFactor;
+    const floorHere = floorSamplerCache ? floorSamplerCache(sx, sy, sz) : ag.y;
+    launchSeveredLimb(sx, sy, sz, dirX, dirZ, impStr, floorHere, isLeg);
+    const proxN = bloodProximity(shooterPos, sx, sz);
+    spawnBloodBurst(sx, sy, sz, Math.round(18 * proxN.countMul), shooterPos, proxN.sizeMul);
+    return true;
+  };
+
   const getRayTargets = (origin: THREE.Vector3, radiusM: number): FpsRayTarget[] => {
     rayTargetsOut.length = 0;
     const r2 = radiusM * radiusM;
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
-      if (!ag.alive || ag.dying) continue;
+      if (!ag.alive && (!ag.dying || ag.deathProgress >= 0.92)) continue;
       const dx = ag.x - origin.x;
       const dz = ag.z - origin.z;
       if (dx * dx + dz * dz > r2) continue;
@@ -3324,17 +3561,75 @@ export function buildEnemyShooterSystem(
     hitPoint?: THREE.Vector3,
   ): boolean => {
     const ag = agentsByKey.get(agentKey);
-    if (!ag || !ag.alive || ag.dying) return false;
-    ag.hp -= damage;
-    // HIT-LOCATION FIDELITY (parity with zombies): hit height band → zone.
-    // Shooter head center sits ~1.54·bodyScale (melee hitHeight code), so the
-    // zombie bands (1.36/1.00/0.78) read the same on this rig.
-    if (hitPoint) {
-      const relH = (hitPoint.y - ag.y) / Math.max(0.5, ag.bodyScale);
-      ag.hitZone = relH >= 1.36 ? 'head' : relH >= 1.0 ? 'chest' : relH >= 0.78 ? 'body' : 'limb';
-    } else {
-      ag.hitZone = 'body';
+    if (!ag) return false;
+
+    const bx = hitPoint ? hitPoint.x : ag.x;
+    const by = hitPoint ? hitPoint.y : ag.y + 1.15 * ag.bodyScale;
+    const bz = hitPoint ? hitPoint.z : ag.z;
+    const dist = shooterPos ? Math.hypot(ag.x - shooterPos.x, ag.z - shooterPos.z) : 99;
+    let shotDirX = -Math.sin(ag.yaw);
+    let shotDirZ = -Math.cos(ag.yaw);
+    if (shooterPos) {
+      const ix = ag.x - shooterPos.x;
+      const iz = ag.z - shooterPos.z;
+      const il = Math.hypot(ix, iz) || 1;
+      shotDirX = ix / il;
+      shotDirZ = iz / il;
     }
+
+    let preferredLimbBit = 1;
+    let hitZoneNow: 'head' | 'chest' | 'body' | 'limb' = 'body';
+    if (hitPoint) {
+      const s = Math.max(0.5, ag.bodyScale);
+      const relH = (hitPoint.y - ag.y) / s;
+      const cosY = Math.cos(ag.yaw);
+      const sinY = Math.sin(ag.yaw);
+      const localX = (hitPoint.x - ag.x) * cosY - (hitPoint.z - ag.z) * sinY;
+      const isArmHit = Math.abs(localX) >= 0.115 * s && relH >= 0.84 && relH < 1.34;
+      if (relH >= 1.36) hitZoneNow = 'head';
+      else if (isArmHit || relH < 0.84) hitZoneNow = 'limb';
+      else if (relH >= 1.0) hitZoneNow = 'chest';
+      else hitZoneNow = 'body';
+      if (relH < 0.84) preferredLimbBit = localX >= 0 ? 4 : 8;
+      else preferredLimbBit = localX >= 0 ? 1 : 2;
+    }
+
+    // Deliverable 3A/3B: Shooting a falling/ragdolling body stacks cumulative
+    // impulse so close-range riddling sends the corpse sliding ~1-2 m & can sever limbs.
+    if (!ag.alive || ag.dying) {
+      if (ag.deathProgress >= 0.95) return false;
+      const addImp = THREE.MathUtils.clamp(damage / 42, 0.28, 1.45) * (dist <= 4.5 ? 1.25 : 0.85);
+      ag.ragSlideVx += shotDirX * addImp * 1.45;
+      ag.ragSlideVz += shotDirZ * addImp * 1.45;
+      const slideSpd = Math.hypot(ag.ragSlideVx, ag.ragSlideVz);
+      if (slideSpd > 6.4) {
+        const sScale = 6.4 / slideSpd;
+        ag.ragSlideVx *= sScale;
+        ag.ragSlideVz *= sScale;
+      }
+      ag.ragSettled = false;
+      ag.ragT = Math.min(ag.ragT, 1.35);
+      ag.ragVel[6] += (rand() - 0.5) * (1.8 + addImp * 1.1);
+      ag.ragTumbleZ += (rand() - 0.5) * 0.45;
+      const proxDead = bloodProximity(shooterPos, bx, bz);
+      spawnBloodBurst(bx, by, bz, Math.round(14 * proxDead.countMul), shooterPos, proxDead.sizeMul);
+      if (dist <= 5.5) {
+        ag.closeDmgAccum += damage;
+        if (hitZoneNow === 'head') ag.closeHeadDmgAccum += damage;
+        if (!ag.headBlown && (hitZoneNow === 'head' || ag.closeHeadDmgAccum >= 46)) {
+          ag.headBlown = true;
+          spawnBloodBurst(ag.x, ag.y + 0.55 * ag.bodyScale, ag.z, Math.round(16 * proxDead.countMul), shooterPos, proxDead.sizeMul);
+        } else if (damage >= 34 || ag.closeDmgAccum >= 42) {
+          if (trySeverShooterLimb(ag, preferredLimbBit, shotDirX, shotDirZ, 1.25 + addImp, shooterPos)) {
+            ag.closeDmgAccum = Math.max(0, ag.closeDmgAccum - 42);
+          }
+        }
+      }
+      return false;
+    }
+
+    ag.hp -= damage;
+    ag.hitZone = hitZoneNow;
     ag.staggerTimer = 0.22;
     ag.staggerDuration = 0.22;
     ag.reactionKind = null;
@@ -3350,11 +3645,25 @@ export function buildEnemyShooterSystem(
     ag.hitFromFront = hitFromFront;
     ag.flinchPitch = hitFromFront ? -0.45 : 0.40;
     ag.flinchYaw = (rand() < 0.5 ? -1 : 1) * 0.32;
-    const bx = hitPoint ? hitPoint.x : ag.x;
-    const by = hitPoint ? hitPoint.y : ag.y + 1.15 * ag.bodyScale;
-    const bz = hitPoint ? hitPoint.z : ag.z;
+
+    // Deliverable 3B: Accumulate rapid shot momentum while alive so riddling sends the kill flying.
+    const hitImp = THREE.MathUtils.clamp(damage / 44, 0.25, 1.35) * (dist <= 4.5 ? 1.2 : 0.85);
+    ag.recentHitImpX = ag.recentHitImpX * 0.65 + shotDirX * hitImp;
+    ag.recentHitImpZ = ag.recentHitImpZ * 0.65 + shotDirZ * hitImp;
+    ag.recentHitImpAccum = Math.min(2.4, ag.recentHitImpAccum + hitImp * 0.72);
+    if (hitImp >= 0.45 || ag.recentHitImpAccum >= 0.95) {
+      const kPush = THREE.MathUtils.clamp(hitImp * 1.15, 0.4, 2.8);
+      ag.knockbackVx += shotDirX * kPush;
+      ag.knockbackVz += shotDirZ * kPush;
+    }
+    if (dist <= 5.5) {
+      const closeScale = dist <= 3.0 ? 1.25 : 0.92;
+      ag.closeDmgAccum += damage * closeScale;
+      if (hitZoneNow === 'head') ag.closeHeadDmgAccum += damage * closeScale;
+    }
+
     const prox = bloodProximity(shooterPos, bx, bz);
-    spawnBloodBurst(bx, by, bz, Math.round((ag.hp <= 0 ? 22 : 11) * prox.countMul), shooterPos, prox.sizeMul);
+    spawnBloodBurst(bx, by, bz, Math.round((ag.hp <= 0 ? 24 : 11) * prox.countMul), shooterPos, prox.sizeMul);
 
     if (ag.hp <= 0) {
       ag.hp = 0;
@@ -3365,40 +3674,42 @@ export function buildEnemyShooterSystem(
       releaseCoverClaim(ag);
       // BOMBER LAW: however he dies, the charge goes off where he stands.
       if (ag.behavior === 'bomber' && !ag.detonated) ag.pendingDetonate = true;
-      // Ragdoll impulse: the body is thrown along the shot's travel.
-      // Strength = gun power (damage/48, same law as zombies) — was a flat
-      // 1.0 for every gun; now a shotgun blast throws harder than a carbine.
       if (shooterPos) {
-        const ix = ag.x - shooterPos.x;
-        const iz = ag.z - shooterPos.z;
-        const il = Math.hypot(ix, iz) || 1;
-        ag.ragImpX = ix / il;
-        ag.ragImpZ = iz / il;
-        ag.ragImpStr = THREE.MathUtils.clamp(damage / 48, 0.55, 1.55);
+        const combX = shotDirX * THREE.MathUtils.clamp(damage / 46, 0.55, 1.55) + ag.recentHitImpX * 0.62;
+        const combZ = shotDirZ * THREE.MathUtils.clamp(damage / 46, 0.55, 1.55) + ag.recentHitImpZ * 0.62;
+        const combLen = Math.hypot(combX, combZ) || 1;
+        ag.ragImpX = combX / combLen;
+        ag.ragImpZ = combZ / combLen;
+        ag.ragImpStr = THREE.MathUtils.clamp(damage / 46 + ag.recentHitImpAccum * 0.65, 0.65, 2.35);
       } else {
         ag.ragImpX = -Math.sin(ag.yaw);
         ag.ragImpZ = -Math.cos(ag.yaw);
         ag.ragImpStr = 0.7;
       }
-      // MOMENTUM — earned launch only: victim's own tracked speed scales the
-      // throw (a rusher at 4.55 m/s flies ~1.7× a standing man; cap 2.6).
       const momBoost = 1 + THREE.MathUtils.clamp(ag.speedNow, 0, 5.5) * 0.16;
-      ag.ragImpStr = Math.min(2.6, ag.ragImpStr * momBoost);
-      // RARE decapitation — same rule as zombies: killing HEAD hit, single-hit
-      // damage ≥ 45 (point-blank shotgun aggregate only), range ≤ 3.0 m.
-      if (ag.hitZone === 'head' && damage >= 45 && shooterPos) {
-        const sd = Math.hypot(ag.x - shooterPos.x, ag.z - shooterPos.z);
-        if (sd <= 3.0) {
+      ag.ragImpStr = Math.min(3.1, ag.ragImpStr * momBoost);
+
+      // Deliverable 3A: Point-blank / heavy / close-riddled head or limb dismemberment.
+      if (shooterPos) {
+        const canHeadBlow =
+          (ag.hitZone === 'head' && damage >= 45 && dist <= 3.2) ||
+          (ag.closeHeadDmgAccum >= 46 && dist <= 5.0);
+        if (canHeadBlow) {
           ag.headBlown = true;
           const proxN = bloodProximity(shooterPos, ag.x, ag.z);
           spawnBloodBurst(
             ag.x,
             ag.y + 1.48 * ag.bodyScale,
             ag.z,
-            Math.round(16 * proxN.countMul),
+            Math.round(18 * proxN.countMul),
             shooterPos,
             proxN.sizeMul,
           );
+        } else if (
+          (ag.hitZone === 'limb' && (damage >= 42 || ag.closeDmgAccum >= 48)) ||
+          (ag.closeDmgAccum >= 64 && dist <= 4.4)
+        ) {
+          trySeverShooterLimb(ag, preferredLimbBit, ag.ragImpX, ag.ragImpZ, ag.ragImpStr, shooterPos);
         }
       }
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
@@ -3452,15 +3763,15 @@ export function buildEnemyShooterSystem(
     const isBladeHit =
       kind === 'chest_stab' || kind === 'overhead' || kind === 'underhand' || kind === 'slash';
     if (!isBladeHit) {
-      ag.stunTimer = Math.max(ag.stunTimer, 0.5);
+      ag.stunTimer = Math.max(ag.stunTimer, 0.95);
       ag.lungeWind = 0;
       ag.aimRamp = 0.15;
       if (ag.coverState === 3) endPeek(ag);
     }
 
     if (kind === 'head_left' || kind === 'head_right') {
-      ag.staggerDuration = 0.48;
-      ag.staggerTimer = 0.48;
+      ag.staggerDuration = 0.95;
+      ag.staggerTimer = 0.95;
       ag.pelvisDip = 0.42;
       ag.flinchPitch = -0.34;
       ag.flinchYaw = kind === 'head_left' ? -0.82 : 0.82;
@@ -3471,8 +3782,8 @@ export function buildEnemyShooterSystem(
       ag.flinchPitch = 0.62;
       ag.flinchYaw = 0.14;
     } else if (kind === 'overhead') {
-      ag.staggerDuration = 0.46;
-      ag.staggerTimer = 0.46;
+      ag.staggerDuration = 0.85;
+      ag.staggerTimer = 0.85;
       ag.pelvisDip = 0.54;
       ag.flinchPitch = 0.52;
       ag.flinchYaw = 0.12;
@@ -3489,8 +3800,8 @@ export function buildEnemyShooterSystem(
       ag.flinchPitch = -0.18;
       ag.flinchYaw = 0.72;
     } else {
-      ag.staggerDuration = 0.34;
-      ag.staggerTimer = 0.34;
+      ag.staggerDuration = 0.90;
+      ag.staggerTimer = 0.90;
       ag.pelvisDip = 0.22;
       ag.flinchPitch = -0.42;
       ag.flinchYaw = 0.22;
@@ -3549,6 +3860,46 @@ export function buildEnemyShooterSystem(
       pruneCorpses();
       return true;
     }
+    return true;
+  };
+
+  const getMeleeTargetStatus = (agentKey: string) => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying) return null;
+    const isLow = ag.knockdownT > 0;
+    return {
+      downed: isLow,
+      staggered: ag.staggerTimer > 0 || ag.stunTimer > 0,
+      headY: isLow ? ag.y + 0.34 * ag.bodyScale : ag.y + 1.54 * ag.bodyScale,
+      bodyScale: ag.bodyScale,
+    };
+  };
+
+  const pinDownedTarget = (agentKey: string, durationSec: number, bashLift01?: number) => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying) return;
+    if (ag.knockdownT <= 0) {
+      ag.knockdownDir = -1;
+      ag.knockdownRoll = 0;
+    }
+    ag.knockdownMax = Math.max(ag.knockdownMax, durationSec, 0.8);
+    ag.knockdownT = Math.max(ag.knockdownT, durationSec);
+    if (bashLift01 !== undefined) {
+      ag.bashLift01 = THREE.MathUtils.clamp(bashLift01, 0, 1);
+    }
+    ag.staggerTimer = Math.max(ag.staggerTimer, 0.35);
+    ag.burstLeft = 0;
+    ag.lungeWind = 0;
+    ag.aimRamp = 0;
+    if (ag.coverState !== 0) releaseCoverClaim(ag);
+  };
+
+  const getMeleeTargetHeadPos = (agentKey: string, out: THREE.Vector3): boolean => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying) return false;
+    ag.root.updateMatrixWorld(true);
+    out.set(0, 0.11, 0);
+    ag.headPivot.localToWorld(out);
     return true;
   };
 
@@ -3626,6 +3977,10 @@ export function buildEnemyShooterSystem(
       droplets[i].active = false;
       droplets[i].mesh.visible = false;
     }
+    for (let i = 0; i < severedLimbPool.length; i++) {
+      severedLimbPool[i].active = false;
+      severedLimbPool[i].mesh.visible = false;
+    }
   };
 
   const dispose = () => {
@@ -3665,7 +4020,11 @@ export function buildEnemyShooterSystem(
     shockMat.dispose();
     scorchMat.dispose();
     smokeMat.dispose();
+    severedArmGeo.dispose();
+    severedLegGeo.dispose();
+    goreChunkMat.dispose();
     if (fabricNoise) fabricNoise.dispose();
+    if (skinGrimeTex) skinGrimeTex.dispose();
     root.clear();
   };
 
@@ -3726,7 +4085,10 @@ export function buildEnemyShooterSystem(
     getMeleeTargets,
     applyDamage,
     applyMeleeHit,
-    getAliveCount,
+    getMeleeTargetStatus,
+    pinDownedTarget,
+    getMeleeTargetHeadPos,
+    getAliveCount: (role?: ShooterRole) => getAliveCount(role),
     getSniperExposure01: () => maxSniperExposure01,
     spawnSniperWave,
     removeCorpse,
