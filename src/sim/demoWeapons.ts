@@ -966,7 +966,10 @@ export class DemoWeapons {
           reloadRotZ -= 0.16 * rack;
           this.hands.leftHandGroup.position
             .copy(this._leftRestPos)
-            .add(this._tmpOffset.set(-0.010, 0.056 * rack, 0.058 * rack));
+            // RELOAD ARM FIX (Nov 30, 2026): slide-rack peak halved and
+            // tucked — the support arm stays low under the slide instead of
+            // rising into the lens with its cut end showing.
+            .add(this._tmpOffset.set(0.0, 0.026 * rack, 0.048 * rack));
           this.hands.leftHandGroup.quaternion
             .copy(this._leftRestQuat)
             .slerp(this._reloadOverhandQuat, rack);

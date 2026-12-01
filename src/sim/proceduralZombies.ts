@@ -110,6 +110,14 @@ interface ProceduralZombieAgent extends ZombieAgent {
   headRz: number;
   bloodPoolRadius: number;
   bloodPoolTarget: number;
+  // FREAKISH PASS (Nov 30, 2026): spawn-time misshapen deform. Animation only
+  // ever writes pivot ROTATIONS, so spawn-time pivot scales/positions persist
+  // for the agent's whole life — that is the deform lever. legLen feeds the
+  // analytic pelvis-height math so lengthened legs stay floor-exact.
+  legLenL: number;
+  legLenR: number;
+  lollMul: number;
+  spineTwist: number;
   // Player-location attraction & search memory
   lastKnownX: number;
   lastKnownZ: number;
@@ -209,15 +217,20 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
 
   // EXACT foot-contact pelvis height calculation:
   // Vertical distance from hip joint down to flat boot sole for each leg:
+  // FREAKISH PASS: the (THIGH+SHIN+BOOT) chain is multiplied by the agent's
+  // per-leg spawn length factor — the hip pivot's Y scale stretches the whole
+  // chain by exactly this factor, so feet stay floor-exact on freakish legs.
   const downL =
-    THIGH_L * Math.cos(lHipX) +
-    SHIN_L * Math.cos(lHipX + lKneeX) +
-    BOOT_H +
+    (THIGH_L * Math.cos(lHipX) +
+      SHIN_L * Math.cos(lHipX + lKneeX) +
+      BOOT_H) *
+      ag.legLenL +
     HIP_HALF_W * Math.sin(pelvisZ);
   const downR =
-    THIGH_L * Math.cos(rHipX) +
-    SHIN_L * Math.cos(rHipX + rKneeX) +
-    BOOT_H -
+    (THIGH_L * Math.cos(rHipX) +
+      SHIN_L * Math.cos(rHipX + rKneeX) +
+      BOOT_H) *
+      ag.legLenR -
     HIP_HALF_W * Math.sin(pelvisZ);
 
   // Plant the lower (stance) boot sole at EXACTLY y = 0.000 in rig space
@@ -259,6 +272,7 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
   const spineZ =
     -pelvisZ * 1.24 +
     ag.limpSide * 0.085 +
+    ag.spineTwist +
     Math.sin(elapsed * 1.9 + ag.id * 1.1) * 0.085 +
     headSideRoll * 0.36;
   const spineY =
@@ -274,11 +288,11 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
   const headX =
     -spineX * 0.34 +
     0.09 +
-    Math.sin(elapsed * 1.85 + ag.id * 1.3) * 0.11 +
+    Math.sin(elapsed * 1.85 + ag.id * 1.3) * 0.11 * ag.lollMul +
     ag.flinchPitch * 1.25 * stagger01;
   const headZ =
-    lollSlow * 0.25 +
-    lollDrift * 0.17 +
+    lollSlow * 0.25 * ag.lollMul +
+    lollDrift * 0.17 * ag.lollMul +
     ag.limpSide * 0.14 +
     s * 0.06 +
     headSideRoll;
@@ -792,6 +806,39 @@ export function buildProceduralZombieSystem(
     } else {
       limbs.rig.scale.setScalar(bodyScale);
     }
+
+    // FREAKISH PASS (Lotty, Nov 30, 2026): zombies read too blocky/clean —
+    // make them SKINNY and MISSHAPEN on the existing rig. Starved thin limbs
+    // stretched too long, asymmetric leg/arm lengths, a pinched starved
+    // torso, one shoulder dropped lower than its pair, a constant twisted
+    // spine and a heavier dead-weight head loll. (The Shadow Walker class
+    // that takes this deform further is specced separately for Antigravity —
+    // see agy-brief-walker-menu-horror-2026-11-30.md.)
+    let legLenL = 1;
+    let legLenR = 1;
+    let lollMul = 1;
+    let spineTwist = 0;
+    if (!isJuggernaut) {
+      const thinLeg = 0.66 + rand() * 0.14;
+      legLenL = 1.05 + rand() * 0.09;
+      legLenR = legLenL + (rand() - 0.5) * 0.07;
+      const thinArm = 0.62 + rand() * 0.14;
+      const armLenL = 1.1 + rand() * 0.12;
+      const armLenR = armLenL + (rand() - 0.5) * 0.08;
+      limbs.leftHipPivot.scale.set(thinLeg, legLenL, thinLeg);
+      limbs.rightHipPivot.scale.set(thinLeg, legLenR, thinLeg);
+      limbs.leftShoulderPivot.scale.set(thinArm, armLenL, thinArm);
+      limbs.rightShoulderPivot.scale.set(thinArm, armLenR, thinArm);
+      const torsoThinX = 0.82 + rand() * 0.08;
+      const torsoThinZ = 0.86 + rand() * 0.08;
+      limbs.spinePivot.scale.set(torsoThinX, 1, torsoThinZ);
+      if (rand() < 0.8) {
+        const dropSide = rand() < 0.5 ? limbs.leftShoulderPivot : limbs.rightShoulderPivot;
+        dropSide.position.y -= 0.02 + rand() * 0.03;
+      }
+      lollMul = 1.25 + rand() * 0.45;
+      spineTwist = (rand() - 0.5) * 0.28;
+    }
     agentRoot.add(limbs.contactShadow);
     agentRoot.add(limbs.bloodPool);
     agentRoot.add(limbs.rig);
@@ -854,7 +901,7 @@ export function buildProceduralZombieSystem(
       gaitPhase: rand() * Math.PI * 2,
       gaitRate: isJuggernaut ? 0.88 : 0.92 + rand() * 0.18,
       limpSide: rand() < 0.5 ? -1 : 1,
-      hunchBase: isJuggernaut ? 0.36 : 0.24 + rand() * 0.15,
+      hunchBase: isJuggernaut ? 0.36 : 0.3 + rand() * 0.16,
       armReachOffset: rand() * Math.PI * 2,
       staggerTimer: 0,
       staggerDuration: 0.24,
@@ -904,6 +951,10 @@ export function buildProceduralZombieSystem(
       headRz: 0,
       bloodPoolRadius: 0.08,
       bloodPoolTarget: 0.64 + rand() * 0.30,
+      legLenL,
+      legLenR,
+      lollMul,
+      spineTwist,
       lastKnownX: x + Math.sin(yaw) * 6,
       lastKnownZ: z + Math.cos(yaw) * 6,
       searchTargetX: x,

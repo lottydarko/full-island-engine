@@ -950,11 +950,41 @@ function buildSingleHumanHand(side: 'right' | 'left', ctx: HandBuildContext) {
       },
     });
   }
+  // RELOAD ARM FIX (Lotty playtest, Nov 30, 2026): the upper arm used to END
+  // at z = +0.022 with a flat cap — during the overhand bolt-slap reload the
+  // arm swings up toward the camera and that cut end was plainly visible in
+  // frame ("I can see the end of the arm"). The sleeve now continues another
+  // ~18 cm back and closes in a rounded shoulder dome (radius tapering to
+  // near-zero), so the termination sits far behind the frame line and reads
+  // as anatomy, never as a severed tube, in any reload pose.
+  const shoulderDome: Array<[number, number]> = [
+    [0.07, 0.0585],
+    [0.115, 0.054],
+    [0.155, 0.043],
+    [0.185, 0.027],
+    [0.202, 0.009],
+  ];
+  for (const [dz, dr] of shoulderDome) {
+    upperArmStations.push({
+      pos: new THREE.Vector3(0, 0, dz),
+      rx: dr,
+      ry: dr * 0.94,
+      deform: (theta) => {
+        const crease = Math.cos(theta * 3 - 5) * 0.0012;
+        return {
+          dx: Math.cos(theta) * crease,
+          dy: Math.sin(theta) * crease,
+        };
+      },
+    });
+  }
   const upperArmGeo = ctx.trackGeo(
     applyWindWeightAttribute(
       createAnatomicalLoft(upperArmStations, 24, true, true, 4.6),
       (_x, y, z) => {
-        const normT = THREE.MathUtils.clamp((z + 0.46) / 0.482, 0, 1);
+        // Arm span now runs z -0.46 .. +0.202 (shoulder dome) — wind weight
+        // normalized across the full span so the dome tip does not over-sway.
+        const normT = THREE.MathUtils.clamp((z + 0.46) / 0.662, 0, 1);
         const midBell = Math.sin(normT * Math.PI);
         const underBoost = 0.55 + 0.45 * THREE.MathUtils.smoothstep(0.04, -0.05, y);
         return midBell * 0.58 * underBoost;

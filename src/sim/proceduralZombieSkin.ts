@@ -76,7 +76,7 @@ const ZOMBIE_VARIANTS: readonly VariantPalette[] = [
     pantsBase: [40, 46, 54],
     bootColor: 0x1d1b19,
     hairColor: 0x1c1917,
-    grimeLevel: 0.78,
+    grimeLevel: 0.90,
     skinSeed: 101,
     clothSeed: 211,
   },
@@ -91,7 +91,7 @@ const ZOMBIE_VARIANTS: readonly VariantPalette[] = [
     pantsBase: [44, 43, 42],
     bootColor: 0x29201a,
     hairColor: 0x2b211a,
-    grimeLevel: 0.86,
+    grimeLevel: 0.97,
     skinSeed: 307,
     clothSeed: 409,
   },
@@ -106,7 +106,7 @@ const ZOMBIE_VARIANTS: readonly VariantPalette[] = [
     pantsBase: [46, 48, 40],
     bootColor: 0x191b1d,
     hairColor: 0x292a2c,
-    grimeLevel: 0.68,
+    grimeLevel: 0.80,
     skinSeed: 521,
     clothSeed: 617,
   },
@@ -121,7 +121,7 @@ const ZOMBIE_VARIANTS: readonly VariantPalette[] = [
     pantsBase: [50, 43, 37],
     bootColor: 0x221c18,
     hairColor: 0x181615,
-    grimeLevel: 0.92,
+    grimeLevel: 1.0,
     skinSeed: 733,
     clothSeed: 827,
   },
@@ -136,7 +136,7 @@ const ZOMBIE_VARIANTS: readonly VariantPalette[] = [
     pantsBase: [32, 36, 43],
     bootColor: 0x1c1a19,
     hairColor: 0x332f2a,
-    grimeLevel: 0.82,
+    grimeLevel: 0.94,
     skinSeed: 941,
     clothSeed: 1031,
   },
@@ -1298,11 +1298,11 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       { kind: 'pants', bottomGrimeStrength: 0.80, topShadowStrength: 0.44 },
     );
 
-    const skinBR = deriveBumpAndRoughCanvases(skinCanvas, { baseRoughByte: 158, contrast: 1.5, invertRough: true });
-    const faceBR = deriveBumpAndRoughCanvases(faceCanvas, { baseRoughByte: 152, contrast: 1.8, invertRough: true });
-    const jacketBR = deriveBumpAndRoughCanvases(jacketCanvas, { baseRoughByte: 224, contrast: 1.7, invertRough: true });
-    const shirtBR = deriveBumpAndRoughCanvases(shirtCanvas, { baseRoughByte: 228, contrast: 1.6, invertRough: true });
-    const pantsBR = deriveBumpAndRoughCanvases(pantsCanvas, { baseRoughByte: 226, contrast: 1.7, invertRough: true });
+    const skinBR = deriveBumpAndRoughCanvases(skinCanvas, { baseRoughByte: 158, contrast: 1.9, invertRough: true });
+    const faceBR = deriveBumpAndRoughCanvases(faceCanvas, { baseRoughByte: 152, contrast: 2.2, invertRough: true });
+    const jacketBR = deriveBumpAndRoughCanvases(jacketCanvas, { baseRoughByte: 224, contrast: 2.1, invertRough: true });
+    const shirtBR = deriveBumpAndRoughCanvases(shirtCanvas, { baseRoughByte: 228, contrast: 2.0, invertRough: true });
+    const pantsBR = deriveBumpAndRoughCanvases(pantsCanvas, { baseRoughByte: 226, contrast: 2.1, invertRough: true });
 
     const skinTex = toSrgbTex(skinCanvas, 1, 1);
     const skinBumpTex = toLinearTex(skinBR.bump, 1, 1);

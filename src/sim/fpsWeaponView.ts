@@ -988,7 +988,12 @@ export function createFpsWeaponView(
             reloadPosZ += rack * 0.024;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0.018, 0.065 * rack, 0.095 * rack));
+              // RELOAD ARM FIX (Nov 30, 2026): the overhand rack used to throw
+              // the support hand +0.065 up / +0.095 toward the camera — the
+              // raised arm filled the frame and its cut end showed. Peak is
+              // now ~55% lower and tucked inward (+X toward the gun/camera
+              // line) so the arm stays low over the receiver.
+              .add(_tmpOffset.set(0.030 * rack, 0.030 * rack, 0.072 * rack));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
               .slerp(_reloadOverhandQuat, rack);
@@ -1069,7 +1074,10 @@ export function createFpsWeaponView(
             reloadPosZ += 0.026 * rack;
             kitHands.leftHandGroup.position
               .copy(_kitLeftRestPos)
-              .add(_tmpOffset.set(0.032 * rack, 0.062 * rack, 0.105 * rack));
+              // RELOAD ARM FIX (Nov 30, 2026): same law as the carbine — rack
+              // peak cut from +0.062 up / +0.105 toward camera to a low
+              // inward tuck so the support arm never climbs into the frame.
+              .add(_tmpOffset.set(0.042 * rack, 0.028 * rack, 0.078 * rack));
             kitHands.leftHandGroup.quaternion
               .copy(_kitLeftRestQuat)
               .slerp(_reloadOverhandQuat, rack);
