@@ -50,11 +50,14 @@ import { buildProceduralZombieSystem } from '../sim/proceduralZombies';
 import { SharedWeaponFxPool, type SharedWeaponId } from '../sim/sharedWeapon';
 import { WarehouseWarDirector } from '../sim/warehouseWarDirector';
 import type {
+  ExecutionVictimPoseMode,
+  ExecutionVictimStateOpts,
   ForeignCorpseProjectile,
   MeleeHitKind,
   ZombieFactionTarget,
   ZombieSystemHandles,
 } from '../sim/zombieSystem';
+import type { GoreSplatterMethod } from '../sim/goreDecals';
 import {
   buildCityscapeMap,
   classifyCityscapeSpace,
@@ -326,34 +329,84 @@ export class WallRunEngine {
   private _meleeCamFwd = new THREE.Vector3();
   private _meleeSkullWorld = new THREE.Vector3();
   private _meleeSkullCam = new THREE.Vector3();
-  // Melee items 9/10 (Muse pass): stomp arm/sequence state, face-contact
-  // scratch vectors, camera splatter drops. Fall speed comes from the
-  // engine's existing _parkourState.verticalVel (computed every frame in
-  // syncParkourStateFromPlayer) — no second tracker.
   private _stompArm: { key: string; kind: 'zombie' | 'shooter' } | null = null;
   private _stompArmT = 0;
   private _stompState: {
     active: boolean;
-    phase: 'bash' | 'finisher';
+    phase:
+      | 'bash'
+      | 'head_stomp'
+      | 'grab_hold'
+      | 'grab_air'
+      | 'choke_lift'
+      | 'choke_drive'
+      | 'choke_wall'
+      | 'choke_twist'
+      | 'knife_skull_flurry'
+      | 'punch_flurry'
+      | 'corpse_throw'
+      | 'finisher';
     key: string;
     kind: 'zombie' | 'shooter';
     timer: number;
+    holdSec: number;
     beatsDone: number;
     totalBeats: number;
     finisherHitDone: boolean;
+    lethalDone: boolean;
     x: number;
     z: number;
+    yaw: number;
+    wallX: number;
+    wallZ: number;
+    variant: number;
+    grabDist: number;
   } = {
     active: false,
     phase: 'bash',
     key: '',
     kind: 'zombie',
     timer: 0,
+    holdSec: 0,
     beatsDone: 0,
     totalBeats: 0,
     finisherHitDone: false,
+    lethalDone: false,
     x: 0,
     z: 0,
+    yaw: 0,
+    wallX: 0,
+    wallZ: 0,
+    variant: 0,
+    grabDist: 0.68,
+  };
+  private _airStomp = {
+    active: false,
+    timer: 0,
+  };
+  private _lastChokeMode:
+    | 'choke_lift'
+    | 'choke_drive'
+    | 'choke_wall'
+    | 'choke_twist' = 'choke_twist';
+  private _flingWindow = {
+    armed: false,
+    key: '',
+    kind: 'zombie' as 'zombie' | 'shooter',
+    waitingRelease: false,
+    windowLeft: 0,
+    reholdDown: false,
+    reholdSec: 0,
+  };
+  private _flingCamPan = {
+    active: false,
+    timer: 0,
+    dur: 1.25,
+    savedYaw: 0,
+    savedPitch: 0,
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
   };
   private _meleeCamPos = new THREE.Vector3();
   private _meleeCamDir = new THREE.Vector3();
@@ -714,7 +767,17 @@ export class WallRunEngine {
     this._meleeState.mode = 'none';
     this._stompState.active = false;
     this._stompState.phase = 'bash';
+    this._stompState.holdSec = 0;
+    this._stompState.lethalDone = false;
     this._stompArm = null;
+    this._airStomp.active = false;
+    this._airStomp.timer = 0;
+    this._flingWindow.armed = false;
+    this._flingWindow.windowLeft = 0;
+    this._flingWindow.reholdDown = false;
+    this._flingCamPan.active = false;
+    this.player.setExecutionLegsHidden(false);
+    this.player.setExecutionLookMuted(false);
     this._wipe.active = false;
     this._wipe.beat = 0;
     this._padMeleeWas = false;
@@ -1382,7 +1445,17 @@ export class WallRunEngine {
       districtTagOverride: 'DEMO',
     });
 
-    this.cigaretteRig = createCigaretteSmokeRig(this.camera, this.maxAniso);
+    this.cigaretteRig = createCigaretteSmokeRig(this.camera, this.maxAniso, {
+      worldRoot: this.scene,
+      getFloorY: (wx, wy, wz) => {
+        if (this.warehouseWarMap) return this.warehouseWarMap.sampleFloorY(wx, wy, wz);
+        if (this.hotelMap) return this.hotelMap.sampleFloorY(wx, wy, wz);
+        if (this.warehouseMap) return this.warehouseMap.sampleFloorY(wx, wy, wz);
+        if (this.cityscapeMap) return sampleCityscapeSurface(wx, wy, wz).floorY;
+        return 0;
+      },
+      getPlayerVelXZ: () => ({ x: this._playerVelX, z: this._playerVelZ }),
+    });
 
     this.demo2Director = new Demo2Director({
       getCamera: () => this.camera,
@@ -1770,18 +1843,19 @@ export class WallRunEngine {
     damage: number,
   ): void {
     const dist = Math.hypot(targetX - shooterPos.x, targetY - shooterPos.y, targetZ - shooterPos.z);
-    // Coat the camera regularly in ordinary close gunfights (<= 9.0 m):
-    // LIGHT tier (< 0.45) fades over minutes; point-blank high-damage (<= 2.6 m, >= 45 dmg) reaches HEAVY tier.
-    if (dist <= 9.0) {
-      const range01 = THREE.MathUtils.clamp(1 - (dist - 1.2) / 7.8, 0, 1);
+    // Fresh splatter variance per hit: ordinary close fights coat light mist/drops,
+    // while close/heavy kills trigger heavy tier (>= 0.45) that waits for the visible wipe.
+    if (dist <= 9.5) {
+      const range01 = THREE.MathUtils.clamp(1 - (dist - 1.1) / 8.4, 0, 1);
       const smoothRange = range01 * range01 * (3 - 2 * range01);
-      const dmgBoost = THREE.MathUtils.clamp(damage / 42, 0.72, 1.28);
-      const intensity = (0.22 + smoothRange * 0.46) * dmgBoost;
+      const dmgBoost = THREE.MathUtils.clamp(damage / 38, 0.72, 1.38);
+      const rollVar = 0.8 + Math.random() * 0.44;
+      const intensity = (0.24 + smoothRange * 0.50) * dmgBoost * rollVar;
       this.demo2Director?.triggerCameraBloodSplatter(intensity);
-      const lensSplatter =
-        dist <= 2.6 && damage >= 45
-          ? Math.min(0.65, 0.48 + smoothRange * 0.14)
-          : THREE.MathUtils.clamp((0.14 + smoothRange * 0.24) * dmgBoost, 0.14, 0.42);
+      const heavyQualifies = (dist <= 2.8 && damage >= 34) || (dist <= 3.8 && damage >= 48);
+      const lensSplatter = heavyQualifies
+        ? Math.min(0.76, (0.48 + smoothRange * 0.18) * (0.9 + Math.random() * 0.25))
+        : THREE.MathUtils.clamp((0.14 + smoothRange * 0.26) * dmgBoost * rollVar, 0.12, 0.42);
       this.addCameraSplatter(lensSplatter);
     }
   }
@@ -2679,18 +2753,19 @@ export class WallRunEngine {
     const w = this._splatterCanvas.width;
     const h = this._splatterCanvas.height;
     const heavyEvent = inten >= 0.45;
-    const n = Math.round(14 + inten * 24);
+    const n = Math.round(12 + inten * 28 + Math.random() * 6);
     for (let i = 0; i < n; i++) {
-      const r = 3 + Math.random() * (11 + inten * 26);
-      // Tier law: LIGHT events (< 0.45) lay down light drops that fade over
-      // minutes; HEAVY events (>= 0.45) lay down persistent heavy drops until wiped.
+      const isMistDrop = i % 3 === 0;
+      const r = isMistDrop
+        ? 1.5 + Math.random() * 4.5
+        : 3.5 + Math.random() * (11 + inten * 26);
       const tier: 0 | 1 = heavyEvent && i % 5 !== 4 ? 1 : 0;
       this._splatterDrops.push({
-        x: w * (0.5 + (Math.random() - 0.5) * 0.92),
-        y: h * (0.55 + (Math.random() - 0.5) * 0.82),
+        x: w * (0.5 + (Math.random() - 0.5) * 0.94),
+        y: h * (0.52 + (Math.random() - 0.5) * 0.84),
         r,
-        a: 0.34 + Math.random() * 0.42 + 0.24 * inten,
-        drip: Math.random() * 32 * inten,
+        a: (isMistDrop ? 0.22 : 0.36) + Math.random() * 0.42 + 0.22 * inten,
+        drip: isMistDrop ? 0 : Math.random() * 34 * inten,
         tier,
         age: 0,
         seed: Math.random(),
@@ -2829,52 +2904,71 @@ export class WallRunEngine {
       d.age += dt;
       if (d.tier === 1) {
         anyHeavy = true;
-        // Heavy blood creeps down the lens, very slowly.
-        d.y += (0.5 + d.seed * 1.6) * dt;
+        // Heavy blood beads and runs slowly down the lens until wiped.
+        d.y += (1.1 + d.seed * 2.2) * dt;
         if (d.y - d.r > (this._splatterCanvas?.height ?? 0)) this._splatterDrops.splice(i, 1);
-      } else if (Math.exp(-d.age / 75) * d.a <= 0.012) {
-        this._splatterDrops.splice(i, 1);
+      } else {
+        // Light drops bead & creep softly down while fading over minutes.
+        if (d.r > 3.2) d.y += (0.28 + d.seed * 0.5) * dt;
+        if (Math.exp(-d.age / 75) * d.a <= 0.012) {
+          this._splatterDrops.splice(i, 1);
+        }
       }
     }
     if (this._splatterDrops.length === 0) {
       this.drawSplatter();
       return;
     }
-    // Redraw every frame while heavy blood is moving; light-only blood
-    // fades so slowly that ~4 Hz is indistinguishable and much cheaper.
     this._splatterRedrawAccum += dt;
-    const interval = anyHeavy ? 0 : 0.25;
+    const interval = anyHeavy ? 0 : 0.22;
     if (this._splatterRedrawAccum >= interval) {
       this._splatterRedrawAccum = 0;
       this.drawSplatter();
     }
   }
 
-  // ── LENS WIPE (presentation pass, item 8) ───────────────────────────────
-  // Once a heavy-splatter sequence ends (the gravity-melee bash finishing is
-  // the canonical case), the player's free hand comes up and wipes the lens:
-  // ONE fast swipe (~0.55 s) and ALL heavy blood is gone. The hand pose lives
-  // in fpsWeaponView ('lens_wipe'); this is the driver + trigger.
+  // ── LENS WIPE (1E confirmed defect fixed) ───────────────────────────────
+  // Triggered automatically shortly after any heavy-splatter combat sequence:
+  // visible camera-space glove swipe enters left -> drags right across lens
+  // clearing heavy blood along its swipe path!
   private updateLensWipe(dt: number): void {
     const w = this._wipe;
-    const meleeBusy = this._stompState.active || this._meleeState.active;
+    const meleeBusy =
+      this._stompState.active ||
+      this._meleeState.active ||
+      this._airStomp.active ||
+      this._flingCamPan.active;
     if (w.active) {
       if (meleeBusy) {
-        // A real melee takes the channel back — the wipe yields.
         w.active = false;
         this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
         return;
       }
       w.timer += dt;
-      const WIPE_SEC = 0.55;
+      const WIPE_SEC = 0.54;
       const u = Math.min(1, w.timer / WIPE_SEC);
-      if (!w.cleared && u >= 0.5) {
+      // Clear heavy drops progressively as the palm sweeps left -> right across screen!
+      const sweepEase = u * u * (3 - 2 * u);
+      const clearX = (this._splatterCanvas?.width ?? 1280) * THREE.MathUtils.lerp(-0.08, 1.08, sweepEase);
+      let removedAny = false;
+      for (let i = this._splatterDrops.length - 1; i >= 0; i--) {
+        if (this._splatterDrops[i].tier === 1 && (this._splatterDrops[i].x <= clearX || u >= 0.94)) {
+          this._splatterDrops.splice(i, 1);
+          removedAny = true;
+        }
+      }
+      if (removedAny) {
+        this._splatterRedrawAccum = 99;
+        this.updateCameraSplatter(0);
+      }
+      if (!w.cleared && u >= 0.45) {
         w.cleared = true;
-        this.clearHeavySplatter();
+        this.fpsWeaponView?.addHandBlood(0.18);
       }
       this.demo2Director?.setMeleeAnimState({ mode: 'lens_wipe', progress01: u });
       if (u >= 1) {
         w.active = false;
+        this.clearHeavySplatter();
         this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
       }
       return;
@@ -2883,9 +2977,8 @@ export class WallRunEngine {
       w.beat = 0;
       return;
     }
-    // A short beat after the violence ends, then the hand comes up.
     w.beat += dt;
-    if (w.beat >= 0.3) {
+    if (w.beat >= 0.25) {
       w.beat = 0;
       w.active = true;
       w.timer = 0;
@@ -2963,77 +3056,302 @@ export class WallRunEngine {
     return this.shooters?.getMeleeTargetHeadPos(key, out) ?? false;
   }
 
+  private getCollisionWorldNow() {
+    return (
+      this.cityscapeMap?.collisionWorld ??
+      this.warehouseMap?.collisionWorld ??
+      this.warehouseWarMap?.collisionWorld ??
+      this.towerMap?.collisionWorld ??
+      this.demo2Room?.collisionWorld ??
+      null
+    );
+  }
+
+  private findNearestHardSurface(
+    ox: number,
+    oy: number,
+    oz: number,
+    fwdX: number,
+    fwdZ: number,
+  ): { x: number; y: number; z: number; dist: number } | null {
+    const col = this.getCollisionWorldNow();
+    if (!col) return null;
+    const angles = [0, 0.28, -0.28, 0.56, -0.56, 0.9, -0.9, 1.35, -1.35, 2.0, -2.0, Math.PI];
+    let best: { x: number; y: number; z: number; dist: number } | null = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < angles.length; i++) {
+      const a = angles[i];
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const dx = fwdX * cos - fwdZ * sin;
+      const dz = fwdX * sin + fwdZ * cos;
+      for (let d = 1.2; d <= 18.0; d += 0.45) {
+        const px = ox + dx * d;
+        const pz = oz + dz * d;
+        const res = col.resolveCircleAtY(px, oy, pz, 0.28, 1.4);
+        if (res.hit) {
+          const score = d + Math.abs(a) * 1.4;
+          if (score < bestScore) {
+            bestScore = score;
+            best = { x: res.x, y: oy + 0.9, z: res.z, dist: d };
+          }
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
+  private findWallBehindVictim(
+    vx: number,
+    vy: number,
+    vz: number,
+    pushX: number,
+    pushZ: number,
+  ): { x: number; z: number; normX: number; normZ: number } | null {
+    const col = this.getCollisionWorldNow();
+    if (!col) return null;
+    for (let d = 0.25; d <= 1.35; d += 0.18) {
+      const px = vx + pushX * d;
+      const pz = vz + pushZ * d;
+      const res = col.resolveCircleAtY(px, vy, pz, 0.36, 1.5);
+      if (res.hit) {
+        let nx = res.x - px;
+        let nz = res.z - pz;
+        const nLen = Math.hypot(nx, nz);
+        if (nLen < 1e-4) {
+          nx = -pushX;
+          nz = -pushZ;
+        } else {
+          nx /= nLen;
+          nz /= nLen;
+        }
+        return { x: res.x, z: res.z, normX: nx, normZ: nz };
+      }
+    }
+    return null;
+  }
+
+  private applyVictimExecState(
+    key: string,
+    kind: 'zombie' | 'shooter',
+    opts: ExecutionVictimStateOpts,
+  ): void {
+    if (kind === 'zombie') {
+      this.zombies?.setExecutionState?.(key, opts);
+    } else {
+      this.shooters?.setExecutionState(key, opts);
+    }
+  }
+
+  private openVictimHead(key: string, kind: 'zombie' | 'shooter', dirX: number, dirZ: number): void {
+    if (kind === 'zombie') {
+      this.zombies?.openEnemyHead?.(key, dirX, dirZ, this._playerPos);
+    } else {
+      this.shooters?.openEnemyHead(key, dirX, dirZ, this._playerPos);
+    }
+  }
+
+  private throwVictimCorpse(
+    key: string,
+    kind: 'zombie' | 'shooter',
+    dirX: number,
+    dirZ: number,
+    horizSpeed: number,
+    vertSpeed: number,
+    isFling = false,
+  ): boolean {
+    if (kind === 'zombie') {
+      return this.zombies?.throwCorpse?.(key, dirX, dirZ, horizSpeed, vertSpeed, isFling) ?? false;
+    }
+    return this.shooters?.throwCorpse(key, dirX, dirZ, horizSpeed, vertSpeed, isFling) ?? false;
+  }
+
+  private emitMethodGore(
+    kind: 'zombie' | 'shooter',
+    method: GoreSplatterMethod,
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    damage: number,
+    rangeM: number,
+  ): number {
+    if (kind === 'zombie' && this.zombies?.spawnMethodSplatter) {
+      return this.zombies.spawnMethodSplatter(method, x, y, z, dirX, dirZ, damage, rangeM);
+    }
+    if (kind === 'shooter' && this.shooters?.spawnMethodSplatter) {
+      return this.shooters.spawnMethodSplatter(method, x, y, z, dirX, dirZ, damage, rangeM);
+    }
+    return 0.48;
+  }
+
+  private readRsCardinalInput(pad: Gamepad | null): 'up' | 'down' | 'left' | 'right' | 'none' {
+    let ax = pad ? (pad.axes[2] ?? 0) : 0;
+    let ay = pad ? (pad.axes[3] ?? 0) : 0;
+    if (Math.hypot(ax, ay) < 0.36) {
+      // Generous keyboard fallback while KeyV is held
+      ax = (this._heldKeys.has('ArrowRight') ? 1 : 0) - (this._heldKeys.has('ArrowLeft') ? 1 : 0);
+      ay = (this._heldKeys.has('ArrowDown') ? 1 : 0) - (this._heldKeys.has('ArrowUp') ? 1 : 0);
+    }
+    if (Math.hypot(ax, ay) < 0.36) return 'none';
+    if (Math.abs(ay) >= Math.abs(ax)) {
+      return ay < 0 ? 'up' : 'down';
+    }
+    return ax > 0 ? 'right' : 'left';
+  }
+
   private computeHeadBashSlam(timer: number): number {
-    const beatU = (timer % 0.35) / 0.35;
-    if (beatU < 0.50) {
-      const t = beatU / 0.50;
+    // Family Tempo Law + 1D: fast 0.24 s violent slam cycles (peaks at 0.11, 0.35, 0.59)
+    const beatLen = 0.24;
+    const beatU = (timer % beatLen) / beatLen;
+    if (beatU < 0.46) {
+      const t = beatU / 0.46;
       return t * t;
     }
-    return 1 - THREE.MathUtils.smoothstep(beatU, 0.56, 0.98);
+    return 1 - THREE.MathUtils.smoothstep(beatU, 0.52, 0.96);
   }
 
   private applyHeadBashCameraAndHandLock(): void {
     const s = this._stompState;
-    if (!s.active || s.phase !== 'bash' || !this.demo2Director) return;
-    const slam = this.computeHeadBashSlam(s.timer);
+    if (this._flingCamPan.active) {
+      const fp = this._flingCamPan;
+      const u = THREE.MathUtils.clamp(fp.timer / fp.dur, 0, 1);
+      // Smooth fast pan to watch corpse slam hard surface, then pan straight back to exact saved angle
+      const lookEnv =
+        u < 0.22
+          ? THREE.MathUtils.smoothstep(u, 0, 0.22)
+          : u > 0.68
+            ? 1 - THREE.MathUtils.smoothstep(u, 0.68, 1.0)
+            : 1.0;
+      const lx = fp.targetX - this.camera.position.x;
+      const ly = fp.targetY - this.camera.position.y;
+      const lz = fp.targetZ - this.camera.position.z;
+      const tYaw = Math.atan2(-lx, -lz);
+      const tPitch = THREE.MathUtils.clamp(Math.atan2(ly, Math.max(0.25, Math.hypot(lx, lz))), -1.1, 0.8);
+      const dYaw = Math.atan2(Math.sin(tYaw - fp.savedYaw), Math.cos(tYaw - fp.savedYaw));
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.y = fp.savedYaw + dYaw * lookEnv;
+      this.camera.rotation.x = THREE.MathUtils.lerp(fp.savedPitch, tPitch, lookEnv) + this._hitJoltPitch * 0.4;
+      this.camera.updateMatrixWorld(true);
+      return;
+    }
+    if (!s.active || !this.demo2Director) return;
+
+    const p = s.phase;
+    if (p === 'grab_air' || p === 'corpse_throw' || p === 'finisher' || p === 'head_stomp') return;
+
+    const vp = this.findMeleeVictimPos(s.key, s.kind);
     const skullOk = this.getMeleeTargetHeadPos(s.key, s.kind, this._meleeSkullWorld);
     if (!skullOk) {
-      this._meleeSkullWorld.set(s.x, this._playerPos.y + 0.28, s.z);
+      this._meleeSkullWorld.set(s.x, this._playerPos.y + (p === 'bash' ? 0.28 : 1.38), s.z);
     }
-    const vp = this.findMeleeVictimPos(s.key, s.kind);
     const sx = this._meleeSkullWorld.x;
     const sy = this._meleeSkullWorld.y;
     const sz = this._meleeSkullWorld.z;
-    const floorMinY = (vp ? vp.feetY : this._playerPos.y) + 0.36;
+    const floorMinY = (vp ? vp.feetY : this._playerPos.y) + 0.34;
 
+    if (p === 'bash') {
+      const slam = this.computeHeadBashSlam(s.timer);
+      let dx = this.camera.position.x - sx;
+      let dz = this.camera.position.z - sz;
+      let d = Math.hypot(dx, dz);
+      if (d < 0.06) {
+        this.camera.getWorldDirection(this._meleeCamFwd);
+        dx = -this._meleeCamFwd.x;
+        dz = -this._meleeCamFwd.z;
+        d = Math.hypot(dx, dz) || 1;
+      }
+      const dirX = dx / d;
+      const dirZ = dz / d;
+      const camDist = THREE.MathUtils.lerp(0.52, 0.40, slam);
+      const targetCamX = sx + dirX * camDist;
+      const targetCamZ = sz + dirZ * camDist;
+      // Bigger range of motion: lifts high then drives down 0.22 m locked to the slam rhythm!
+      const targetCamY = Math.max(floorMinY, sy + 0.50 - 0.22 * slam);
+      const env = Math.min(1, s.timer / 0.07);
+      this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, targetCamX, env);
+      this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, targetCamY, env);
+      this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, targetCamZ, env);
+
+      const lookX = sx - this.camera.position.x;
+      const lookY = sy - 0.04 - this.camera.position.y;
+      const lookZ = sz - this.camera.position.z;
+      const targetYaw = Math.atan2(-lookX, -lookZ);
+      const targetPitch =
+        Math.atan2(lookY, Math.max(0.12, Math.hypot(lookX, lookZ))) - 0.14 * slam;
+      const targetRoll = (s.beatsDone % 2 === 0 ? -0.045 : 0.045) * slam;
+
+      this.camera.rotation.order = 'YXZ';
+      const dYaw = Math.atan2(
+        Math.sin(targetYaw - this.camera.rotation.y),
+        Math.cos(targetYaw - this.camera.rotation.y),
+      );
+      this.camera.rotation.y += dYaw * env;
+      this.camera.rotation.x = THREE.MathUtils.lerp(this.camera.rotation.x, targetPitch, env) + this._hitJoltPitch * 0.45;
+      this.camera.rotation.z = THREE.MathUtils.lerp(this.camera.rotation.z, targetRoll, env) + this._hitJoltRoll * 0.45;
+      this.camera.updateMatrixWorld(true);
+
+      this._meleeSkullCam.copy(this._meleeSkullWorld);
+      this.camera.worldToLocal(this._meleeSkullCam);
+      this.demo2Director.setMeleeAnimState({
+        mode: 'head_bash',
+        progress01: THREE.MathUtils.clamp(s.timer / 0.72, 0, 1),
+        targetCamX: this._meleeSkullCam.x,
+        targetCamY: this._meleeSkullCam.y,
+        targetCamZ: this._meleeSkullCam.z,
+        slam01: slam,
+        phaseVel01: 0.4 + Math.abs(slam - 0.5) * 1.4,
+      });
+      return;
+    }
+
+    // Standing/kneeling executions ('grab_hold', 'choke_*', 'knife_skull_flurry', 'punch_flurry'):
+    const isDriveOrKnife = p === 'choke_drive' || p === 'knife_skull_flurry';
+    const wantY = isDriveOrKnife
+      ? Math.max(floorMinY + 0.18, sy + 0.42)
+      : Math.max(floorMinY + 0.45, this._playerPos.y + 1.48);
     let dx = this.camera.position.x - sx;
     let dz = this.camera.position.z - sz;
-    let d = Math.hypot(dx, dz);
-    if (d < 0.06) {
-      this.camera.getWorldDirection(this._meleeCamFwd);
-      dx = -this._meleeCamFwd.x;
-      dz = -this._meleeCamFwd.z;
-      d = Math.hypot(dx, dz) || 1;
-    }
-    const dirX = dx / d;
-    const dirZ = dz / d;
-    const camDist = THREE.MathUtils.lerp(0.50, 0.42, slam);
-    const targetCamX = sx + dirX * camDist;
-    const targetCamZ = sz + dirZ * camDist;
-    const targetCamY = Math.max(floorMinY, sy + 0.44 - 0.16 * slam);
-
-    const env = Math.min(1, s.timer / 0.09);
-    this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, targetCamX, env);
-    this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, targetCamY, env);
-    this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, targetCamZ, env);
+    let d = Math.hypot(dx, dz) || 1;
+    const camDist = p === 'knife_skull_flurry' ? 0.50 : 0.56;
+    const tCamX = sx + (dx / d) * camDist;
+    const tCamZ = sz + (dz / d) * camDist;
+    const env = Math.min(1, s.timer / 0.08 + 0.35);
+    this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, tCamX, env);
+    this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, wantY, env);
+    this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, tCamZ, env);
 
     const lookX = sx - this.camera.position.x;
-    const lookY = sy - 0.04 - this.camera.position.y;
+    const lookY = sy - (p === 'choke_lift' || p === 'choke_wall' || p === 'choke_twist' || p === 'grab_hold' ? 0.12 : 0.04) - this.camera.position.y;
     const lookZ = sz - this.camera.position.z;
     const targetYaw = Math.atan2(-lookX, -lookZ);
-    const targetPitch =
-      Math.atan2(lookY, Math.max(0.12, Math.hypot(lookX, lookZ))) - 0.08 * slam;
-    const targetRoll = (s.beatsDone % 2 === 0 ? -0.032 : 0.032) * slam;
-
+    const targetPitch = Math.atan2(lookY, Math.max(0.15, Math.hypot(lookX, lookZ)));
     this.camera.rotation.order = 'YXZ';
     const dYaw = Math.atan2(
       Math.sin(targetYaw - this.camera.rotation.y),
       Math.cos(targetYaw - this.camera.rotation.y),
     );
     this.camera.rotation.y += dYaw * env;
-    this.camera.rotation.x = THREE.MathUtils.lerp(this.camera.rotation.x, targetPitch, env) + this._hitJoltPitch * 0.45;
-    this.camera.rotation.z = THREE.MathUtils.lerp(this.camera.rotation.z, targetRoll, env) + this._hitJoltRoll * 0.45;
+    this.camera.rotation.x = THREE.MathUtils.lerp(this.camera.rotation.x, targetPitch, env) + this._hitJoltPitch * 0.55;
+    this.camera.rotation.z += this._hitJoltRoll * 0.55;
     this.camera.updateMatrixWorld(true);
 
     this._meleeSkullCam.copy(this._meleeSkullWorld);
     this.camera.worldToLocal(this._meleeSkullCam);
+    const beatPeriod = p === 'knife_skull_flurry' ? 0.145 : p === 'punch_flurry' ? 0.14 : 0.35;
+    const bu = (s.timer % beatPeriod) / beatPeriod;
+    const flurrySlam = bu < 0.45 ? (bu / 0.45) * (bu / 0.45) : 1 - THREE.MathUtils.smoothstep(bu, 0.5, 0.95);
     this.demo2Director.setMeleeAnimState({
-      mode: 'head_bash',
-      progress01: THREE.MathUtils.clamp(s.timer / 1.05, 0, 1),
+      mode: p as MeleeAnimMode,
+      progress01: THREE.MathUtils.clamp(s.timer / (p === 'grab_hold' ? 0.48 : 1.25), 0, 1),
       targetCamX: this._meleeSkullCam.x,
       targetCamY: this._meleeSkullCam.y,
       targetCamZ: this._meleeSkullCam.z,
-      slam01: slam,
+      slam01: p === 'knife_skull_flurry' || p === 'punch_flurry' ? flurrySlam : 0.5,
+      variant: s.variant,
+      phaseVel01: p === 'knife_skull_flurry' || p === 'punch_flurry' ? 1.2 : 0.45,
     });
   }
 
@@ -3143,6 +3461,8 @@ export class WallRunEngine {
     if (
       this._meleeState.active ||
       this._stompState.active ||
+      this._airStomp.active ||
+      this._flingCamPan.active ||
       this._hijackState.active ||
       this.vehicles?.getActiveVehicle()
     ) {
@@ -3154,7 +3474,7 @@ export class WallRunEngine {
     return true;
   }
 
-  private findGroundBashTarget(): {
+  private findExecutionTarget(maxDistCap: number): {
     key: string;
     kind: 'zombie' | 'shooter';
     x: number;
@@ -3162,6 +3482,11 @@ export class WallRunEngine {
     z: number;
     scale: number;
     headY: number;
+    dist: number;
+    downed: boolean;
+    staggered: boolean;
+    isJuggernaut: boolean;
+    isShadowWalker: boolean;
   } | null {
     this.camera.getWorldDirection(this._meleeCamFwd);
     const fl = Math.hypot(this._meleeCamFwd.x, this._meleeCamFwd.z) || 1;
@@ -3175,29 +3500,40 @@ export class WallRunEngine {
       z: number;
       scale: number;
       headY: number;
+      dist: number;
+      downed: boolean;
+      staggered: boolean;
+      isJuggernaut: boolean;
+      isShadowWalker: boolean;
     } | null = null;
-    let bestDist = Infinity;
+    let bestScore = Infinity;
 
-    const consider = (
-      key: string,
-      kind: 'zombie' | 'shooter',
-      x: number,
-      feetY: number,
-      z: number,
-    ) => {
+    const consider = (key: string, kind: 'zombie' | 'shooter', x: number, feetY: number, z: number) => {
       const st = this.getMeleeTargetStatus(key, kind);
-      if (!st || (!st.downed && !st.staggered)) return;
+      if (!st) return;
       const dx = x - this._playerPos.x;
       const dz = z - this._playerPos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 1.85 || Math.abs(feetY - this._playerPos.y) > 1.45) return;
-      if (dist > 1.05) {
-        const dot = (dx / dist) * fx + (dz / dist) * fz;
-        if (dot < 0.1) return;
-      }
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = { key, kind, x, feetY, z, scale: st.bodyScale, headY: st.headY };
+      if (dist > maxDistCap || Math.abs(feetY - this._playerPos.y) > 1.55) return;
+      const dot = dist > 0.05 ? (dx / dist) * fx + (dz / dist) * fz : 1;
+      if (dist > 0.95 && dot < 0.08) return;
+      const score = dist - dot * 0.45 - (st.downed ? 0.15 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = {
+          key,
+          kind,
+          x,
+          feetY,
+          z,
+          scale: st.bodyScale,
+          headY: st.headY,
+          dist,
+          downed: st.downed,
+          staggered: st.staggered,
+          isJuggernaut: Boolean(st.isJuggernaut),
+          isShadowWalker: Boolean(st.isShadowWalker),
+        };
       }
     };
 
@@ -3219,117 +3555,351 @@ export class WallRunEngine {
     return best;
   }
 
-  /** Arm the head bash: a living enemy whose head top sits in the landing
-   *  window below the falling player (horiz ≤ 1.25 m). Nearest wins. */
-  private tryArmStomp(): boolean {
-    const px = this._playerPos.x;
-    const py = this._playerPos.y;
-    const pz = this._playerPos.z;
-    let bestKey = '';
-    let bestKind: 'zombie' | 'shooter' = 'zombie';
+  private findFreshCorpseNear(maxDist: number): {
+    key: string;
+    kind: 'zombie' | 'shooter';
+    x: number;
+    y: number;
+    z: number;
+    dist: number;
+  } | null {
+    this.camera.getWorldDirection(this._meleeCamFwd);
+    const fl = Math.hypot(this._meleeCamFwd.x, this._meleeCamFwd.z) || 1;
+    const fx = this._meleeCamFwd.x / fl;
+    const fz = this._meleeCamFwd.z / fl;
+    let best: { key: string; kind: 'zombie' | 'shooter'; x: number; y: number; z: number; dist: number } | null = null;
     let bestD = Infinity;
-    const consider = (
-      key: string,
-      kind: 'zombie' | 'shooter',
-      x: number,
-      feetY: number,
-      z: number,
-      scale: number,
-    ) => {
-      const d = Math.hypot(x - px, z - pz);
-      if (d > 1.25) return;
-      const st = this.getMeleeTargetStatus(key, kind);
-      const headTopY = st ? st.headY + 0.08 * st.bodyScale : feetY + 1.62 * scale;
-      const gap = py - headTopY;
-      if (gap < -0.65 || gap > 2.2) return;
-      if (d < bestD) {
-        bestD = d;
-        bestKey = key;
-        bestKind = kind;
+    const consider = (key: string, kind: 'zombie' | 'shooter', x: number, y: number, z: number) => {
+      const dx = x - this._playerPos.x;
+      const dz = z - this._playerPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > maxDist || Math.abs(y - this._playerPos.y) > 1.6) return;
+      if (dist > 0.9) {
+        const dot = (dx / dist) * fx + (dz / dist) * fz;
+        if (dot < -0.1) return;
+      }
+      if (dist < bestD) {
+        bestD = dist;
+        best = { key, kind, x, y, z, dist };
       }
     };
     if (this.zombies) {
       for (let i = 0; i < this.zombies.agents.length; i++) {
         const ag = this.zombies.agents[i];
-        if (!ag.alive || ag.dying) continue;
-        const scale = (ag as unknown as { bodyScale?: number }).bodyScale ?? 1;
-        consider(`zombie_${ag.id}`, 'zombie', ag.x, ag.y, ag.z, scale);
+        if (ag.alive && !ag.dying) continue;
+        consider(ag.key ?? `zombie_${ag.id}`, 'zombie', ag.x, ag.y, ag.z);
       }
     }
     if (this.shooters) {
-      this._meleeRawScratch.length = 0;
-      this.shooters.getMeleeTargets(this._meleeRawScratch);
-      for (let i = 0; i < this._meleeRawScratch.length; i++) {
-        const sh = this._meleeRawScratch[i];
-        consider(sh.id, 'shooter', sh.x, sh.y - 1.0, sh.z, 1);
+      for (let i = 0; i < this.shooters.agents.length; i++) {
+        const ag = this.shooters.agents[i];
+        if (ag.alive && !ag.dying) continue;
+        consider(ag.key, 'shooter', ag.x, ag.y, ag.z);
       }
     }
-    if (!bestKey) return false;
-    this._stompArm = { key: bestKey, kind: bestKind };
-    this._stompArmT = 0;
-    return true;
+    return best;
   }
 
-  private startGroundBash(vp: { key: string; kind: 'zombie' | 'shooter'; x: number; z: number }): void {
+  private startGrabAir(): void {
     this._stompArm = null;
-    this.pinDownedMeleeTarget(vp.key, vp.kind, 1.35, 1.0);
     const s = this._stompState;
     s.active = true;
-    s.phase = 'bash';
-    s.key = vp.key;
-    s.kind = vp.kind;
+    s.phase = 'grab_air';
+    s.key = '';
     s.timer = 0;
+    s.holdSec = 0;
+    s.beatsDone = 0;
+    s.lethalDone = false;
+    this.player.setExecutionLegsHidden(false);
+    this.player.setExecutionLookMuted(false);
+    arenaAudio.play('knife_slash', 0, 0);
+    this.demo2Director?.setMeleeAnimState({ mode: 'grab_air', progress01: 0.01 });
+  }
+
+  private startExecutionGrab(t: NonNullable<ReturnType<WallRunEngine['findExecutionTarget']>>): void {
+    this._stompArm = null;
+    this._flingWindow.armed = false;
+    const dx = t.x - this._playerPos.x;
+    const dz = t.z - this._playerPos.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const dirX = dx / len;
+    const dirZ = dz / len;
+    // Reach tiers: <= 1.40m step-in; <= 1.80m hard-cap animation lunge closes to arm's length (~0.66m).
+    const stepNeed = Math.max(0, t.dist - 0.68);
+    if (stepNeed > 0.04) {
+      this.player.triggerMeleeCommitStep(dirX, dirZ, Math.min(8.5, stepNeed / 0.11), 0.11);
+    }
+    const faceYaw = Math.atan2(-dirX, -dirZ);
+    const s = this._stompState;
+    s.active = true;
+    s.phase = 'grab_hold';
+    s.key = t.key;
+    s.kind = t.kind;
+    s.timer = 0;
+    s.holdSec = 0;
     s.beatsDone = 0;
     s.totalBeats = 0;
     s.finisherHitDone = false;
-    s.x = vp.x;
-    s.z = vp.z;
-    this.demo2Director?.setMeleeAnimState({ mode: 'head_bash', progress01: 0.01, slam01: 0 });
+    s.lethalDone = false;
+    s.x = t.x;
+    s.z = t.z;
+    s.yaw = faceYaw;
+    s.grabDist = Math.min(t.dist, 1.80);
+    s.variant = 0;
+
+    this.player.setExecutionLegsHidden(true);
+    this.player.setExecutionLookMuted(true);
+    if (t.downed) {
+      this.pinDownedMeleeTarget(t.key, t.kind, 0.9, 1.0);
+    } else {
+      this.applyVictimExecState(t.key, t.kind, {
+        mode: 'grab',
+        facingYaw: faceYaw,
+        struggle01: 1,
+      });
+    }
+    this.triggerControllerRumble(0.45, 0.2, 65);
+    this.demo2Director?.setMeleeAnimState({ mode: 'grab_hold', progress01: 0.01 });
   }
 
-  private startStompBash(vp: { x: number; feetY: number; z: number; scale: number; headY: number }): void {
-    const arm = this._stompArm;
-    if (!arm) return;
-    this._stompArm = null;
-    // Air STOMP TAKEDOWN first: the landing IS a stomp onto the enemy,
-    // knocking them flat and flowing straight into the ground bash loop.
-    const headPt = new THREE.Vector3(vp.x, vp.headY, vp.z);
-    if (arm.kind === 'shooter') {
-      this.shooters?.applyDamage(arm.key, 32, this._playerPos, headPt);
-    } else {
-      this.zombies?.applyDamage(arm.key, 32, this._playerPos, headPt);
-    }
-    arenaAudio.play('butt_strike');
-    arenaAudio.play('head_bash', 0, 0);
-    this.player.addCameraJolt(0.11, 0.025, 0.5, 0.45);
-    this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.1, -0.16, 0.06);
-    this.addCameraSplatter(0.45);
-    this.fpsWeaponView?.addHandBlood(0.35);
-    this.triggerControllerRumble(0.9, 0.35, 130);
-
-    const aliveAfter = this.findMeleeVictimPos(arm.key, arm.kind);
+  private selectExecutionKill(
+    choice: 'up' | 'down' | 'left' | 'right' | 'none',
+  ): void {
     const s = this._stompState;
-    s.active = true;
-    s.key = arm.key;
-    s.kind = arm.kind;
-    s.x = vp.x;
-    s.z = vp.z;
-    if (aliveAfter) {
-      this.pinDownedMeleeTarget(arm.key, arm.kind, 1.5, 1.0);
-      s.phase = 'bash';
-      s.timer = 0;
-      s.beatsDone = 0;
-      s.totalBeats = 1;
-      s.finisherHitDone = false;
+    const st = this.getMeleeTargetStatus(s.key, s.kind);
+    const vp = this.findMeleeVictimPos(s.key, s.kind);
+    if (!st || !vp) {
+      this.endExecutionCleanly();
+      return;
+    }
+
+    let resolved: typeof s.phase = 'punch_flurry';
+    if (choice === 'down' || (choice === 'none' && st.downed)) {
+      resolved = 'bash';
+    } else if (choice === 'left' || (choice === 'none' && !st.downed)) {
+      resolved = 'punch_flurry';
+    } else if (choice === 'right') {
+      resolved = st.isJuggernaut ? 'bash' : 'knife_skull_flurry';
+    } else if (choice === 'up') {
+      if (st.isJuggernaut) {
+        resolved = 'bash';
+      } else {
+        this.camera.getWorldDirection(this._meleeCamFwd);
+        const fLen = Math.hypot(this._meleeCamFwd.x, this._meleeCamFwd.z) || 1;
+        const fx = this._meleeCamFwd.x / fLen;
+        const fz = this._meleeCamFwd.z / fLen;
+        const wall = this.findWallBehindVictim(vp.x, vp.feetY, vp.z, fx, fz);
+        if (wall && this._lastChokeMode !== 'choke_wall') {
+          resolved = 'choke_wall';
+          s.wallX = wall.x;
+          s.wallZ = wall.z;
+          this.applyVictimExecState(s.key, s.kind, {
+            mode: 'choke_wall',
+            worldX: wall.x,
+            worldZ: wall.z,
+            facingYaw: Math.atan2(wall.normX, wall.normZ),
+            struggle01: 1,
+          });
+        } else {
+          const openChokes: Array<'choke_lift' | 'choke_drive' | 'choke_twist'> = [
+            'choke_lift',
+            'choke_drive',
+            'choke_twist',
+          ];
+          const filtered = openChokes.filter((c) => c !== this._lastChokeMode);
+          resolved = filtered[Math.floor(Math.random() * filtered.length)];
+        }
+        this._lastChokeMode = resolved;
+      }
+    }
+
+    s.phase = resolved;
+    s.timer = 0;
+    s.beatsDone = 0;
+    s.finisherHitDone = false;
+    s.lethalDone = false;
+    s.variant = 0;
+
+    if (resolved === 'bash') {
+      this.pinDownedMeleeTarget(s.key, s.kind, 1.2, 1.0);
+      this.applyVictimExecState(s.key, s.kind, { mode: 'bash' });
       this.demo2Director?.setMeleeAnimState({ mode: 'head_bash', progress01: 0.01, slam01: 0 });
     } else {
-      s.phase = 'finisher';
-      s.timer = 0.14;
-      s.beatsDone = 3;
-      s.totalBeats = 3;
-      s.finisherHitDone = true;
-      this.demo2Director?.setMeleeAnimState({ mode: 'head_stomp', progress01: 0.4 });
+      this.applyVictimExecState(s.key, s.kind, {
+        mode:
+          resolved === 'knife_skull_flurry'
+            ? 'knife_flurry'
+            : (resolved as ExecutionVictimPoseMode),
+        struggle01: 1,
+        headDmg01: 0,
+      });
+      this.demo2Director?.setMeleeAnimState({ mode: resolved as MeleeAnimMode, progress01: 0.01 });
     }
+  }
+
+  private endExecutionCleanly(): void {
+    const s = this._stompState;
+    if (s.key) {
+      this.applyVictimExecState(s.key, s.kind, { mode: 'none' });
+    }
+    s.active = false;
+    this.player.setExecutionLegsHidden(false);
+    this.player.setExecutionLookMuted(false);
+    this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+  }
+
+  private resolveAirStompLanding(meleeHeld: boolean): void {
+    this._airStomp.active = false;
+    this.player.plantStompLanding();
+
+    // Scan radius outcomes on landing: <= 0.78m well-aimed blatant head stomp,
+    // <= 1.65m forgiveness pull onto head -> flows to bash if alive & held,
+    // > 1.65m empty ground stomp (zero slide, hurts no one).
+    const t = this.findExecutionTarget(1.65);
+    arenaAudio.play('butt_strike');
+    this.player.addCameraJolt(0.12, 0.03, 0.55, 0.48);
+    this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.11, -0.18, 0.06);
+    this.triggerControllerRumble(0.92, 0.38, 140);
+
+    if (!t) {
+      this.demo2Director?.setMeleeAnimState({ mode: 'head_stomp', progress01: 0.5 });
+      return;
+    }
+
+    const headPt = new THREE.Vector3(t.x, t.headY, t.z);
+    const directHit = t.dist <= 0.78;
+    const dx = t.x - this._playerPos.x;
+    const dz = t.z - this._playerPos.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = dx / len;
+    const nz = dz / len;
+
+    if (!directHit) {
+      // Forgiveness pull: snap player cleanly onto head (no post-landing slide).
+      const snapDist = Math.max(0, t.dist - 0.64);
+      const pst = this.player.getState();
+      const px = this._playerPos.x + nx * snapDist;
+      const pz = this._playerPos.z + nz * snapDist;
+      this.player.teleportPose(px, this._playerPos.y, pz, pst.yaw, pst.pitch);
+      this._playerPos.set(px, this._playerPos.y, pz);
+    }
+
+    const stompDmg = directHit ? 999 : 65;
+    if (t.kind === 'shooter') {
+      this.shooters?.applyDamage(t.key, stompDmg, this._playerPos, headPt);
+    } else {
+      this.zombies?.applyDamage(t.key, stompDmg, this._playerPos, headPt);
+    }
+    if (directHit) {
+      this.openVictimHead(t.key, t.kind, nx, nz);
+    }
+    const camSplat = this.emitMethodGore(t.kind, 'stomp', t.x, t.feetY, t.z, nx, nz, stompDmg, t.dist);
+    this.addCameraSplatter(Math.max(0.55, camSplat));
+    this.fpsWeaponView?.addHandBlood(0.45);
+    arenaAudio.play('head_bash', 0, directHit ? 2 : 0);
+
+    const aliveAfter = this.findMeleeVictimPos(t.key, t.kind);
+    const s = this._stompState;
+    s.active = true;
+    s.key = t.key;
+    s.kind = t.kind;
+    s.x = t.x;
+    s.z = t.z;
+    s.holdSec = 0;
+    s.timer = 0;
+    s.beatsDone = 0;
+    s.totalBeats = 1;
+    s.finisherHitDone = false;
+    s.lethalDone = !aliveAfter;
+    this.player.setExecutionLegsHidden(true);
+
+    if (aliveAfter && meleeHeld) {
+      this.player.setExecutionLookMuted(true);
+      this.pinDownedMeleeTarget(t.key, t.kind, 1.2, 1.0);
+      this.applyVictimExecState(t.key, t.kind, { mode: 'bash' });
+      s.phase = 'bash';
+      this.demo2Director?.setMeleeAnimState({ mode: 'head_bash', progress01: 0.01, slam01: 0 });
+    } else {
+      this._flingWindow.armed = true;
+      this._flingWindow.key = t.key;
+      this._flingWindow.kind = t.kind;
+      this._flingWindow.waitingRelease = meleeHeld;
+      this._flingWindow.windowLeft = meleeHeld ? 0 : 1.25;
+      s.phase = 'head_stomp';
+      s.timer = 0.10;
+      s.finisherHitDone = true;
+      this.demo2Director?.setMeleeAnimState({ mode: 'head_stomp', progress01: 0.45 });
+    }
+  }
+
+  private performCorpseThrow(
+    key: string,
+    kind: 'zombie' | 'shooter',
+    x: number,
+    y: number,
+    z: number,
+    isFling: boolean,
+    sideSign = 0,
+  ): void {
+    this.camera.getWorldDirection(this._meleeCamFwd);
+    const fl = Math.hypot(this._meleeCamFwd.x, this._meleeCamFwd.z) || 1;
+    let dirX = this._meleeCamFwd.x / fl;
+    let dirZ = this._meleeCamFwd.z / fl;
+    if (sideSign !== 0) {
+      const rx = -dirZ;
+      const rz = dirX;
+      dirX = rx * sideSign;
+      dirZ = rz * sideSign;
+    }
+
+    let horizSpd = sideSign !== 0 ? 9.5 : 13.5;
+    let vertSpd = sideSign !== 0 ? 2.4 : 3.6;
+
+    if (isFling) {
+      const surf = this.findNearestHardSurface(x, y, z, dirX, dirZ);
+      if (surf) {
+        const tx = surf.x - x;
+        const tz = surf.z - z;
+        const tl = Math.hypot(tx, tz) || 1;
+        dirX = tx / tl;
+        dirZ = tz / tl;
+        horizSpd = 18.5;
+        vertSpd = Math.min(4.8, 1.2 + surf.dist * 0.14);
+        const pst = this.player.getState();
+        this._flingCamPan.active = true;
+        this._flingCamPan.timer = 0;
+        this._flingCamPan.dur = 1.28;
+        this._flingCamPan.savedYaw = pst.yaw;
+        this._flingCamPan.savedPitch = pst.pitch;
+        this._flingCamPan.targetX = surf.x;
+        this._flingCamPan.targetY = surf.y;
+        this._flingCamPan.targetZ = surf.z;
+      } else {
+        horizSpd = 17.0;
+        vertSpd = 4.2;
+      }
+      arenaAudio.play('butt_strike');
+      this.postBlur?.triggerRecoilMicroSmear(0.6);
+      this.triggerControllerRumble(1.0, 0.55, 165);
+    } else {
+      arenaAudio.play('usurp_throw');
+      this.triggerControllerRumble(0.65, 0.3, 95);
+    }
+
+    this.throwVictimCorpse(key, kind, dirX, dirZ, horizSpd, vertSpd, isFling);
+    this.player.addCameraJolt(isFling ? 0.10 : 0.06, 0.04 * (sideSign || 1), 0.35, 0.4);
+    const s = this._stompState;
+    s.active = true;
+    s.phase = 'corpse_throw';
+    s.timer = 0;
+    s.variant = sideSign;
+    this.player.setExecutionLegsHidden(false);
+    this.player.setExecutionLookMuted(false);
+    this.demo2Director?.setMeleeAnimState({
+      mode: 'corpse_throw',
+      progress01: 0.01,
+      variant: sideSign,
+    });
   }
 
   private doStompBeat(beat: number, audioVariant: number): void {
@@ -3337,137 +3907,370 @@ export class WallRunEngine {
     const vp = this.findMeleeVictimPos(s.key, s.kind);
     if (vp) {
       const headPt = new THREE.Vector3(vp.x, vp.headY, vp.z);
-      // Repeated head-into-ground beats deal real damage per slam; holding
-      // through the full cycle delivers the lethal stomp finisher.
-      const dmg = 30;
+      const dmg = 45;
       if (s.kind === 'shooter') {
         this.shooters?.applyDamage(s.key, dmg, this._playerPos, headPt);
       } else {
         this.zombies?.applyDamage(s.key, dmg, this._playerPos, headPt);
       }
-      this.pinDownedMeleeTarget(s.key, s.kind, 1.0);
+      this.pinDownedMeleeTarget(s.key, s.kind, 0.9, 0.0);
+      const headProgress = Math.min(1, (beat + 1) / 3);
+      this.applyVictimExecState(s.key, s.kind, {
+        mode: 'bash',
+        headDmg01: headProgress,
+        impactPulse01: 1,
+      });
+      const nx = (vp.x - this._playerPos.x) || 0;
+      const nz = (vp.z - this._playerPos.z) || 1;
+      const splat = this.emitMethodGore(s.kind, 'bash', vp.x, vp.feetY, vp.z, nx, nz, dmg, 1.0);
+      this.addCameraSplatter(Math.max(0.48, splat));
+      if (headProgress >= 1) {
+        this.openVictimHead(s.key, s.kind, nx, nz);
+      }
+    } else {
+      this.addCameraSplatter(0.5);
     }
     arenaAudio.play('head_bash', 0, Math.min(2, audioVariant));
-    this.player.addCameraJolt(0.065, 0, 0.42, 0.38);
-    this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.065, -0.14, 0.06);
-    this.addCameraSplatter(0.5);
-    this.fpsWeaponView?.addHandBlood(0.42);
-    this.triggerControllerRumble(0.85, 0.3, 110);
-    void beat;
+    this.player.addCameraJolt(0.085, 0, 0.48, 0.44);
+    this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.085, -0.18, 0.06);
+    this.fpsWeaponView?.addHandBlood(0.45);
+    this.triggerControllerRumble(0.88, 0.34, 100);
   }
 
   private doStompFinisher(): void {
     const s = this._stompState;
+    s.lethalDone = true;
     const vp = this.findMeleeVictimPos(s.key, s.kind);
     if (vp) {
       const headPt = new THREE.Vector3(vp.x, vp.headY, vp.z);
+      const dx = vp.x - this._playerPos.x;
+      const dz = vp.z - this._playerPos.z;
+      const len = Math.hypot(dx, dz) || 1;
+      this.openVictimHead(s.key, s.kind, dx / len, dz / len);
       if (s.kind === 'shooter') {
         this.shooters?.applyDamage(s.key, 999, this._playerPos, headPt);
       } else {
         this.zombies?.applyDamage(s.key, 999, this._playerPos, headPt);
       }
+      this.emitMethodGore(s.kind, 'stomp', vp.x, vp.feetY, vp.z, dx / len, dz / len, 120, 0.9);
     }
+    this._flingWindow.armed = true;
+    this._flingWindow.key = s.key;
+    this._flingWindow.kind = s.kind;
+    this._flingWindow.waitingRelease = true;
+    this._flingWindow.windowLeft = 0;
     arenaAudio.play('head_bash', 0, 2);
     arenaAudio.play('butt_strike');
-    this.player.addCameraJolt(0.14, 0.04, 0.65, 0.55);
-    this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.13, -0.18, 0.06);
-    this.postBlur?.triggerRecoilMicroSmear(0.55);
-    this.addCameraSplatter(0.75);
+    this.player.addCameraJolt(0.15, 0.045, 0.72, 0.60);
+    this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.14, -0.19, 0.06);
+    this.postBlur?.triggerRecoilMicroSmear(0.6);
+    this.addCameraSplatter(0.8);
     this.fpsWeaponView?.addHandBlood(0.5);
-    this.triggerControllerRumble(1.0, 0.5, 160);
+    this.triggerControllerRumble(1.0, 0.52, 165);
   }
 
-  private updateStomp(dt: number, meleeHeld: boolean): void {
-    if (this._stompArm) {
-      if (!meleeHeld) {
-        this._stompArm = null;
-      } else {
-        this._stompArmT += dt;
-        const arm = this._stompArm;
-        const vp = this.findMeleeVictimPos(arm.key, arm.kind);
+  private updateStomp(dt: number, meleeHeld: boolean, pad: Gamepad | null): void {
+    // Tick Momentum Fling 3-beat rhythm window & camera impact pan
+    if (this._flingCamPan.active) {
+      this._flingCamPan.timer += dt;
+      if (this._flingCamPan.timer >= this._flingCamPan.dur) {
         const pst = this.player.getState();
-        if (!vp || this._stompArmT > 1.8) {
-          this._stompArm = null;
-        } else {
-          const headTopY = vp.headY + 0.08 * vp.scale;
-          const dx = vp.x - this._playerPos.x;
-          const dz = vp.z - this._playerPos.z;
-          const distXZ = Math.hypot(dx, dz);
-          if (!pst.isGrounded && this._parkourState.verticalVel < -0.4) {
-            if (distXZ > 0.1) {
-              const step = Math.min(distXZ - 0.05, 1.7 * dt);
-              const nx = this._playerPos.x + (dx / distXZ) * step;
-              const nz = this._playerPos.z + (dz / distXZ) * step;
-              this.player.teleportPose(nx, this._playerPos.y, nz, pst.yaw, pst.pitch);
-              this._playerPos.set(nx, this._playerPos.y, nz);
-            }
-            if (this._playerPos.y <= headTopY + 0.15) {
-              this.startStompBash(vp);
-            }
-          } else if (pst.isGrounded) {
-            if (distXZ <= 1.05) this.startStompBash(vp);
-            else this._stompArm = null;
-          } else {
-            this._stompArm = null;
-          }
+        this.player.teleportPose(
+          this._playerPos.x,
+          this._playerPos.y,
+          this._playerPos.z,
+          this._flingCamPan.savedYaw,
+          this._flingCamPan.savedPitch,
+        );
+        void pst;
+        this._flingCamPan.active = false;
+      }
+    }
+
+    const fw = this._flingWindow;
+    if (fw.armed) {
+      if (fw.waitingRelease) {
+        if (!meleeHeld) {
+          fw.waitingRelease = false;
+          fw.windowLeft = 1.25;
+          fw.reholdDown = false;
+          fw.reholdSec = 0;
         }
+      } else {
+        fw.windowLeft = Math.max(0, fw.windowLeft - dt);
+        if (meleeHeld) {
+          fw.reholdDown = true;
+          fw.reholdSec += dt;
+        } else if (fw.reholdDown) {
+          // Released re-hold inside forgiving window -> SUPERHUMAN MOMENTUM FLING (or fallback throw if over-held)!
+          const isTimelyFling = fw.windowLeft > 0 && fw.reholdSec <= 0.72;
+          fw.armed = false;
+          fw.reholdDown = false;
+          const corpse = this.findFreshCorpseNear(2.6);
+          const txKey = corpse ? corpse.key : fw.key;
+          const txKind = corpse ? corpse.kind : fw.kind;
+          this.performCorpseThrow(
+            txKey,
+            txKind,
+            this._playerPos.x,
+            this._playerPos.y,
+            this._playerPos.z,
+            isTimelyFling,
+            0,
+          );
+        }
+        if (fw.windowLeft <= 0 && !fw.reholdDown) {
+          fw.armed = false;
+        }
+      }
+    }
+
+    // 1D Universal Air Stomp Gravity Dive + No-Slide Plant Landing
+    if (this._airStomp.active) {
+      this._airStomp.timer += dt;
+      const pst = this.player.getState();
+      if (pst.isGrounded) {
+        this.resolveAirStompLanding(meleeHeld);
+      } else {
+        this.player.triggerGravityStompDive(dt);
+        this.demo2Director?.setMeleeAnimState({
+          mode: 'air_stomp_dive',
+          progress01: Math.min(1, this._airStomp.timer / 0.25),
+        });
       }
     }
 
     const s = this._stompState;
     if (s.active) {
-      if (s.phase === 'bash') {
+      if (s.phase === 'grab_air') {
+        s.timer += dt;
+        const u = Math.min(1, s.timer / 0.34);
+        this.demo2Director?.setMeleeAnimState({ mode: 'grab_air', progress01: u });
+        if (u >= 1) this.endExecutionCleanly();
+      } else if (s.phase === 'corpse_throw') {
+        s.timer += dt;
+        const u = Math.min(1, s.timer / 0.26);
+        this.demo2Director?.setMeleeAnimState({
+          mode: 'corpse_throw',
+          progress01: u,
+          variant: s.variant,
+        });
+        if (u >= 1) this.endExecutionCleanly();
+      } else if (s.phase === 'grab_hold') {
+        s.timer += dt;
+        s.holdSec += dt;
         if (!meleeHeld) {
-          // RELEASE BEFORE FINISHER = stop immediately, no stomp, victim stays downed.
-          s.active = false;
-          this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+          this.endExecutionCleanly();
+        } else {
+          const card = this.readRsCardinalInput(pad);
+          if (card !== 'none') {
+            this.selectExecutionKill(card);
+          } else if (s.timer >= 0.48) {
+            this.selectExecutionKill('none');
+          } else {
+            this.applyVictimExecState(s.key, s.kind, { mode: 'grab', struggle01: 1 });
+          }
+        }
+      } else if (s.phase === 'bash') {
+        s.holdSec += dt;
+        if (!meleeHeld) {
+          // Released early -> push into floor, NO stomp, NO kill!
+          this.endExecutionCleanly();
+        } else if (s.holdSec >= 3.0) {
+          if (!s.lethalDone) this.doStompFinisher();
+          this.performCorpseThrow(s.key, s.kind, s.x, this._playerPos.y, s.z, false, 1);
         } else {
           this.pinDownedMeleeTarget(s.key, s.kind, 0.9, 1 - this.computeHeadBashSlam(s.timer));
           s.timer += dt;
-          const DUR = 1.05;
-          const BEATS = [0.175, 0.525, 0.875];
+          const DUR = 0.72;
+          const BEATS = [0.11, 0.35, 0.59];
           while (s.beatsDone < 3 && s.timer >= BEATS[s.beatsDone]) {
             this.doStompBeat(s.beatsDone, s.totalBeats);
             s.beatsDone++;
             s.totalBeats++;
           }
           const moved = Math.hypot(this._playerPos.x - s.x, this._playerPos.z - s.z);
-          if (moved > 1.8) {
-            s.active = false;
-            this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+          if (moved > 1.85) {
+            this.endExecutionCleanly();
           } else if (s.timer >= DUR) {
-            // HELD THROUGH FULL CYCLE = STOMP FINISHER!
-            s.phase = 'finisher';
+            s.phase = 'head_stomp';
             s.timer = 0;
             s.finisherHitDone = false;
             this.demo2Director?.setMeleeAnimState({ mode: 'head_stomp', progress01: 0.01 });
-          } else {
-            this.demo2Director?.setMeleeAnimState({
-              mode: 'head_bash',
-              progress01: s.timer / DUR,
-              slam01: this.computeHeadBashSlam(s.timer),
-            });
           }
         }
-      } else {
-        const FINISHER_DUR = 0.36;
+      } else if (s.phase === 'head_stomp' || s.phase === 'finisher') {
+        const FINISHER_DUR = 0.28;
         s.timer += dt;
-        if (!s.finisherHitDone && s.timer < 0.14) {
-          // Slight upward foot-raise pitch before the stomp comes down
+        s.holdSec += dt;
+        if (!s.finisherHitDone && s.timer < 0.11) {
           this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch + 0.18 * dt, -0.18, 0.05);
         }
-        if (!s.finisherHitDone && s.timer >= 0.14) {
+        if (!s.finisherHitDone && s.timer >= 0.11) {
           s.finisherHitDone = true;
           this.doStompFinisher();
         }
         if (s.timer >= FINISHER_DUR) {
-          s.active = false;
-          this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+          this.endExecutionCleanly();
         } else {
           this.demo2Director?.setMeleeAnimState({
             mode: 'head_stomp',
             progress01: s.timer / FINISHER_DUR,
           });
+        }
+      } else if (
+        s.phase === 'choke_lift' ||
+        s.phase === 'choke_drive' ||
+        s.phase === 'choke_wall' ||
+        s.phase === 'choke_twist'
+      ) {
+        s.timer += dt;
+        s.holdSec += dt;
+        if (!meleeHeld && !s.lethalDone) {
+          // Released early: victim drops gasping alive!
+          const vp = this.findMeleeVictimPos(s.key, s.kind);
+          if (vp) {
+            if (s.kind === 'shooter') this.shooters?.applyDamage(s.key, 24, this._playerPos);
+            else this.zombies?.applyDamage(s.key, 24, this._playerPos);
+          }
+          this.endExecutionCleanly();
+        } else if (s.holdSec >= 3.0) {
+          if (!s.lethalDone) {
+            const vp = this.findMeleeVictimPos(s.key, s.kind);
+            if (vp) {
+              if (s.kind === 'shooter') this.shooters?.applyMeleeHit(s.key, 999, 'stealth_choke', 0, 0, this._playerPos);
+              else this.zombies?.applyMeleeHit?.(s.key, 999, 'stealth_choke', 0, 0, this._playerPos);
+            }
+          }
+          this.performCorpseThrow(s.key, s.kind, s.x, this._playerPos.y, s.z, false, -1);
+        } else {
+          const struggle = THREE.MathUtils.clamp(1 - s.timer / 1.05, 0, 1);
+          this.applyVictimExecState(s.key, s.kind, {
+            mode: s.phase,
+            struggle01: struggle,
+          });
+          if (Math.floor((s.timer - dt) / 0.34) < Math.floor(s.timer / 0.34) && struggle > 0.15) {
+            arenaAudio.play('stealth_choke', 0, 0);
+            this.triggerControllerRumble(0.28 * struggle, 0.25 * struggle, 55);
+          }
+          if (!s.lethalDone && s.timer >= 1.18) {
+            s.lethalDone = true;
+            const vp = this.findMeleeVictimPos(s.key, s.kind);
+            if (vp) {
+              if (s.kind === 'shooter') this.shooters?.applyMeleeHit(s.key, 999, 'stealth_choke', 0, 0, this._playerPos);
+              else this.zombies?.applyMeleeHit?.(s.key, 999, 'stealth_choke', 0, 0, this._playerPos);
+              this.emitMethodGore(s.kind, 'choke', vp.x, vp.feetY, vp.z, 0, 1, 10, 0.8);
+            }
+            this._flingWindow.armed = true;
+            this._flingWindow.key = s.key;
+            this._flingWindow.kind = s.kind;
+            this._flingWindow.waitingRelease = true;
+            this._flingWindow.windowLeft = 0;
+          } else if (s.lethalDone && !meleeHeld) {
+            this.endExecutionCleanly();
+          }
+        }
+      } else if (s.phase === 'knife_skull_flurry') {
+        s.timer += dt;
+        s.holdSec += dt;
+        const STAB_INTERVAL = 0.145;
+        if (!meleeHeld && !s.lethalDone) {
+          this.endExecutionCleanly();
+        } else if (s.holdSec >= 3.0) {
+          this.performCorpseThrow(s.key, s.kind, s.x, this._playerPos.y, s.z, false, 1);
+        } else {
+          const nextBeatTime = s.beatsDone * STAB_INTERVAL + 0.065;
+          if (s.timer >= nextBeatTime) {
+            s.beatsDone++;
+            s.variant++;
+            const vp = this.findMeleeVictimPos(s.key, s.kind);
+            const headProg = Math.min(1, s.beatsDone / 6);
+            if (vp) {
+              const headPt = new THREE.Vector3(vp.x, vp.headY, vp.z);
+              const dmg = s.beatsDone >= 6 ? 999 : 36;
+              if (s.kind === 'shooter') this.shooters?.applyDamage(s.key, dmg, this._playerPos, headPt);
+              else this.zombies?.applyDamage(s.key, dmg, this._playerPos, headPt);
+              this.applyVictimExecState(s.key, s.kind, {
+                mode: 'knife_flurry',
+                headDmg01: headProg,
+                impactPulse01: 1,
+                struggle01: Math.max(0, 1 - headProg),
+              });
+              const dx = vp.x - this._playerPos.x;
+              const dz = vp.z - this._playerPos.z;
+              const splat = this.emitMethodGore(s.kind, 'knife_skull', vp.x, vp.feetY, vp.z, dx, dz, 42, 0.8);
+              this.addCameraSplatter(Math.max(0.42, splat));
+              if (s.beatsDone >= 6 && !s.lethalDone) {
+                s.lethalDone = true;
+                this.openVictimHead(s.key, s.kind, dx, dz);
+                this._flingWindow.armed = true;
+                this._flingWindow.key = s.key;
+                this._flingWindow.kind = s.kind;
+                this._flingWindow.waitingRelease = true;
+                this._flingWindow.windowLeft = 0;
+              }
+            }
+            arenaAudio.play('knife_stab', 0, 0);
+            if (s.beatsDone >= 3) {
+              arenaAudio.play('head_bash', 0, Math.min(2, s.beatsDone - 3));
+            }
+            this.player.addCameraJolt(0.055, (s.beatsDone % 2 === 0 ? -1 : 1) * 0.02, 0.25, 0.28);
+            this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.045, -0.16, 0.05);
+            this.fpsWeaponView?.addHandBlood(0.28);
+            this.triggerControllerRumble(0.65, 0.4, 65);
+          }
+          if (s.lethalDone && !meleeHeld) {
+            this.endExecutionCleanly();
+          }
+        }
+      } else if (s.phase === 'punch_flurry') {
+        s.timer += dt;
+        s.holdSec += dt;
+        const PUNCH_INTERVAL = 0.14;
+        if (!meleeHeld && !s.lethalDone) {
+          this.endExecutionCleanly();
+        } else if (s.holdSec >= 3.0) {
+          this.performCorpseThrow(s.key, s.kind, s.x, this._playerPos.y, s.z, false, -1);
+        } else {
+          const nextBeatTime = s.beatsDone * PUNCH_INTERVAL + 0.06;
+          if (s.timer >= nextBeatTime) {
+            s.beatsDone++;
+            s.variant++;
+            const vp = this.findMeleeVictimPos(s.key, s.kind);
+            const prog = Math.min(1, s.beatsDone / 6);
+            if (vp) {
+              const headPt = new THREE.Vector3(vp.x, vp.headY, vp.z);
+              const dmg = s.beatsDone >= 6 ? 999 : 26;
+              if (s.kind === 'shooter') this.shooters?.applyDamage(s.key, dmg, this._playerPos, headPt);
+              else this.zombies?.applyDamage(s.key, dmg, this._playerPos, headPt);
+              this.applyVictimExecState(s.key, s.kind, {
+                mode: 'punch_flurry',
+                headDmg01: prog,
+                impactPulse01: 1,
+                struggle01: Math.max(0, 1 - prog),
+              });
+              const dx = vp.x - this._playerPos.x;
+              const dz = vp.z - this._playerPos.z;
+              this.emitMethodGore(s.kind, 'punch', vp.x, vp.feetY, vp.z, dx, dz, 28, 0.8);
+              this.addCameraSplatter(0.26);
+              if (s.beatsDone >= 6 && !s.lethalDone) {
+                s.lethalDone = true;
+                this._flingWindow.armed = true;
+                this._flingWindow.key = s.key;
+                this._flingWindow.kind = s.kind;
+                this._flingWindow.waitingRelease = true;
+                this._flingWindow.windowLeft = 0;
+              }
+            }
+            arenaAudio.play('butt_strike');
+            this.player.addCameraJolt(0.06, (s.beatsDone % 2 === 0 ? -1 : 1) * 0.04, 0.3, 0.3);
+            this._hitJoltRoll = (s.beatsDone % 2 === 0 ? -1 : 1) * 0.045;
+            this.fpsWeaponView?.addHandBlood(0.18);
+            this.triggerControllerRumble(0.55, 0.25, 55);
+          }
+          if (s.lethalDone && !meleeHeld) {
+            this.endExecutionCleanly();
+          }
         }
       }
     }
@@ -3481,10 +4284,11 @@ export class WallRunEngine {
       return false;
     }
 
-    // GRAVITY MELEE (item 10): falling with an enemy's head in the landing
-    // window below — arms the stomp takedown instead of a swing.
+    // Universal Air Stomp (1D): falling + RS always triggers downward gravity dive.
     const pState0 = this.player.getState();
-    if (!pState0.isGrounded && this._parkourState.verticalVel < -0.4 && this.tryArmStomp()) {
+    if (!pState0.isGrounded) {
+      this._airStomp.active = true;
+      this._airStomp.timer = 0;
       return true;
     }
 
@@ -3850,15 +4654,28 @@ export class WallRunEngine {
     } else if (e.code === 'KeyK') {
       this.tryEconomyInteract('trunk_store');
     } else if (e.code === 'KeyV') {
-      if (this.isMeleeGateReady()) {
+      if (this._stompState.active && this._stompState.phase !== 'corpse_throw' && this._stompState.phase !== 'grab_air') {
+        this.performCorpseThrow(
+          this._stompState.key,
+          this._stompState.kind,
+          this._stompState.x,
+          this._playerPos.y,
+          this._stompState.z,
+          false,
+          0,
+        );
+      } else if (this.isMeleeGateReady()) {
         const pSt = this.player.getState();
-        if (!pSt.isGrounded && this._parkourState.verticalVel < -0.4 && this.tryArmStomp()) {
-          // armed air stomp takedown
-        } else if (this.findGroundBashTarget()) {
+        if (!pSt.isGrounded) {
+          this._airStomp.active = true;
+          this._airStomp.timer = 0;
+        } else if (this.findExecutionTarget(2.55)) {
           this._rsHoldPendingBash = true;
           this._rsHoldSec = 0;
         } else {
-          this.tryTriggerContextualMelee();
+          const fresh = this.findFreshCorpseNear(1.85);
+          if (fresh) this.performCorpseThrow(fresh.key, fresh.kind, fresh.x, fresh.y, fresh.z, false, 0);
+          else this.tryTriggerContextualMelee();
         }
       }
     } else if (e.code === 'KeyN') {
@@ -4281,32 +5098,45 @@ export class WallRunEngine {
             const curStance = this.player.getStance();
             this.demo2Director.setStance(curStance);
 
-            // RS (gamepad button 11) / KeyV:
-            // - Standing targets: press-once whip/bash/shove remains intact.
-            // - Downed/staggered targets on ground: HOLD starts head bash; release
-            //   before finisher stops with no stomp; hold through ends in stomp finisher.
-            // - Air: falling above enemy with RS held arms stomp takedown -> bash.
+            // RS (gamepad button 11) / KeyV (Sections 1B / 1D / 1I / 1J):
+            // - Air: universal Jump + RS downward gravity dive -> plant landing (no slide) -> stomp/bash.
+            // - Ground tap: standing quick melee whip/bash OR fresh corpse manual throw!
+            // - Ground hold: grab window -> RS directional kill (UP throat, DOWN bash, RIGHT knife skull,
+            //   LEFT punches, neutral default), 3s max -> side corpse toss; 3-beat release/rehold -> fling!
             const padMeleeDown = pad ? (pad.buttons[11]?.pressed ?? false) : false;
             const keyVDown = this._heldKeys.has('KeyV');
             const meleeHeld = fightStarted && (padMeleeDown || keyVDown);
             const pMeleeState = this.player.getState();
 
             if (padMeleeDown && !this._padMeleeWas && fightStarted) {
-              if (!this.isMeleeGateReady()) {
+              if (this._stompState.active && this._stompState.phase !== 'corpse_throw' && this._stompState.phase !== 'grab_air') {
+                // 1J: Manual RS click during an active hold -> immediate full-power throw!
+                this.performCorpseThrow(
+                  this._stompState.key,
+                  this._stompState.kind,
+                  this._stompState.x,
+                  this._playerPos.y,
+                  this._stompState.z,
+                  false,
+                  0,
+                );
+              } else if (!this.isMeleeGateReady()) {
                 this.player.toggleGamepadSprintLatch();
-              } else if (
-                !pMeleeState.isGrounded &&
-                this._parkourState.verticalVel < -0.4 &&
-                this.tryArmStomp()
-              ) {
-                // Armed air stomp takedown
-              } else if (this.findGroundBashTarget()) {
+              } else if (!pMeleeState.isGrounded) {
+                this._airStomp.active = true;
+                this._airStomp.timer = 0;
+              } else if (this.findExecutionTarget(2.55)) {
                 this._rsHoldPendingBash = true;
                 this._rsHoldSec = 0;
               } else {
-                const didMelee = this.tryTriggerContextualMelee();
-                if (!didMelee) {
-                  this.player.toggleGamepadSprintLatch();
+                const fresh = this.findFreshCorpseNear(1.85);
+                if (fresh && !this._flingWindow.armed) {
+                  this.performCorpseThrow(fresh.key, fresh.kind, fresh.x, fresh.y, fresh.z, false, 0);
+                } else if (!this._flingWindow.armed) {
+                  const didMelee = this.tryTriggerContextualMelee();
+                  if (!didMelee) {
+                    this.player.toggleGamepadSprintLatch();
+                  }
                 }
               }
             }
@@ -4317,25 +5147,44 @@ export class WallRunEngine {
               if (
                 !this._meleeState.active &&
                 !this._stompState.active &&
-                !this._stompArm &&
+                !this._airStomp.active &&
+                !this._flingWindow.armed &&
                 this.isMeleeGateReady()
               ) {
-                if (!pMeleeState.isGrounded && this._parkourState.verticalVel < -0.4) {
-                  this.tryArmStomp();
-                } else if (this._rsHoldPendingBash && this._rsHoldSec >= 0.11) {
+                if (!pMeleeState.isGrounded) {
+                  this._airStomp.active = true;
+                  this._airStomp.timer = 0;
+                } else if (this._rsHoldPendingBash && this._rsHoldSec >= 0.09) {
                   this._rsHoldPendingBash = false;
-                  const bt = this.findGroundBashTarget();
-                  if (bt) this.startGroundBash(bt);
-                  else this.tryTriggerContextualMelee();
-                } else if (!this._rsHoldPendingBash && this._rsHoldSec >= 0.18) {
-                  const bt = this.findGroundBashTarget();
-                  if (bt) this.startGroundBash(bt);
+                  const bt = this.findExecutionTarget(2.55);
+                  if (!bt) {
+                    this.tryTriggerContextualMelee();
+                  } else if (bt.dist <= 1.80) {
+                    this.startExecutionGrab(bt);
+                  } else {
+                    // Past ~1.8 m hard cap: GRAB FOR AIR!
+                    this.startGrabAir();
+                  }
+                } else if (!this._rsHoldPendingBash && this._rsHoldSec >= 0.14) {
+                  const bt = this.findExecutionTarget(2.55);
+                  if (bt) {
+                    if (bt.dist <= 1.80) this.startExecutionGrab(bt);
+                    else this.startGrabAir();
+                  }
                 }
               }
             } else {
               if (this._rsHoldPendingBash) {
                 this._rsHoldPendingBash = false;
-                this.tryTriggerContextualMelee();
+                const bt = this.findExecutionTarget(1.80);
+                if (bt && bt.downed) {
+                  // Short press on downed enemy doesn't enter hold bash; standing whip remains quick tap
+                  const fresh = this.findFreshCorpseNear(1.85);
+                  if (fresh) this.performCorpseThrow(fresh.key, fresh.kind, fresh.x, fresh.y, fresh.z, false, 0);
+                  else this.tryTriggerContextualMelee();
+                } else {
+                  this.tryTriggerContextualMelee();
+                }
               }
               this._rsHoldSec = 0;
             }
@@ -4480,8 +5329,8 @@ export class WallRunEngine {
               }
             }
 
-            // Gravity melee: stomp magnet/contact, bash beats, splatter fade
-            this.updateStomp(dt, meleeHeld);
+            // Gravity melee / Execution family: stomp dive, grab/kill loop, splatter fade, lens wipe
+            this.updateStomp(dt, meleeHeld, pad);
 
             this._hitJoltPitch = THREE.MathUtils.damp(this._hitJoltPitch, 0, 14, dt);
             this._hitJoltRoll = THREE.MathUtils.damp(this._hitJoltRoll, 0, 13, dt);
@@ -5420,6 +6269,14 @@ export class WallRunEngine {
 
       this.demo2Director.update(dt);
       const sm = this.demo2Director.getSmokeRenderState();
+      const pkSm = this._parkourState;
+      const cigClimb01 = pkSm.wallContactWindowActive
+        ? 0
+        : Math.max(pkSm.ledgeBlend, pkSm.armClimbBlend, pkSm.stepUpBlend, pkSm.vaultBlend);
+      const cigClimbPhase =
+        pkSm.ledgeClimbProgress01 > 0
+          ? pkSm.ledgeClimbProgress01 * Math.PI * 2
+          : pkSm.armClimbPhase;
       this.cigaretteRig?.update(
         dt,
         this.elapsedSec,
@@ -5432,6 +6289,8 @@ export class WallRunEngine {
         sm.cigBurn01,
         sm.swapDip01,
         sm.toss01,
+        cigClimb01,
+        cigClimbPhase,
       );
       this.weaponFxPool?.update(dt);
       this.course.update(dt, this.elapsedSec);

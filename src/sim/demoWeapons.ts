@@ -31,8 +31,10 @@ import {
 import type { ZombieSystemHandles } from './zombieSystem';
 import { arenaAudio } from './arenaAudio';
 import {
-  applyHeadBashHandsPose,
+  applyExecutionHandsPose,
+  applyLensWipeHandsPose,
   buildShortCombatKnife,
+  isFullExecutionMode,
   type MeleeAnimMode,
   type MeleeHandsAnimState,
   type ReloadCameraJolt,
@@ -148,6 +150,10 @@ export class DemoWeapons {
   private meleeTargetCamValid = false;
   private meleeTargetCamPos = new THREE.Vector3();
   private meleeSlam01 = 0;
+  private meleeVariant = 0;
+  private meleePhaseVel = 0;
+  private prevMeleeAnimMode: MeleeAnimMode = 'none';
+  private execExitRedraw = 0;
   private damageMultiplier = 1.0;
   private parkour: Readonly<ParkourAnimState> = createDefaultParkourAnimState();
   private reloadStageMask = 0;
@@ -251,6 +257,7 @@ export class DemoWeapons {
   }
 
   setMeleeAnimState(st: MeleeHandsAnimState) {
+    const wasExec = isFullExecutionMode(this.prevMeleeAnimMode);
     this.meleeAnimMode = st.mode;
     this.meleeAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
     if (st.targetCamX !== undefined && st.targetCamY !== undefined && st.targetCamZ !== undefined) {
@@ -260,6 +267,27 @@ export class DemoWeapons {
       this.meleeTargetCamValid = false;
     }
     this.meleeSlam01 = st.slam01 !== undefined ? THREE.MathUtils.clamp(st.slam01, 0, 1) : 0;
+    this.meleeVariant = st.variant ?? 0;
+    this.meleePhaseVel = st.phaseVel01 ?? 0;
+    if (wasExec && !isFullExecutionMode(st.mode) && this.hands) {
+      this.hands.rightHandGroup.visible = true;
+      this.hands.leftHandGroup.position.copy(this._leftRestPos);
+      this.hands.leftHandGroup.quaternion.copy(this._leftRestQuat);
+      this.hands.rightHandGroup.position.copy(this._rightRestPos);
+      this.hands.rightHandGroup.quaternion.copy(this._rightRestQuat);
+      this.hands.resetLeftElbowPose(0);
+      this.hands.resetRightElbowPose(0);
+      this.hands.setPickupHandPose(0, 0);
+      this.hands.setLeftHandReloadPose(0, 0);
+      if (this.shortKnife) {
+        if (this.shortKnife.root.parent !== this.hands.leftPalmSocket) {
+          this.hands.leftPalmSocket.add(this.shortKnife.root);
+        }
+        this.shortKnife.root.visible = false;
+      }
+      this.execExitRedraw = 1.0;
+    }
+    this.prevMeleeAnimMode = st.mode;
   }
 
   setDamageMultiplier(mult: number) {
@@ -1241,13 +1269,13 @@ export class DemoWeapons {
         meleePosY = (isUnarmed ? 0.06 : -0.22) * meleeDrive;
         meleePosZ = (isUnarmed ? -0.16 : 0.06) * meleeDrive;
         meleeRotX = isUnarmed ? 0 : -0.52 * meleeDrive;
-      } else if (this.meleeAnimMode === 'head_bash' || this.meleeAnimMode === 'head_stomp') {
-        // HEAD BASH / STOMP: held weapon drops out of frame while twin hands stay
-        // centered in the lower viewport to grab & slam the head.
+      } else if (isFullExecutionMode(this.meleeAnimMode)) {
         const isStomp = this.meleeAnimMode === 'head_stomp';
-        const env = isStomp
-          ? 1 - THREE.MathUtils.smoothstep(u, 0.72, 1)
-          : THREE.MathUtils.smoothstep(u, 0, 0.08);
+        const isThrow = this.meleeAnimMode === 'corpse_throw';
+        const env =
+          isStomp || isThrow || this.meleeAnimMode === 'grab_air'
+            ? 1 - THREE.MathUtils.smoothstep(u, 0.72, 1)
+            : THREE.MathUtils.smoothstep(u, 0, 0.06);
         meleePosX = -hip.x * env;
         meleePosY = (-0.102 - hip.y) * env - 0.02 * env;
         meleePosZ = (-0.31 - hip.z) * env + 0.04 * env;
@@ -1262,22 +1290,34 @@ export class DemoWeapons {
                   ? this.torch?.root
                   : null;
         if (activeTool) {
-          activeTool.position.set(0.18 * env, -0.72 * env, 0.26 * env);
-          activeTool.rotation.set(-0.50 * env, 0, 0.30 * env);
+          activeTool.position.set(0.24 * env, -0.82 * env, 0.30 * env);
+          activeTool.rotation.set(-0.55 * env, 0, 0.34 * env);
         }
       } else if (this.meleeAnimMode === 'lens_wipe') {
-        // LENS WIPE (presentation pass): dip the extra-slot weapon low while
-        // the free left hand sweeps across the lens.
-        meleePosX = isUnarmed ? 0 : 0.10 * meleeDrive;
-        meleePosY = (isUnarmed ? 0.02 : -0.26) * meleeDrive;
-        meleePosZ = (isUnarmed ? -0.05 : 0.08) * meleeDrive;
-        meleeRotX = isUnarmed ? 0 : -0.34 * meleeDrive;
+        const env = Math.sin(Math.PI * Math.min(1, u * 1.05));
+        const activeTool =
+          this.current === 'futuristic'
+            ? this.vx9?.root
+            : this.current === 'pistol'
+              ? this.pistol?.root
+              : this.current === 'sword'
+                ? this.sword?.root
+                : this.current === 'flashlight'
+                  ? this.torch?.root
+                  : null;
+        if (activeTool) {
+          activeTool.position.set(0.14 * env, -0.38 * env, 0.14 * env);
+          activeTool.rotation.set(-0.34 * env, 0, 0.22 * env);
+        }
+        meleePosY = isUnarmed ? 0 : -0.06 * env;
       }
     }
-    if (
-      !isMeleeActive ||
-      (this.meleeAnimMode !== 'head_bash' && this.meleeAnimMode !== 'head_stomp')
-    ) {
+    if (this.execExitRedraw > 0) {
+      this.execExitRedraw = Math.max(0, this.execExitRedraw - dt / 0.14);
+      meleePosY -= this.execExitRedraw * 0.22;
+      meleeRotX -= this.execExitRedraw * 0.28;
+    }
+    if (!isMeleeActive || (!isFullExecutionMode(this.meleeAnimMode) && this.meleeAnimMode !== 'lens_wipe')) {
       if (this.vx9) {
         this.vx9.root.position.set(0, 0, 0);
         this.vx9.root.rotation.set(0, 0, 0);
@@ -1390,7 +1430,7 @@ export class DemoWeapons {
       combatBusy || climbBusy,
       this.triggerPull,
       Math.min(
-        1,
+        2.8,
         speedNorm +
           pk.slideBlend +
           wallParkourBlend +
@@ -1398,17 +1438,42 @@ export class DemoWeapons {
           pk.stepUpBlend +
           pk.vaultBlend +
           pk.wallContactBlend +
-          pk.wallJumpBlend,
+          pk.wallJumpBlend +
+          (isMeleeActive && isFullExecutionMode(this.meleeAnimMode)
+            ? Math.max(0.8, this.meleePhaseVel * 2.2)
+            : 0),
       ),
     );
+    if (this.hands && isMeleeActive && isFullExecutionMode(this.meleeAnimMode)) {
+      this.hands.updateSleeveWindOnly(
+        dt,
+        elapsed,
+        1.4 + this.meleePhaseVel * 1.6,
+        (this.meleeSlam01 - 0.5) * 2.0,
+      );
+    }
     this.hands?.setTriggerFingerCurl(isUnarmed || isFlashlight ? 0 : this.triggerPull);
 
     if (this.shortKnife) {
-      this.shortKnife.root.visible = isKnifeMode;
-      this.shortKnife.root.rotation.set(0, 0, 0);
-      this.shortKnife.root.position.set(0, 0, 0);
-      if (this.meleeAnimMode === 'knife_overhead') {
-        this.shortKnife.root.rotation.x = Math.PI;
+      const showRightSkullKnife = isMeleeActive && this.meleeAnimMode === 'knife_skull_flurry';
+      this.shortKnife.root.visible = isKnifeMode || showRightSkullKnife;
+      if (this.hands) {
+        if (showRightSkullKnife) {
+          if (this.shortKnife.root.parent !== this.hands.rightHandGroup) {
+            this.hands.rightHandGroup.add(this.shortKnife.root);
+          }
+          this.shortKnife.root.position.set(-0.015, -0.042, 0.068);
+          this.shortKnife.root.rotation.set(Math.PI * 0.94, 0, -0.18);
+        } else {
+          if (this.shortKnife.root.parent !== this.hands.leftPalmSocket) {
+            this.hands.leftPalmSocket.add(this.shortKnife.root);
+          }
+          this.shortKnife.root.rotation.set(0, 0, 0);
+          this.shortKnife.root.position.set(0, 0, 0);
+          if (this.meleeAnimMode === 'knife_overhead') {
+            this.shortKnife.root.rotation.x = Math.PI;
+          }
+        }
       }
     }
 
@@ -1560,43 +1625,38 @@ export class DemoWeapons {
           .add(this._tmpOffset.set(-0.06 * drive, 0.10 * drive, -0.28 * drive));
         this.hands.rightHandGroup.quaternion.copy(this._rightRestQuat);
         this.hands.setRightElbowPose(-0.42 * drive, -0.14 * drive, 0.20 * drive);
-      } else if (this.meleeAnimMode === 'head_bash' || this.meleeAnimMode === 'head_stomp') {
-        applyHeadBashHandsPose(
+      } else if (isFullExecutionMode(this.meleeAnimMode)) {
+        applyExecutionHandsPose(
           this.hands,
           this.meleeAnimMode,
           u,
+          this.meleeVariant,
+          this.meleeSlam01,
           this.pivot.position,
           this._leftRestPos,
           this._leftRestQuat,
           this._rightRestPos,
           this._rightRestQuat,
+          this._canonLeftPos,
+          this._canonLeftQuat,
+          this._canonRightPos,
           this._canonRightQuat,
           this.meleeTargetCamValid ? this.meleeTargetCamPos : null,
-          this.meleeSlam01,
           this._tmpOffset,
         );
       } else if (this.meleeAnimMode === 'lens_wipe') {
-        const reach = Math.sin(Math.PI * Math.min(1, u * 1.08));
-        const sweepT = u * u * (3 - 2 * u);
-        const sweepX = THREE.MathUtils.lerp(-0.30, 0.30, sweepT) * reach;
-        this.hands.leftHandGroup.position
-          .copy(this._leftRestPos)
-          .lerp(
-            this._tmpOffset.set(
-              this._canonLeftPos.x + sweepX,
-              this._canonLeftPos.y + 0.17 * reach,
-              this._canonLeftPos.z + 0.13 * reach,
-            ),
-            reach,
-          );
-        this._leftHandRotEuler.set(-1.32 * reach, 0.15 * reach, (-0.48 + 0.34 * sweepT) * reach);
-        this._leftHandShiftQuat.setFromEuler(this._leftHandRotEuler);
-        this._leftHandTargetQuat.multiplyQuaternions(this._canonLeftQuat, this._leftHandShiftQuat);
-        this.hands.leftHandGroup.quaternion.copy(this._leftRestQuat).slerp(this._leftHandTargetQuat, reach);
-        this.hands.setLeftElbowPose(-0.52 * reach, 0.30 * reach, -0.30 * reach);
-        this.hands.setPickupHandPose(0.55 * reach, 0.05);
+        this.hands.rightHandGroup.visible = true;
+        applyLensWipeHandsPose(
+          this.hands,
+          u,
+          this.pivot.position,
+          this._leftRestPos,
+          this._leftRestQuat,
+          this._tmpOffset,
+        );
         if (!isUnarmed) lockRightHandOnGrip(this.hands);
       } else {
+        this.hands.rightHandGroup.visible = true;
         // TWO-HANDED long-gun melee (vx9_smash, weapon_thrust): BOTH hands remain locked on the weapon!
         this.hands.leftHandGroup.position.copy(this._leftRestPos);
         this.hands.leftHandGroup.quaternion.copy(this._leftRestQuat);
@@ -1606,6 +1666,7 @@ export class DemoWeapons {
         lockRightHandOnGrip(this.hands);
       }
     } else if (this.hands && !combatBusy) {
+      this.hands.rightHandGroup.visible = true;
       const climbHandled = applyFreeHandParkourClimb(
         this.hands,
         this.pivot,

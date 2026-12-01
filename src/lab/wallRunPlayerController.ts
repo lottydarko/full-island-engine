@@ -197,6 +197,8 @@ export class WallRunPlayerController {
   private jumpLoadCamPitch = 0;
   private landDipY = 0;
   private externalControlDisabled = false;
+  private execMuteLook = false;
+  private execLegsHidden = false;
   private coverHideTarget01 = 0;
   private coverHideBlend = 0;
   private coverPeekRollTarget = 0;
@@ -600,7 +602,7 @@ export class WallRunPlayerController {
 
   public setExternalControlDisabled(disabled: boolean): void {
     this.externalControlDisabled = disabled;
-    this.legs.root.visible = !disabled;
+    this.legs.root.visible = !disabled && !this.execLegsHidden;
     if (disabled) {
       this.jumpChargeHolding = false;
       this.jumpChargeTime = 0;
@@ -611,6 +613,31 @@ export class WallRunPlayerController {
       this.mouseDeltaX = 0;
       this.mouseDeltaY = 0;
     }
+  }
+
+  public setExecutionLegsHidden(hidden: boolean): void {
+    this.execLegsHidden = hidden;
+    this.legs.root.visible = !hidden && !this.externalControlDisabled;
+  }
+
+  public setExecutionLookMuted(muted: boolean): void {
+    this.execMuteLook = muted;
+  }
+
+  public triggerGravityStompDive(pullDt = 0.016): void {
+    const dtSafe = Math.min(Math.max(pullDt, 0.004), 0.05);
+    this.verticalVel = Math.min(this.verticalVel, -10.5) - 26 * dtSafe;
+    this.moveVel.multiplyScalar(0.84);
+    this.isSliding = false;
+    this.slideSpeed = 0;
+  }
+
+  public plantStompLanding(): void {
+    this.moveVel.set(0, 0, 0);
+    this.isSliding = false;
+    this.slideSpeed = 0;
+    this.slideTimer = 0;
+    this.meleeCommitTimer = 0;
   }
 
   public teleportPose(x: number, feetY: number, z: number, yawRad: number, pitchRad?: number): void {
@@ -1489,15 +1516,17 @@ export class WallRunPlayerController {
       }
       const rx = pad.axes[2] ?? 0;
       const ry = pad.axes[3] ?? 0;
-      if (Math.abs(rx) > gpCfg.rightDeadzone) {
-        this.yaw -= rx * this.config.camera.gamepadLookSpeedHip * dt;
-      }
-      if (Math.abs(ry) > gpCfg.rightDeadzone) {
-        this.pitch = THREE.MathUtils.clamp(
-          this.pitch - ry * this.config.camera.gamepadLookSpeedHip * 0.85 * dt,
-          this.config.camera.pitchMin,
-          this.config.camera.pitchMax,
-        );
+      if (!this.execMuteLook) {
+        if (Math.abs(rx) > gpCfg.rightDeadzone) {
+          this.yaw -= rx * this.config.camera.gamepadLookSpeedHip * dt;
+        }
+        if (Math.abs(ry) > gpCfg.rightDeadzone) {
+          this.pitch = THREE.MathUtils.clamp(
+            this.pitch - ry * this.config.camera.gamepadLookSpeedHip * 0.85 * dt,
+            this.config.camera.pitchMin,
+            this.config.camera.pitchMax,
+          );
+        }
       }
       this.gpJump = pad.buttons[gpCfg.jumpButton]?.pressed ?? false;
       this.gpCrouch = pad.buttons[gpCfg.crouchSlideButton]?.pressed ?? false;
@@ -1533,7 +1562,7 @@ export class WallRunPlayerController {
     moveRight = THREE.MathUtils.clamp(moveRight, -1, 1);
 
     // Mouse look
-    if (this.pointerLocked) {
+    if (this.pointerLocked && !this.execMuteLook) {
       this.yaw -= this.mouseDeltaX * this.config.camera.mouseSensitivityHip;
       this.pitch = THREE.MathUtils.clamp(
         this.pitch - this.mouseDeltaY * this.config.camera.mouseSensitivityHip,

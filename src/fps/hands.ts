@@ -139,6 +139,10 @@ export interface RealisticHandsRig {
   setPickupHandPose: (reach01: number, grab01: number) => void;
   /** Opens left hand on reach (grip01) and wraps splayed gloved fingers & opposing thumb snugly around an enemy skull dome */
   setHeadBashGripPose: (grip01: number, slam01: number) => void;
+  /** Tightly wraps gloved fingers & opposing thumb around enemy throat (one hand or both interlocked) */
+  setThroatGripPose: (side: 'left' | 'both', grip01: number, pulse01: number) => void;
+  /** Clenches left, right, or both hands into fighting fists / right-hand knife icepick grip */
+  setFistPose: (side: 'left' | 'right' | 'both', curl01: number) => void;
   /** Presses right thumb down onto the top rubber switch of the plain flashlight */
   setFlashlightThumbPress: (press01: number) => void;
   /** Calm car passenger pose: left fingers rest relaxed down, right index & middle hold cigarette cleanly between them */
@@ -157,7 +161,12 @@ export interface RealisticHandsRig {
   /** Hand-over-hand alternating wall climb pose with coordinated tandem elbows & flush rung contact */
   setArmClimbPose: (input: ArmClimbPoseInput) => void;
   /** Drives organic wind ripples on the black leather jacket sleeves & cuff zippers without running gun idle fidgets */
-  updateSleeveWindOnly: (dt: number, elapsed: number, windActivity?: number) => void;
+  updateSleeveWindOnly: (
+    dt: number,
+    elapsed: number,
+    windActivity?: number,
+    verticalVelHint?: number,
+  ) => void;
   /** Drives organic living knuckle flex, recoil clench, and very active idle finger/thumb motion */
   updateAliveMotion: (
     dt: number,
@@ -2286,34 +2295,122 @@ export function buildRealisticHands(
       const s = THREE.MathUtils.clamp(slam01, 0, 1);
       const lBase = getLeftBase();
 
-      // Open wide on reach, then clamp splayed fingertips deep onto the spherical skull cranium.
-      const tension = s * 0.14;
-      const mcp = THREE.MathUtils.lerp(lBase.idx.mcpX, 0.44 + tension, g);
-      const pip = THREE.MathUtils.lerp(lBase.idx.pipX, 0.78 + tension * 0.9, g);
-      const dip = THREE.MathUtils.lerp(lBase.idx.dipX, 0.62 + tension * 0.8, g);
+      // Proper seated skull wrap: fingers clamp deep onto cranium sides & brow with opposing thumb anchored on temple.
+      const tension = s * 0.18;
+      const mcp = THREE.MathUtils.lerp(lBase.idx.mcpX, 0.56 + tension, g);
+      const pip = THREE.MathUtils.lerp(lBase.idx.pipX, 0.94 + tension * 0.85, g);
+      const dip = THREE.MathUtils.lerp(lBase.idx.dipX, 0.78 + tension * 0.75, g);
 
-      left.index.mcp.rotation.set(mcp, THREE.MathUtils.lerp(lBase.idx.mcpY, 0.18, g), 0);
+      left.index.mcp.rotation.set(mcp, THREE.MathUtils.lerp(lBase.idx.mcpY, 0.16, g), 0);
       left.index.pip.rotation.x = pip;
       left.index.dip.rotation.x = dip;
 
-      left.middle.mcp.rotation.set(mcp + 0.04 * g, THREE.MathUtils.lerp(lBase.mid.mcpY, 0.04, g), 0);
-      left.middle.pip.rotation.x = pip + 0.05 * g;
-      left.middle.dip.rotation.x = dip + 0.04 * g;
+      left.middle.mcp.rotation.set(mcp + 0.05 * g, THREE.MathUtils.lerp(lBase.mid.mcpY, 0.04, g), 0);
+      left.middle.pip.rotation.x = pip + 0.06 * g;
+      left.middle.dip.rotation.x = dip + 0.05 * g;
 
-      left.ring.mcp.rotation.set(mcp + 0.08 * g, THREE.MathUtils.lerp(lBase.rng.mcpY, -0.08, g), 0);
-      left.ring.pip.rotation.x = pip + 0.06 * g;
-      left.ring.dip.rotation.x = dip + 0.04 * g;
+      left.ring.mcp.rotation.set(mcp + 0.09 * g, THREE.MathUtils.lerp(lBase.rng.mcpY, -0.07, g), 0);
+      left.ring.pip.rotation.x = pip + 0.07 * g;
+      left.ring.dip.rotation.x = dip + 0.05 * g;
 
-      left.pinky.mcp.rotation.set(mcp + 0.12 * g, THREE.MathUtils.lerp(lBase.pnk.mcpY, -0.20, g), 0);
-      left.pinky.pip.rotation.x = pip + 0.04 * g;
-      left.pinky.dip.rotation.x = dip;
+      left.pinky.mcp.rotation.set(mcp + 0.13 * g, THREE.MathUtils.lerp(lBase.pnk.mcpY, -0.18, g), 0);
+      left.pinky.pip.rotation.x = pip + 0.05 * g;
+      left.pinky.dip.rotation.x = dip + 0.03 * g;
 
-      // Opposing left thumb clamps firmly into the side/temple of the skull
-      left.thumbBase.rotation.x = THREE.MathUtils.lerp(lBase.thm.baseX, 0.48 + tension * 0.5, g);
-      left.thumbBase.rotation.y = THREE.MathUtils.lerp(lBase.thm.baseY, -0.36, g);
-      left.thumbBase.rotation.z = THREE.MathUtils.lerp(lBase.thm.baseZ, -0.16, g);
-      left.thumb.mcp.rotation.x = THREE.MathUtils.lerp(lBase.thm.mcpX, 0.36 + tension * 0.4, g);
-      left.thumb.pip.rotation.x = THREE.MathUtils.lerp(lBase.thm.pipX, 0.34, g);
+      left.thumbBase.rotation.x = THREE.MathUtils.lerp(lBase.thm.baseX, 0.62 + tension * 0.4, g);
+      left.thumbBase.rotation.y = THREE.MathUtils.lerp(lBase.thm.baseY, -0.34, g);
+      left.thumbBase.rotation.z = THREE.MathUtils.lerp(lBase.thm.baseZ, -0.14, g);
+      left.thumb.mcp.rotation.x = THREE.MathUtils.lerp(lBase.thm.mcpX, 0.48 + tension * 0.35, g);
+      left.thumb.pip.rotation.x = THREE.MathUtils.lerp(lBase.thm.pipX, 0.42, g);
+    },
+    setThroatGripPose(side: 'left' | 'both', grip01: number, pulse01: number) {
+      const g = THREE.MathUtils.clamp(grip01, 0, 1);
+      const p = THREE.MathUtils.clamp(pulse01, 0, 1);
+      const lBase = getLeftBase();
+      const mcpL = THREE.MathUtils.lerp(lBase.idx.mcpX, 0.56 + p * 0.14, g);
+      const pipL = THREE.MathUtils.lerp(lBase.idx.pipX, 0.90 + p * 0.14, g);
+      const dipL = THREE.MathUtils.lerp(lBase.idx.dipX, 0.72 + p * 0.10, g);
+      left.index.mcp.rotation.set(mcpL, THREE.MathUtils.lerp(lBase.idx.mcpY, 0.08, g), 0);
+      left.index.pip.rotation.x = pipL;
+      left.index.dip.rotation.x = dipL;
+      left.middle.mcp.rotation.set(mcpL + 0.04 * g, THREE.MathUtils.lerp(lBase.mid.mcpY, 0.01, g), 0);
+      left.middle.pip.rotation.x = pipL + 0.04 * g;
+      left.middle.dip.rotation.x = dipL + 0.03 * g;
+      left.ring.mcp.rotation.set(mcpL + 0.08 * g, THREE.MathUtils.lerp(lBase.rng.mcpY, -0.05, g), 0);
+      left.ring.pip.rotation.x = pipL + 0.04 * g;
+      left.ring.dip.rotation.x = dipL + 0.02 * g;
+      left.pinky.mcp.rotation.set(mcpL + 0.12 * g, THREE.MathUtils.lerp(lBase.pnk.mcpY, -0.10, g), 0);
+      left.pinky.pip.rotation.x = pipL;
+      left.pinky.dip.rotation.x = dipL;
+      // Thumb drives into the front windpipe
+      left.thumbBase.rotation.set(
+        THREE.MathUtils.lerp(lBase.thm.baseX, 0.70 + p * 0.10, g),
+        THREE.MathUtils.lerp(lBase.thm.baseY, -0.22, g),
+        THREE.MathUtils.lerp(lBase.thm.baseZ, -0.10, g),
+      );
+      left.thumb.mcp.rotation.x = THREE.MathUtils.lerp(lBase.thm.mcpX, 0.44, g);
+      left.thumb.pip.rotation.x = THREE.MathUtils.lerp(lBase.thm.pipX, 0.36, g);
+
+      if (side === 'both') {
+        const mcpR = 0.56 + p * 0.14;
+        const pipR = 0.90 + p * 0.14;
+        const dipR = 0.72 + p * 0.10;
+        right.index.mcp.rotation.set(mcpR, -0.08, 0);
+        right.index.pip.rotation.x = pipR;
+        right.index.dip.rotation.x = dipR;
+        right.middle.mcp.rotation.set(mcpR + 0.04, -0.01, 0);
+        right.middle.pip.rotation.x = pipR + 0.04;
+        right.middle.dip.rotation.x = dipR + 0.03;
+        right.ring.mcp.rotation.set(mcpR + 0.08, 0.05, 0);
+        right.ring.pip.rotation.x = pipR + 0.04;
+        right.ring.dip.rotation.x = dipR + 0.02;
+        right.pinky.mcp.rotation.set(mcpR + 0.12, 0.10, 0);
+        right.pinky.pip.rotation.x = pipR;
+        right.pinky.dip.rotation.x = dipR;
+        right.thumbBase.rotation.set(0.70 + p * 0.10, 0.22, 0.10);
+        right.thumb.mcp.rotation.x = 0.44;
+        right.thumb.pip.rotation.x = 0.36;
+      }
+    },
+    setFistPose(side: 'left' | 'right' | 'both', curl01: number) {
+      const c = THREE.MathUtils.clamp(curl01, 0, 1);
+      const mcp = THREE.MathUtils.lerp(0.45, 1.24, c);
+      const pip = THREE.MathUtils.lerp(0.55, 1.36, c);
+      const dip = THREE.MathUtils.lerp(0.35, 0.84, c);
+      if (side === 'left' || side === 'both') {
+        left.index.mcp.rotation.set(mcp, 0.02, 0);
+        left.index.pip.rotation.x = pip;
+        left.index.dip.rotation.x = dip;
+        left.middle.mcp.rotation.set(mcp + 0.04, 0, 0);
+        left.middle.pip.rotation.x = pip + 0.04;
+        left.middle.dip.rotation.x = dip;
+        left.ring.mcp.rotation.set(mcp + 0.06, -0.02, 0);
+        left.ring.pip.rotation.x = pip + 0.04;
+        left.ring.dip.rotation.x = dip;
+        left.pinky.mcp.rotation.set(mcp + 0.08, -0.04, 0);
+        left.pinky.pip.rotation.x = pip;
+        left.pinky.dip.rotation.x = dip;
+        left.thumbBase.rotation.set(0.76, -0.18, -0.12);
+        left.thumb.mcp.rotation.x = 0.56;
+        left.thumb.pip.rotation.x = 0.46;
+      }
+      if (side === 'right' || side === 'both') {
+        right.index.mcp.rotation.set(mcp, -0.02, 0);
+        right.index.pip.rotation.x = pip;
+        right.index.dip.rotation.x = dip;
+        right.middle.mcp.rotation.set(mcp + 0.04, 0, 0);
+        right.middle.pip.rotation.x = pip + 0.04;
+        right.middle.dip.rotation.x = dip;
+        right.ring.mcp.rotation.set(mcp + 0.06, 0.02, 0);
+        right.ring.pip.rotation.x = pip + 0.04;
+        right.ring.dip.rotation.x = dip;
+        right.pinky.mcp.rotation.set(mcp + 0.08, 0.04, 0);
+        right.pinky.pip.rotation.x = pip;
+        right.pinky.dip.rotation.x = dip;
+        right.thumbBase.rotation.set(0.76, 0.18, 0.12);
+        right.thumb.mcp.rotation.x = 0.56;
+        right.thumb.pip.rotation.x = 0.46;
+      }
     },
     setCarCigaretteFingers(
       smokeLift01: number,
@@ -2450,29 +2547,33 @@ export function buildRealisticHands(
       left.handGroup.rotation.set(-flailWave * 0.12, 0, -flailWave * 0.18);
       left.handGroup.position.set(0, 0, 0);
     },
-    updateSleeveWindOnly(dt: number, elapsed: number, windActivity = 0) {
-      const windMoveBoost = THREE.MathUtils.clamp(windActivity, 0, 1.6);
+    updateSleeveWindOnly(dt: number, elapsed: number, windActivity = 0, verticalVelHint = 0) {
+      const windMoveBoost = THREE.MathUtils.clamp(windActivity, 0, 2.8);
       const ambientGust =
         0.52 +
         0.24 * Math.sin(elapsed * 0.82) +
         0.18 * Math.sin(elapsed * 2.15 + 1.1) +
         0.10 * Math.sin(elapsed * 4.6 + 0.4);
       const targetWindStrength = THREE.MathUtils.clamp(
-        ambientGust + windMoveBoost * 0.78,
+        ambientGust + windMoveBoost * 0.92,
         0.28,
-        1.78,
+        3.1,
       );
+      const dampRate = windMoveBoost > 1.2 ? 14.0 : 6.0;
       jacketWindStrength = THREE.MathUtils.damp(
         jacketWindStrength,
         targetWindStrength,
-        5.5,
+        dampRate,
         dt,
       );
-      jacketWindPhase += dt * (1.05 + windMoveBoost * 1.45);
+      jacketWindPhase += dt * (1.05 + windMoveBoost * 1.95);
       sleeveWindUniforms.uWindTime.value = jacketWindPhase;
       sleeveWindUniforms.uWindStrength.value = jacketWindStrength;
       const swirlX = Math.sin(elapsed * 0.58) * 0.55 - 0.18;
-      const swirlY = Math.cos(elapsed * 0.91) * 0.22 - 0.16;
+      const swirlY =
+        Math.cos(elapsed * 0.91) * 0.22 -
+        0.16 +
+        THREE.MathUtils.clamp(verticalVelHint, -1.5, 1.5) * 0.72;
       const swirlZ = -0.85 - windMoveBoost * 0.55;
       sleeveWindUniforms.uWindDir.value.set(swirlX, swirlY, swirlZ).normalize();
 

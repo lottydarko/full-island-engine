@@ -27,6 +27,30 @@ export type MeleeHitKind =
   | 'shove'
   | 'stealth_choke';
 
+export type ExecutionVictimPoseMode =
+  | 'none'
+  | 'grab'
+  | 'bash'
+  | 'choke_lift'
+  | 'choke_drive'
+  | 'choke_wall'
+  | 'choke_twist'
+  | 'knife_flurry'
+  | 'punch_flurry';
+
+export interface ExecutionVictimStateOpts {
+  mode: ExecutionVictimPoseMode;
+  worldX?: number;
+  worldY?: number;
+  worldZ?: number;
+  facingYaw?: number;
+  liftY?: number;
+  struggle01?: number;
+  headDmg01?: number;
+  impactPulse01?: number;
+  timeSec?: number;
+}
+
 export interface ZombieEvalContext {
   alive: boolean;
   dying: boolean;
@@ -260,9 +284,32 @@ export interface ZombieSystemHandles {
     staggered: boolean;
     headY: number;
     bodyScale: number;
+    isJuggernaut?: boolean;
+    isShadowWalker?: boolean;
   } | null;
   pinDownedTarget?: (agentKey: string, durationSec: number, bashLift01?: number) => void;
   getMeleeTargetHeadPos?: (agentKey: string, out: THREE.Vector3) => boolean;
+  setExecutionState?: (agentKey: string, opts: ExecutionVictimStateOpts) => void;
+  openEnemyHead?: (agentKey: string, dirX: number, dirZ: number, shooterPos?: THREE.Vector3) => void;
+  throwCorpse?: (
+    agentKey: string,
+    dirX: number,
+    dirZ: number,
+    horizSpeed: number,
+    vertSpeed: number,
+    isFling?: boolean,
+  ) => boolean;
+  spawnMethodSplatter?: (
+    method: import('./goreDecals').GoreSplatterMethod,
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    damage: number,
+    rangeM: number,
+    sideBias?: number,
+  ) => number;
   getSummary: () => {
     ready: boolean;
     total: number;

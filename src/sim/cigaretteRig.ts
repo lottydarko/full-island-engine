@@ -5,6 +5,12 @@
 import * as THREE from 'three';
 import { buildRealisticHands, type RealisticHandsRig } from '../fps/hands';
 
+export interface CigaretteSmokeWorldOpts {
+  worldRoot?: THREE.Object3D;
+  getFloorY?: (x: number, y: number, z: number) => number;
+  getPlayerVelXZ?: () => { x: number; z: number };
+}
+
 export interface CigaretteSmokeRig {
   update: (
     dt: number,
@@ -18,6 +24,8 @@ export interface CigaretteSmokeRig {
     cigBurn01?: number,
     swapDip01?: number,
     toss01?: number,
+    climbBlend01?: number,
+    climbPhase?: number,
   ) => void;
   dispose: () => void;
 }
@@ -102,6 +110,7 @@ function makeGlowTexture(): THREE.Texture {
 export function createCigaretteSmokeRig(
   camera: THREE.PerspectiveCamera,
   maxAnisotropy = 4,
+  worldOpts?: CigaretteSmokeWorldOpts,
 ): CigaretteSmokeRig {
   const pivot = new THREE.Group();
   pivot.name = 'CigaretteSmokePivot';
@@ -254,7 +263,9 @@ export function createCigaretteSmokeRig(
   buttEmber.position.set(0, 0, 0.010);
   buttGroup.add(buttEmber);
   buttGroup.visible = false;
-  camera.add(buttGroup);
+  // DEFECT FIX: parent tossed butt in WORLD space (never camera!) so it lands and rolls off in the world!
+  const worldRoot = worldOpts?.worldRoot ?? camera.parent ?? camera;
+  worldRoot.add(buttGroup);
   const toss = {
     active: false,
     t: 0,
@@ -267,6 +278,7 @@ export function createCigaretteSmokeRig(
   };
   const _tossScratchQ = new THREE.Quaternion();
   const _tossScratchV = new THREE.Vector3();
+  const _camWorldQ = new THREE.Quaternion();
 
   // Pooled smoke wisps (zero per-frame allocations): soft procedural sprites
   // that curl, linger and thin as they rise — replaced the old faceted sphere
@@ -326,6 +338,8 @@ export function createCigaretteSmokeRig(
     cigBurn01 = 0,
     swapDip01 = 0,
     toss01 = 0,
+    climbBlend01 = 0,
+    climbPhase = 0,
   ) => {
     const blend = THREE.MathUtils.clamp(active01, 0, 1);
     const lift = THREE.MathUtils.clamp(smokeLift01, 0, 1);
@@ -334,22 +348,28 @@ export function createCigaretteSmokeRig(
     const burn = THREE.MathUtils.clamp(cigBurn01, 0, 1);
     const swapDip = THREE.MathUtils.clamp(swapDip01, 0, 1);
     const tossV = THREE.MathUtils.clamp(toss01, 0, 1);
+    const climbB = THREE.MathUtils.clamp(climbBlend01, 0, 1);
 
-    // THROW-AWAY: on the toss edge, the butt leaves the fingers at the held
-    // cigarette's exact camera-space transform and flies ballistically.
+    // WORLD-SPACE THROW-AWAY: spawn butt at cigarette's exact world transform and
+    // fly/bounce/roll along the real floor in world coordinates (NEVER follows POV!).
     if (tossV > 0.02 && prevToss01 <= 0.02 && !toss.active) {
       toss.active = true;
       toss.t = 0;
       toss.landed = false;
-      cigGroup.getWorldPosition(_tossScratchV);
-      camera.worldToLocal(_tossScratchV);
-      toss.pos.copy(_tossScratchV);
-      cigGroup.getWorldQuaternion(_tossScratchQ);
-      camera.getWorldQuaternion(toss.quat).invert().multiply(_tossScratchQ);
-      // Quick fast toss: forward, a little up, a little across — then gravity.
-      toss.vel.set(-0.22, 0.62, -1.25);
-      toss.spinAxis.set(0.9, 0.25, 0.2).normalize();
-      toss.spinRate = 10.5;
+      camera.updateMatrixWorld(true);
+      cigGroup.updateWorldMatrix(true, false);
+      cigGroup.getWorldPosition(toss.pos);
+      cigGroup.getWorldQuaternion(toss.quat);
+      camera.getWorldQuaternion(_camWorldQ);
+      _tossScratchV.set(-0.24, 0.78, -1.68).applyQuaternion(_camWorldQ);
+      const pv = worldOpts?.getPlayerVelXZ?.();
+      if (pv) {
+        _tossScratchV.x += pv.x * 0.45;
+        _tossScratchV.z += pv.z * 0.45;
+      }
+      toss.vel.copy(_tossScratchV);
+      toss.spinAxis.set(0.85, 0.3, 0.25).applyQuaternion(_camWorldQ).normalize();
+      toss.spinRate = 11.5;
       buttGroup.visible = true;
       buttEmberMat.emissiveIntensity = 2.6;
     }
@@ -357,19 +377,37 @@ export function createCigaretteSmokeRig(
     cigGroup.visible = tossV <= 0.02;
     if (toss.active) {
       toss.t += dt;
-      if (!toss.landed) {
-        toss.vel.y -= 3.4 * dt;
-        toss.pos.addScaledVector(toss.vel, dt);
-        _tossScratchQ.setFromAxisAngle(toss.spinAxis, toss.spinRate * dt);
-        toss.quat.multiply(_tossScratchQ);
-        if (toss.pos.y < -0.52 || toss.t > 1.05) {
+      toss.vel.y -= 9.8 * dt;
+      toss.pos.addScaledVector(toss.vel, dt);
+      const floorY =
+        (worldOpts?.getFloorY ? worldOpts.getFloorY(toss.pos.x, toss.pos.y + 0.35, toss.pos.z) : 0) + 0.008;
+      if (toss.pos.y <= floorY) {
+        toss.pos.y = floorY;
+        if (!toss.landed && Math.abs(toss.vel.y) > 0.7) {
+          toss.vel.y = -toss.vel.y * 0.34;
+          toss.vel.x *= 0.70;
+          toss.vel.z *= 0.70;
+        } else {
           toss.landed = true;
-          toss.pos.y = Math.max(toss.pos.y, -0.56);
+          toss.vel.y = 0;
+          const damp = Math.exp(-3.4 * dt);
+          toss.vel.x *= damp;
+          toss.vel.z *= damp;
         }
+      }
+      if (!toss.landed) {
+        _tossScratchQ.setFromAxisAngle(toss.spinAxis, toss.spinRate * dt);
+        toss.quat.premultiply(_tossScratchQ);
       } else {
-        // Ember dies where it landed; the butt itself stays a beat, then gone.
-        buttEmberMat.emissiveIntensity = Math.max(0, 2.6 - (toss.t - 0.6) * 3.4);
-        if (toss.t > 1.5) {
+        // Roll perpendicular to floor travel as it settles
+        const hSpd = Math.hypot(toss.vel.x, toss.vel.z);
+        if (hSpd > 0.03) {
+          _tossScratchV.set(toss.vel.z / hSpd, 0, -toss.vel.x / hSpd);
+          _tossScratchQ.setFromAxisAngle(_tossScratchV, (hSpd / 0.006) * dt);
+          toss.quat.premultiply(_tossScratchQ);
+        }
+        buttEmberMat.emissiveIntensity = Math.max(0, 2.6 - (toss.t - 0.5) * 1.45);
+        if (toss.t > 5.0) {
           toss.active = false;
           buttGroup.visible = false;
         }
@@ -415,38 +453,48 @@ export function createCigaretteSmokeRig(
     hands.root.visible = blend > 0.005;
 
     if (blend > 0.005) {
-      // Drive the kit's existing intro-scene smoke channel directly. The toss
-      // rides the tap channel so the fingers flick as the butt leaves.
+      // Climbing/mounting with cigarette: keep filter firmly pinched aside/low while ascending,
+      // keeping ember & smoke uninterrupted, then return cleanly to mouth on cresting!
+      const effectiveLift = lift * (1 - swapDip) * (1 - tossV) * (1 - climbB * 0.85);
       hands.setCarCigaretteFingers(
-        lift * (1 - swapDip) * (1 - tossV),
+        effectiveLift,
         lit,
         elapsed,
-        Math.min(1, tap + tossV * 0.9),
+        Math.min(1, tap + tossV * 0.9 + climbB * 0.35),
       );
-      hands.updateSleeveWindOnly(dt, elapsed, 0.4);
+      hands.updateSleeveWindOnly(dt, elapsed, 0.4 + climbB * 0.85, climbB * Math.cos(climbPhase) * 0.5);
 
       const easeIn = blend * blend * (3 - 2 * blend);
-      const liftEase = lift * lift * (3 - 2 * lift);
-      // Toss flick: one fast downward snap of the whole hand as the butt goes.
+      const liftEase = lift * lift * (3 - 2 * lift) * (1 - climbB * 0.88);
       const flick = Math.sin(Math.PI * Math.min(1, tossV * 1.12));
+      const climbWaveY = Math.sin(climbPhase) * 0.026 * climbB;
+      const climbWaveZ = Math.cos(climbPhase) * 0.022 * climbB;
 
-      // Pull hand down & bring cigarette filter right to the mouth at the middle of the bottom third;
-      // dip cleanly down & inward when grabbing a fresh cigarette from the pack!
       pivot.position.set(
         THREE.MathUtils.lerp(_basePos.x, _liftPos.x, liftEase) +
           swapDip * 0.065 +
+          climbB * 0.145 +
           Math.sin(elapsed * 1.7) * 0.0018,
         THREE.MathUtils.lerp(_basePos.y, _liftPos.y, liftEase) +
           _hiddenOffsetY * (1 - easeIn) -
           swapDip * 0.24 -
+          climbB * 0.055 +
+          climbWaveY -
           flick * 0.038 +
           Math.cos(elapsed * 2.1) * 0.0016,
-        THREE.MathUtils.lerp(_basePos.z, _liftPos.z, liftEase) + swapDip * 0.04,
+        THREE.MathUtils.lerp(_basePos.z, _liftPos.z, liftEase) +
+          swapDip * 0.04 -
+          climbB * 0.085 +
+          climbWaveZ,
       );
       pivot.rotation.set(
-        THREE.MathUtils.lerp(-0.12, 0.06, liftEase) - (1 - easeIn) * 0.34 - swapDip * 0.52 - flick * 0.30,
-        THREE.MathUtils.lerp(0.14, 0.22, liftEase) - swapDip * 0.26,
-        THREE.MathUtils.lerp(0.05, 0.14, liftEase) - tap * 0.16 + swapDip * 0.22 - flick * 0.12,
+        THREE.MathUtils.lerp(-0.12, 0.06, liftEase) -
+          (1 - easeIn) * 0.34 -
+          swapDip * 0.52 -
+          climbB * 0.28 -
+          flick * 0.30,
+        THREE.MathUtils.lerp(0.14, 0.22, liftEase) - swapDip * 0.26 + climbB * 0.22,
+        THREE.MathUtils.lerp(0.05, 0.14, liftEase) - tap * 0.16 + swapDip * 0.22 - climbB * 0.24 - flick * 0.12,
       );
 
       // Burn the paper down in proportion to the draw (demo2 feeds cigBurn01
@@ -501,7 +549,7 @@ export function createCigaretteSmokeRig(
     update,
     dispose() {
       camera.remove(pivot);
-      camera.remove(buttGroup);
+      worldRoot.remove(buttGroup);
       filterGeo.dispose();
       filterMat.dispose();
       bandGeo.dispose();

@@ -63,6 +63,16 @@ export type MeleeAnimMode =
   | 'stealth_choke'
   | 'head_bash'
   | 'head_stomp'
+  | 'grab_hold'
+  | 'grab_air'
+  | 'choke_lift'
+  | 'choke_drive'
+  | 'choke_wall'
+  | 'choke_twist'
+  | 'knife_skull_flurry'
+  | 'punch_flurry'
+  | 'corpse_throw'
+  | 'air_stomp_dive'
   | 'lens_wipe';
 
 export interface MeleeHandsAnimState {
@@ -72,15 +82,77 @@ export interface MeleeHandsAnimState {
   targetCamY?: number;
   targetCamZ?: number;
   slam01?: number;
+  variant?: number;
+  phaseVel01?: number;
 }
 
-const _hbForward = new THREE.Vector3(0.06, -0.38, -0.92).normalize();
+export function isFullExecutionMode(mode: MeleeAnimMode): boolean {
+  return (
+    mode === 'head_bash' ||
+    mode === 'head_stomp' ||
+    mode === 'grab_hold' ||
+    mode === 'grab_air' ||
+    mode === 'choke_lift' ||
+    mode === 'choke_drive' ||
+    mode === 'choke_wall' ||
+    mode === 'choke_twist' ||
+    mode === 'knife_skull_flurry' ||
+    mode === 'punch_flurry' ||
+    mode === 'corpse_throw' ||
+    mode === 'air_stomp_dive'
+  );
+}
+
+const _hbForward = new THREE.Vector3(0.06, -0.34, -0.94).normalize();
 const _hbXRaw = new THREE.Vector3(-0.98, 0.08, -0.18);
 const _hbX = _hbXRaw.clone().addScaledVector(_hbForward, -_hbXRaw.dot(_hbForward)).normalize();
 const _hbY = new THREE.Vector3().crossVectors(_hbForward, _hbX).normalize();
 const _hbBasis = new THREE.Matrix4().makeBasis(_hbX, _hbY, _hbForward);
 const HEAD_BASH_GRAB_QUAT = new THREE.Quaternion().setFromRotationMatrix(_hbBasis);
 const HEAD_BASH_PALM_OFF = new THREE.Vector3(0.0, -0.052, 0.072).applyQuaternion(HEAD_BASH_GRAB_QUAT);
+
+const _thForwardL = new THREE.Vector3(0.24, 0.08, -0.96).normalize();
+const _thXRawL = new THREE.Vector3(-0.92, -0.25, -0.28);
+const _thXL = _thXRawL.clone().addScaledVector(_thForwardL, -_thXRawL.dot(_thForwardL)).normalize();
+const _thYL = new THREE.Vector3().crossVectors(_thForwardL, _thXL).normalize();
+const THROAT_GRAB_QUAT_L = new THREE.Quaternion().setFromRotationMatrix(
+  new THREE.Matrix4().makeBasis(_thXL, _thYL, _thForwardL),
+);
+
+const _thForwardR = new THREE.Vector3(-0.24, 0.08, -0.96).normalize();
+const _thXRawR = new THREE.Vector3(-0.92, 0.25, 0.28);
+const _thXR = _thXRawR.clone().addScaledVector(_thForwardR, -_thXRawR.dot(_thForwardR)).normalize();
+const _thYR = new THREE.Vector3().crossVectors(_thForwardR, _thXR).normalize();
+const THROAT_GRAB_QUAT_R = new THREE.Quaternion().setFromRotationMatrix(
+  new THREE.Matrix4().makeBasis(_thXR, _thYR, _thForwardR),
+);
+
+const _execEuler = new THREE.Euler();
+const _execQuatA = new THREE.Quaternion();
+const _execQuatB = new THREE.Quaternion();
+const _wipePalmOffset = new THREE.Vector3();
+
+function setCameraSpaceLeftPalm(
+  hands: RealisticHandsRig,
+  camX: number,
+  camY: number,
+  camZ: number,
+  pivotPos: THREE.Vector3,
+  grabQuat: THREE.Quaternion,
+  leftRestPos: THREE.Vector3,
+  leftRestQuat: THREE.Quaternion,
+  blend: number,
+  tmpVec: THREE.Vector3,
+) {
+  _wipePalmOffset.set(0.0, -0.052, 0.072).applyQuaternion(grabQuat);
+  tmpVec.set(
+    camX - _wipePalmOffset.x - pivotPos.x,
+    camY - _wipePalmOffset.y - pivotPos.y,
+    camZ - _wipePalmOffset.z - pivotPos.z,
+  );
+  hands.leftHandGroup.position.copy(leftRestPos).lerp(tmpVec, blend);
+  hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(grabQuat, blend);
+}
 
 export function applyHeadBashHandsPose(
   hands: RealisticHandsRig,
@@ -97,47 +169,234 @@ export function applyHeadBashHandsPose(
   tmpVec: THREE.Vector3,
 ): void {
   if (mode === 'head_bash') {
-    // Reach quickly in the first 8%, then keep the left hand visibly gripped on the skull through every beat.
-    const reach = THREE.MathUtils.smoothstep(u, 0, 0.08);
-    // Other hand (right hand) is put away completely out of frame.
-    hands.rightHandGroup.position
-      .copy(rightRestPos)
-      .lerp(tmpVec.set(0.36, -0.64, 0.26), reach);
+    const reach = THREE.MathUtils.smoothstep(u, 0, 0.06);
+    // Other hand is completely put away & hidden out of frame.
+    hands.rightHandGroup.visible = false;
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec.set(0.42, -0.72, 0.34), reach);
     hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(canonRightQuat, reach);
     hands.setRightElbowPose(-0.36 * reach, -0.32 * reach, 0.48 * reach);
 
+    // Bigger violent range of motion: skull-seated grip with natural pitch rock & live elbow flexion.
+    const pitchRock = (slam01 - 0.5) * 0.32;
+    _execEuler.set(pitchRock, 0, -0.06 * slam01);
+    _execQuatA.setFromEuler(_execEuler);
+    _execQuatB.multiplyQuaternions(HEAD_BASH_GRAB_QUAT, _execQuatA);
+
     if (targetCamPos) {
-      const gx = THREE.MathUtils.clamp(targetCamPos.x, -0.24, 0.24);
-      const gy = THREE.MathUtils.clamp(targetCamPos.y + 0.074, -0.46, 0.04);
-      const gz = THREE.MathUtils.clamp(targetCamPos.z + 0.012, -0.64, -0.20);
+      const gx = THREE.MathUtils.clamp(targetCamPos.x, -0.26, 0.26);
+      const gy = THREE.MathUtils.clamp(targetCamPos.y + 0.066, -0.46, 0.08);
+      const gz = THREE.MathUtils.clamp(targetCamPos.z + 0.008, -0.62, -0.18);
+      _wipePalmOffset.set(0.0, -0.052, 0.072).applyQuaternion(_execQuatB);
       tmpVec.set(
-        gx - HEAD_BASH_PALM_OFF.x - pivotPos.x,
-        gy - HEAD_BASH_PALM_OFF.y - pivotPos.y,
-        gz - HEAD_BASH_PALM_OFF.z - pivotPos.z,
+        gx - _wipePalmOffset.x - pivotPos.x,
+        gy - _wipePalmOffset.y - pivotPos.y,
+        gz - _wipePalmOffset.z - pivotPos.z,
       );
     } else {
-      tmpVec.set(-0.02, -0.04 - 0.11 * slam01, -0.15 - 0.045 * slam01);
+      const liftOffset = (1 - slam01) * 0.16;
+      tmpVec.set(-0.02, 0.05 + liftOffset - 0.19 * slam01, -0.15 - 0.06 * slam01);
     }
     hands.leftHandGroup.position.copy(leftRestPos).lerp(tmpVec, reach);
-    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(HEAD_BASH_GRAB_QUAT, reach);
-    hands.setLeftElbowPose((-0.44 - 0.18 * slam01) * reach, 0.14 * reach, -0.22 * reach);
+    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(_execQuatB, reach);
+    // Realistic bent alive elbow: clearly flexed on windup (-0.84) and driving cleanly (-0.38) without locking straight!
+    const elbowBend = -0.38 - 0.46 * (1 - slam01);
+    hands.setLeftElbowPose(elbowBend * reach, 0.18 * reach, (-0.28 - 0.10 * slam01) * reach);
     hands.setHeadBashGripPose(reach, slam01);
   } else {
-    // head_stomp finisher: other hand stays stowed out of frame while the grabbing hand pulls clear.
-    const brace = 1 - THREE.MathUtils.smoothstep(u, 0.72, 1);
-    const kickImpact = u > 0.32 ? Math.sin(Math.min(1, (u - 0.32) / 0.35) * Math.PI) : 0;
-    hands.rightHandGroup.position
-      .copy(rightRestPos)
-      .lerp(tmpVec.set(0.36, -0.64, 0.26), brace);
+    const brace = 1 - THREE.MathUtils.smoothstep(u, 0.70, 1);
+    const kickImpact = u > 0.25 ? Math.sin(Math.min(1, (u - 0.25) / 0.35) * Math.PI) : 0;
+    hands.rightHandGroup.visible = false;
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec.set(0.42, -0.72, 0.34), brace);
     hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(canonRightQuat, brace);
     hands.setRightElbowPose(-0.36 * brace, -0.32 * brace, 0.48 * brace);
 
     hands.leftHandGroup.position
       .copy(leftRestPos)
-      .lerp(tmpVec.set(-0.20, -0.24 - 0.05 * kickImpact, -0.02), brace);
-    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(HEAD_BASH_GRAB_QUAT, brace * 0.4);
-    hands.setLeftElbowPose(-0.25 * brace, 0.14 * brace, -0.24 * brace);
+      .lerp(tmpVec.set(-0.20, -0.26 - 0.05 * kickImpact, -0.02), brace);
+    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(HEAD_BASH_GRAB_QUAT, brace * 0.35);
+    hands.setLeftElbowPose(-0.34 * brace, 0.14 * brace, -0.24 * brace);
     hands.setPickupHandPose(0.55 * brace, 0.25 * brace);
+  }
+}
+
+export function applyLensWipeHandsPose(
+  hands: RealisticHandsRig,
+  u: number,
+  pivotPos: THREE.Vector3,
+  leftRestPos: THREE.Vector3,
+  leftRestQuat: THREE.Quaternion,
+  tmpVec: THREE.Vector3,
+): void {
+  const reach = Math.sin(Math.PI * Math.min(1, u * 1.06));
+  const sweepT = u * u * (3 - 2 * u);
+  // Camera-space wipe right across the center of the lens so user clearly sees glove & forearm drag blood away!
+  const camX = THREE.MathUtils.lerp(-0.23, 0.23, sweepT);
+  const camY = -0.025 + Math.sin(u * Math.PI) * 0.032;
+  const camZ = -0.215;
+  _execEuler.set(-1.38 * reach, (0.28 - 0.42 * sweepT) * reach, (-0.52 + 0.56 * sweepT) * reach);
+  _execQuatA.setFromEuler(_execEuler);
+  _execQuatB.multiplyQuaternions(leftRestQuat, _execQuatA);
+  tmpVec.set(camX - pivotPos.x, camY - pivotPos.y, camZ - pivotPos.z);
+  hands.leftHandGroup.position.copy(leftRestPos).lerp(tmpVec, reach);
+  hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(_execQuatB, reach);
+  hands.setLeftElbowPose(-0.62 * reach, (0.36 - 0.22 * sweepT) * reach, -0.34 * reach);
+  hands.setPickupHandPose(0.88 * reach, 0.02);
+}
+
+export function applyExecutionHandsPose(
+  hands: RealisticHandsRig,
+  mode: MeleeAnimMode,
+  u: number,
+  variant: number,
+  slam01: number,
+  pivotPos: THREE.Vector3,
+  leftRestPos: THREE.Vector3,
+  leftRestQuat: THREE.Quaternion,
+  rightRestPos: THREE.Vector3,
+  rightRestQuat: THREE.Quaternion,
+  canonLeftPos: THREE.Vector3,
+  canonLeftQuat: THREE.Quaternion,
+  canonRightPos: THREE.Vector3,
+  canonRightQuat: THREE.Quaternion,
+  targetCamPos: THREE.Vector3 | null,
+  tmpVec: THREE.Vector3,
+): void {
+  if (mode === 'head_bash' || mode === 'head_stomp') {
+    applyHeadBashHandsPose(
+      hands,
+      mode,
+      u,
+      pivotPos,
+      leftRestPos,
+      leftRestQuat,
+      rightRestPos,
+      rightRestQuat,
+      canonRightQuat,
+      targetCamPos,
+      slam01,
+      tmpVec,
+    );
+    return;
+  }
+
+  const tx = targetCamPos ? THREE.MathUtils.clamp(targetCamPos.x, -0.24, 0.24) : 0;
+  const ty = targetCamPos ? THREE.MathUtils.clamp(targetCamPos.y, -0.36, 0.14) : -0.04;
+  const tz = targetCamPos ? THREE.MathUtils.clamp(targetCamPos.z, -0.62, -0.22) : -0.34;
+
+  if (mode === 'grab_hold') {
+    const reach = THREE.MathUtils.smoothstep(u, 0, 0.14);
+    hands.rightHandGroup.visible = false;
+    setCameraSpaceLeftPalm(hands, tx, ty - 0.04, tz + 0.02, pivotPos, THROAT_GRAB_QUAT_L, leftRestPos, leftRestQuat, reach, tmpVec);
+    hands.setLeftElbowPose(-0.56 * reach, 0.18 * reach, -0.24 * reach);
+    hands.setThroatGripPose('left', reach, 0.35);
+  } else if (mode === 'grab_air') {
+    // Tier 3 whiff past ~1.8 m hard cap: reach out fast, close empty fingers, pull back fast.
+    hands.rightHandGroup.visible = false;
+    const extend = u < 0.38 ? THREE.MathUtils.smoothstep(u, 0, 0.38) : 1 - THREE.MathUtils.smoothstep(u, 0.56, 1.0);
+    const snap = u >= 0.30 && u <= 0.68 ? Math.sin(((u - 0.30) / 0.38) * Math.PI) : 0;
+    setCameraSpaceLeftPalm(hands, -0.02, -0.04, -0.22 - 0.24 * extend, pivotPos, THROAT_GRAB_QUAT_L, leftRestPos, leftRestQuat, extend, tmpVec);
+    hands.setLeftElbowPose((-0.26 - 0.34 * extend) * extend, 0.10, -0.18);
+    hands.setPickupHandPose(extend * (1 - snap * 0.75), snap * 0.96);
+  } else if (mode === 'choke_lift') {
+    const reach = THREE.MathUtils.smoothstep(u, 0, 0.08);
+    const struggle = Math.max(0, 1 - u * 1.15);
+    const shake = Math.sin(u * 42) * 0.012 * struggle;
+    hands.rightHandGroup.visible = false;
+    setCameraSpaceLeftPalm(hands, tx + shake, ty - 0.06 + 0.04 * Math.min(1, u * 3), tz + 0.02, pivotPos, THROAT_GRAB_QUAT_L, leftRestPos, leftRestQuat, reach, tmpVec);
+    hands.setLeftElbowPose(-0.48 - 0.18 * Math.sin(u * 20) * struggle, 0.16, -0.22);
+    hands.setThroatGripPose('left', reach, 0.45 + 0.45 * Math.sin(u * 24) * struggle);
+  } else if (mode === 'choke_drive' || mode === 'choke_wall' || mode === 'choke_twist') {
+    const reach = THREE.MathUtils.smoothstep(u, 0, 0.08);
+    const struggle = Math.max(0, 1 - u * 1.15);
+    const jitter = Math.sin(u * 38) * 0.010 * struggle;
+    const twistRoll = mode === 'choke_twist' ? Math.sin(u * 22) * 0.28 * (0.4 + 0.6 * struggle) : 0;
+    hands.rightHandGroup.visible = true;
+    _execEuler.set(mode === 'choke_drive' ? -0.18 : 0.05, 0, twistRoll);
+    _execQuatA.setFromEuler(_execEuler);
+    _execQuatB.multiplyQuaternions(THROAT_GRAB_QUAT_L, _execQuatA);
+    setCameraSpaceLeftPalm(hands, tx - 0.052 + jitter, ty - 0.06, tz + 0.02, pivotPos, _execQuatB, leftRestPos, leftRestQuat, reach, tmpVec);
+
+    _execQuatB.multiplyQuaternions(THROAT_GRAB_QUAT_R, _execQuatA);
+    tmpVec.set(tx + 0.052 + jitter - pivotPos.x, ty - 0.06 - pivotPos.y, tz + 0.02 - pivotPos.z);
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec, reach);
+    hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(_execQuatB, reach);
+    hands.setLeftElbowPose(-0.56 * reach, 0.22 * reach, -0.34 * reach);
+    hands.setRightElbowPose(-0.56 * reach, -0.22 * reach, 0.34 * reach);
+    hands.setThroatGripPose('both', reach, 0.55 + 0.4 * struggle);
+  } else if (mode === 'knife_skull_flurry') {
+    // 1G: Left hand braces skull in full-contact wrap grip; right hand plunges rapid violent knife stabs!
+    const reach = THREE.MathUtils.smoothstep(u, 0, 0.06);
+    hands.rightHandGroup.visible = true;
+    setCameraSpaceLeftPalm(hands, tx - 0.02, ty + 0.068, tz + 0.01, pivotPos, HEAD_BASH_GRAB_QUAT, leftRestPos, leftRestQuat, reach, tmpVec);
+    hands.setLeftElbowPose(-0.52 * reach, 0.16 * reach, -0.24 * reach);
+    hands.setHeadBashGripPose(reach, 0.85);
+
+    const stabUpY = ty + 0.20 + ((variant % 3) - 1) * 0.025;
+    const stabUpX = tx + 0.15 + ((variant % 2 === 0 ? 1 : -1) * 0.03);
+    const stabDownX = tx + 0.02 + ((variant % 3) - 1) * 0.018;
+    const stabDownY = ty + 0.065;
+    const stabDownZ = tz + 0.015;
+    const cx = THREE.MathUtils.lerp(stabUpX, stabDownX, slam01);
+    const cy = THREE.MathUtils.lerp(stabUpY, stabDownY, slam01);
+    const cz = THREE.MathUtils.lerp(tz + 0.09, stabDownZ, slam01);
+    tmpVec.set(cx - pivotPos.x, cy - pivotPos.y, cz - pivotPos.z);
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec, reach);
+    _execEuler.set((-0.75 - 0.58 * slam01) * reach, ((variant % 3) - 1) * 0.18, (-0.18 - 0.22 * slam01) * reach);
+    _execQuatA.setFromEuler(_execEuler);
+    _execQuatB.multiplyQuaternions(canonRightQuat, _execQuatA);
+    hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(_execQuatB, reach);
+    hands.setRightElbowPose((-0.42 - 0.45 * (1 - slam01)) * reach, -0.22 * reach, 0.34 * reach);
+    hands.setFistPose('right', reach);
+  } else if (mode === 'punch_flurry') {
+    // 1I: Fast, loud, violent alternating hooks/crosses into victim head
+    const reach = THREE.MathUtils.smoothstep(u, 0, 0.06);
+    const isRight = variant % 2 === 1;
+    const ext = slam01;
+    hands.rightHandGroup.visible = true;
+    const lPunch = isRight ? 0.12 : ext;
+    const rPunch = isRight ? ext : 0.12;
+    const lTarget = tmpVec.set(
+      THREE.MathUtils.lerp(-0.18, tx - 0.02, lPunch) - pivotPos.x,
+      THREE.MathUtils.lerp(-0.16, ty + 0.02, lPunch) - pivotPos.y,
+      THREE.MathUtils.lerp(-0.18, tz - 0.06, lPunch) - pivotPos.z,
+    );
+    hands.leftHandGroup.position.copy(leftRestPos).lerp(lTarget, reach);
+    _execEuler.set(-0.35 * lPunch, 0.22 * lPunch, -0.45 * lPunch);
+    _execQuatA.setFromEuler(_execEuler);
+    _execQuatB.multiplyQuaternions(canonLeftQuat, _execQuatA);
+    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(_execQuatB, reach);
+    hands.setLeftElbowPose(-0.46 * (1 - 0.5 * lPunch), 0.18, -0.28);
+
+    const rTargetX = THREE.MathUtils.lerp(0.18, tx + 0.02, rPunch) - pivotPos.x;
+    const rTargetY = THREE.MathUtils.lerp(-0.16, ty + 0.02, rPunch) - pivotPos.y;
+    const rTargetZ = THREE.MathUtils.lerp(-0.18, tz - 0.06, rPunch) - pivotPos.z;
+    tmpVec.set(rTargetX, rTargetY, rTargetZ);
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec, reach);
+    _execEuler.set(-0.35 * rPunch, -0.22 * rPunch, 0.45 * rPunch);
+    _execQuatA.setFromEuler(_execEuler);
+    _execQuatB.multiplyQuaternions(canonRightQuat, _execQuatA);
+    hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(_execQuatB, reach);
+    hands.setRightElbowPose(-0.46 * (1 - 0.5 * rPunch), -0.18, 0.28);
+    hands.setFistPose('both', reach);
+  } else if (mode === 'corpse_throw') {
+    const shove = u < 0.35 ? -THREE.MathUtils.smoothstep(u, 0, 0.35) * 0.35 : THREE.MathUtils.smoothstep(u, 0.35, 0.85);
+    const sideDir = variant !== 0 ? Math.sign(variant) * 0.20 * shove : 0;
+    hands.rightHandGroup.visible = true;
+    tmpVec.set(canonLeftPos.x - 0.04 + sideDir, canonLeftPos.y + 0.08 * shove, canonLeftPos.z - 0.28 * shove);
+    hands.leftHandGroup.position.copy(leftRestPos).lerp(tmpVec, 0.92);
+    tmpVec.set(canonRightPos.x + 0.04 + sideDir, canonRightPos.y + 0.08 * shove, canonRightPos.z - 0.28 * shove);
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec, 0.92);
+    hands.setLeftElbowPose(-0.45 + 0.28 * shove, 0.14, -0.22);
+    hands.setRightElbowPose(-0.45 + 0.28 * shove, -0.14, 0.22);
+    hands.setPickupHandPose(0.95, shove > 0.2 ? 0.1 : 0.85);
+  } else if (mode === 'air_stomp_dive') {
+    const tuck = Math.min(1, u * 3);
+    hands.rightHandGroup.visible = true;
+    hands.leftHandGroup.position.copy(leftRestPos).lerp(tmpVec.set(canonLeftPos.x - 0.10, canonLeftPos.y - 0.12, canonLeftPos.z + 0.04), tuck);
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec.set(canonRightPos.x + 0.10, canonRightPos.y - 0.12, canonRightPos.z + 0.04), tuck);
+    hands.setLeftElbowPose(-0.55 * tuck, 0.15, -0.35);
+    hands.setRightElbowPose(-0.55 * tuck, -0.15, 0.35);
+    hands.setFistPose('both', tuck * 0.85);
   }
 }
 
@@ -491,6 +750,10 @@ export function createFpsWeaponView(
   let meleeTargetCamValid = false;
   const meleeTargetCamPos = new THREE.Vector3();
   let meleeSlam01 = 0;
+  let meleeVariant = 0;
+  let meleePhaseVel = 0;
+  let prevMeleeAnimMode: MeleeAnimMode = 'none';
+  let execExitRedraw = 0;
 
   // BLOODY GLOVES + JACKET (Muse pass, item 11): ONE bloodiness parameter
   // (0..1) drives the shared hand-rig materials — skin + glove leather at
@@ -1349,33 +1612,23 @@ export function createFpsWeaponView(
           meleePosY = -0.24 * drive;
           meleePosZ = 0.06 * drive;
           meleeRotX = -0.52 * drive;
-        } else if (meleeAnimMode === 'head_bash' || meleeAnimMode === 'head_stomp') {
-          // GRAVITY MELEE (item 10): the gun DROPS OUT OF FRAME for the whole
-          // sequence — both hands leave it to grab the head (deliberate
-          // exception to the two-hands-on-gun law, per Lotty's ruling).
-          // Drop ONLY the weapon mesh so the hands stay clearly visible in
-          // the lower-center viewport instead of sinking off-screen with the pivot.
+        } else if (isFullExecutionMode(meleeAnimMode)) {
           const isStomp = meleeAnimMode === 'head_stomp';
-          const env = isStomp
+          const isThrow = meleeAnimMode === 'corpse_throw';
+          const env = isStomp || isThrow || meleeAnimMode === 'grab_air'
             ? 1 - THREE.MathUtils.smoothstep(u, 0.72, 1)
-            : THREE.MathUtils.smoothstep(u, 0, 0.08);
+            : THREE.MathUtils.smoothstep(u, 0, 0.06);
           meleePosX = -hipX * env;
           meleePosY = (-0.102 - hipY) * env - 0.02 * env;
           meleePosZ = (-0.31 - hipZ) * env + 0.04 * env;
-          activeSlot.mesh.position.set(0.18 * env, -0.72 * env, 0.26 * env);
-          activeSlot.mesh.rotation.set(-0.50 * env, 0, 0.30 * env);
+          activeSlot.mesh.position.set(0.24 * env, -0.82 * env, 0.30 * env);
+          activeSlot.mesh.rotation.set(-0.55 * env, 0, 0.34 * env);
         } else if (meleeAnimMode === 'lens_wipe') {
-          // LENS WIPE (presentation pass): the gun dips low-right, one-handed,
-          // while the free LEFT hand comes up to the lens (hands block below).
-          // A shallower dip than the head-bash — the gun never leaves frame.
-          activeSlot.mesh.position.set(0, 0, 0);
-          activeSlot.mesh.rotation.set(0, 0, 0);
+          // LENS WIPE (1E): Keep weaponPivot level so the camera-space hand swipe stays cleanly in center frame!
           const env = Math.sin(Math.PI * Math.min(1, u * 1.05));
-          meleePosX = 0.10 * env;
-          meleePosY = -0.30 * env;
-          meleePosZ = 0.10 * env;
-          meleeRotX = -0.30 * env;
-          meleeRotZ = 0.18 * env;
+          activeSlot.mesh.position.set(0.14 * env, -0.38 * env, 0.14 * env);
+          activeSlot.mesh.rotation.set(-0.34 * env, 0, 0.22 * env);
+          meleePosY = -0.06 * env;
         } else {
           activeSlot.mesh.position.set(0, 0, 0);
           activeSlot.mesh.rotation.set(0, 0, 0);
@@ -1383,6 +1636,12 @@ export function createFpsWeaponView(
       } else {
         activeSlot.mesh.position.set(0, 0, 0);
         activeSlot.mesh.rotation.set(0, 0, 0);
+      }
+
+      if (execExitRedraw > 0) {
+        execExitRedraw = Math.max(0, execExitRedraw - dt / 0.14);
+        meleePosY -= execExitRedraw * 0.22;
+        meleeRotX -= execExitRedraw * 0.28;
       }
 
       weaponPivot.position.set(
@@ -1454,7 +1713,7 @@ export function createFpsWeaponView(
           vActive,
         triggerPull,
         Math.min(
-          1,
+          2.8,
           walkNorm +
             pk.slideBlend +
             wallParkourBlend +
@@ -1462,23 +1721,43 @@ export function createFpsWeaponView(
             pk.stepUpBlend +
             pk.vaultBlend +
             pk.wallContactBlend +
-            pk.wallJumpBlend,
+            pk.wallJumpBlend +
+            (isMeleeActive && isFullExecutionMode(meleeAnimMode) ? Math.max(0.8, meleePhaseVel * 2.2) : 0),
         ),
       );
+      if (isMeleeActive && isFullExecutionMode(meleeAnimMode)) {
+        kitHands.updateSleeveWindOnly(
+          dt,
+          elapsed,
+          1.4 + meleePhaseVel * 1.6,
+          (meleeSlam01 - 0.5) * 2.0,
+        );
+      }
 
       const isKnifeMode =
         isMeleeActive &&
         (meleeAnimMode === 'knife_chest' ||
           meleeAnimMode === 'knife_overhead' ||
           meleeAnimMode === 'knife_underhand' ||
-          meleeAnimMode === 'knife_slash');
+          meleeAnimMode === 'knife_slash' ||
+          meleeAnimMode === 'knife_skull_flurry');
       if (shortKnife) {
         shortKnife.root.visible = isKnifeMode;
-        shortKnife.root.rotation.set(0, 0, 0);
-        shortKnife.root.position.set(0, 0, 0);
-        if (meleeAnimMode === 'knife_overhead') {
-          // Reverse/icepick grip for downward plunge
-          shortKnife.root.rotation.x = Math.PI;
+        if (isMeleeActive && meleeAnimMode === 'knife_skull_flurry') {
+          if (shortKnife.root.parent !== kitHands.rightHandGroup) {
+            kitHands.rightHandGroup.add(shortKnife.root);
+          }
+          shortKnife.root.position.set(-0.015, -0.042, 0.068);
+          shortKnife.root.rotation.set(Math.PI * 0.94, 0, -0.18);
+        } else {
+          if (shortKnife.root.parent !== kitHands.leftPalmSocket) {
+            kitHands.leftPalmSocket.add(shortKnife.root);
+          }
+          shortKnife.root.rotation.set(0, 0, 0);
+          shortKnife.root.position.set(0, 0, 0);
+          if (meleeAnimMode === 'knife_overhead') {
+            shortKnife.root.rotation.x = Math.PI;
+          }
         }
       }
 
@@ -1616,45 +1895,39 @@ export function createFpsWeaponView(
             .add(_tmpOffset.set(-0.08 * drive, 0.14 * drive, -0.30 * drive));
           kitHands.rightHandGroup.quaternion.copy(_kitRightRestQuat);
           kitHands.setRightElbowPose(-0.48 * drive, -0.20 * drive, 0.35 * drive);
-        } else if (meleeAnimMode === 'head_bash' || meleeAnimMode === 'head_stomp') {
-          applyHeadBashHandsPose(
+        } else if (isFullExecutionMode(meleeAnimMode)) {
+          applyExecutionHandsPose(
             kitHands,
             meleeAnimMode,
             u,
+            meleeVariant,
+            meleeSlam01,
             weaponPivot.position,
             _kitLeftRestPos,
             _kitLeftRestQuat,
             _kitRightRestPos,
             _kitRightRestQuat,
+            _kitLeftRestPos,
+            _kitLeftRestQuat,
+            _kitRightRestPos,
             _kitRightRestQuat,
             meleeTargetCamValid ? meleeTargetCamPos : null,
-            meleeSlam01,
             _tmpOffset,
           );
         } else if (meleeAnimMode === 'lens_wipe') {
-          // THE WIPE: free LEFT hand rises to the lens, palm open to the
-          // camera, and sweeps left→right across the frame in ONE swipe —
-          // at the swipe's midpoint the engine clears all heavy blood.
-          // Right hand keeps the gun (dipped by the pivot branch above).
-          const reach = Math.sin(Math.PI * Math.min(1, u * 1.08));
-          const sweepT = u * u * (3 - 2 * u); // easeInOut across the lens
-          const sweepX = THREE.MathUtils.lerp(-0.30, 0.30, sweepT) * reach;
-          kitHands.leftHandGroup.position
-            .copy(_kitLeftRestPos)
-            .add(_tmpOffset.set(sweepX, 0.17 * reach, 0.13 * reach));
-          _leftHandRotEuler.set(-1.32 * reach, 0.15 * reach, (-0.48 + 0.34 * sweepT) * reach);
-          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
-          kitHands.leftHandGroup.quaternion.multiplyQuaternions(
+          kitHands.rightHandGroup.visible = true;
+          applyLensWipeHandsPose(
+            kitHands,
+            u,
+            weaponPivot.position,
+            _kitLeftRestPos,
             _kitLeftRestQuat,
-            _leftHandShiftQuat,
+            _tmpOffset,
           );
-          kitHands.setLeftElbowPose(-0.52 * reach, 0.30 * reach, -0.30 * reach);
-          // Palm presented flat and open (low grab = fingers spread, not curled)
-          kitHands.setPickupHandPose(0.55 * reach, 0.05);
           lockRightHandOnGrip(kitHands);
         } else {
           // TWO-HANDED long-gun strikes (carbine_butt, auto_sweep, shotgun_pump_strike, weapon_thrust):
-          // Lock BOTH hands firmly to weapon grip & forend throughout the whole swing!
+          kitHands.rightHandGroup.visible = true;
           kitHands.leftHandGroup.position.copy(_kitLeftRestPos);
           kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat);
           kitHands.resetLeftElbowPose(0);
@@ -1664,6 +1937,7 @@ export function createFpsWeaponView(
         }
         return;
       }
+      kitHands.rightHandGroup.visible = true;
 
       // Two-handed weapons keep BOTH hands firmly gripping/bracing the weapon during wall climb,
       // while allowing quick one-handed chest step-up support on left hand.
@@ -1796,6 +2070,7 @@ export function createFpsWeaponView(
       inVehicleMode = inCar;
     },
     setMeleeAnimState: (st: MeleeHandsAnimState) => {
+      const wasExec = isFullExecutionMode(prevMeleeAnimMode);
       meleeAnimMode = st.mode;
       meleeAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
       if (st.targetCamX !== undefined && st.targetCamY !== undefined && st.targetCamZ !== undefined) {
@@ -1805,6 +2080,30 @@ export function createFpsWeaponView(
         meleeTargetCamValid = false;
       }
       meleeSlam01 = st.slam01 !== undefined ? THREE.MathUtils.clamp(st.slam01, 0, 1) : 0;
+      meleeVariant = st.variant ?? 0;
+      meleePhaseVel = st.phaseVel01 ?? 0;
+      // 1E STRAY LIMB EXIT FIX: when leaving any execution mode back to normal,
+      // immediately snap-restore both hands, elbows, fingers, right-hand visibility,
+      // and knife parent while smoothing weapon redraw so no arm/elbow lags in frame!
+      if (wasExec && !isFullExecutionMode(st.mode) && kitHands) {
+        kitHands.rightHandGroup.visible = true;
+        kitHands.leftHandGroup.position.copy(_kitLeftRestPos);
+        kitHands.leftHandGroup.quaternion.copy(_kitLeftRestQuat);
+        kitHands.rightHandGroup.position.copy(_kitRightRestPos);
+        kitHands.rightHandGroup.quaternion.copy(_kitRightRestQuat);
+        kitHands.resetLeftElbowPose(0);
+        kitHands.resetRightElbowPose(0);
+        kitHands.setPickupHandPose(0, 0);
+        kitHands.setLeftHandReloadPose(0, 0);
+        if (shortKnife) {
+          if (shortKnife.root.parent !== kitHands.leftPalmSocket) {
+            kitHands.leftPalmSocket.add(shortKnife.root);
+          }
+          shortKnife.root.visible = false;
+        }
+        execExitRedraw = 1.0;
+      }
+      prevMeleeAnimMode = st.mode;
     },
     addHandBlood: (amount: number) => {
       handBlood01 = Math.min(1, handBlood01 + Math.max(0, amount));
