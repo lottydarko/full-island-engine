@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { WallRunEngine } from '../lab/WallRunEngine';
 import { demoAlbum } from '../sim/demoAlbum';
 import type { DemoHudState, DemoMapId } from '../sim/demo2Mode';
@@ -152,6 +152,91 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
   const [crtWarp, setCrtWarp] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const pulseTimerRef = useRef<number | null>(null);
+
+  // ---- Start-button pause (Lotty, Dec 1): Start/Esc freezes the run and
+  // shows the CRT menu in ПАУЗА mode; the only new route back to the main
+  // menu is the deliberate ВЫЙТИ В МЕНЮ row inside that pause menu. ----
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+  const phaseRef = useRef(hud.phase);
+  phaseRef.current = hud.phase;
+  const hotelWorkRef = useRef(false);
+  hotelWorkRef.current = Boolean(hud.hotel?.workActive);
+
+  const enterPause = useCallback(() => {
+    if (pausedRef.current) return;
+    pausedRef.current = true;
+    setPaused(true);
+    engineRef.current?.setDemoPaused(true);
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const resumeGame = useCallback(() => {
+    if (!pausedRef.current) return;
+    pausedRef.current = false;
+    setPaused(false);
+    engineRef.current?.setDemoPaused(false);
+    engineRef.current?.requestPointerLock();
+  }, []);
+
+  // Gamepad Start (button 9) toggles pause; B (button 1) resumes from pause.
+  // Edge-triggered: holding Start never strobes. Pause only engages during
+  // active play (combat/breather) — never at the main menu or the death gate.
+  useEffect(() => {
+    let raf = 0;
+    let prevStart = false;
+    let prevB = false;
+    const poll = () => {
+      raf = requestAnimationFrame(poll);
+      let startDown = false;
+      let bDown = false;
+      const pads = typeof navigator !== 'undefined' ? navigator.getGamepads?.() : null;
+      if (pads) {
+        for (const p of pads) {
+          if (p && p.connected) {
+            startDown = Boolean(p.buttons[9]?.pressed);
+            bDown = Boolean(p.buttons[1]?.pressed);
+            break;
+          }
+        }
+      }
+      const startEdge = startDown && !prevStart;
+      const bEdge = bDown && !prevB;
+      prevStart = startDown;
+      prevB = bDown;
+      if (pausedRef.current) {
+        if (startEdge || bEdge) resumeGame();
+      } else if (startEdge) {
+        const ph = phaseRef.current;
+        if (ph === 'combat' || ph === 'breather') enterPause();
+      }
+    };
+    raf = requestAnimationFrame(poll);
+    return () => cancelAnimationFrame(raf);
+  }, [enterPause, resumeGame]);
+
+  // Esc pauses / resumes. In hotel work mode Esc belongs to the engine
+  // (exit work), so it is left alone there.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape') return;
+      if (pausedRef.current) {
+        resumeGame();
+        return;
+      }
+      if (hotelWorkRef.current) return; // Esc exits hotel work mode (engine's key)
+      const ph = phaseRef.current;
+      if (ph === 'combat' || ph === 'breather') enterPause();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [enterPause, resumeGame]);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -340,6 +425,33 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     }
   };
 
+  const pauseEntries = useMemo<CrtMenuEntry[]>(
+    () => [
+      { id: 'resume', label: 'ПРОДОЛЖИТЬ', glyph: 'play', kind: 'enter' },
+      { id: 'exit_to_menu', label: 'ВЫЙТИ В МЕНЮ', glyph: 'door', kind: 'enter' },
+      { id: 'crt_warp', label: 'ИСКАЖЕНИЕ ЭЛТ', glyph: 'wavy_lines', kind: 'toggle', value: crtWarp },
+      { id: 'audio', label: 'ЗВУК', glyph: 'speaker', kind: 'toggle', value: audioEnabled },
+    ],
+    [crtWarp, audioEnabled],
+  );
+
+  const handleSelectPauseEntry = (id: string) => {
+    if (id === 'resume') {
+      resumeGame();
+      return;
+    }
+    if (id === 'exit_to_menu') {
+      // Deliberate selection — the pause menu's only exit route. Unfreeze
+      // first, then stop the run to idle so the СТАРТ menu takes over.
+      pausedRef.current = false;
+      setPaused(false);
+      engineRef.current?.setDemoPaused(false);
+      handleExitToMenu();
+      return;
+    }
+    handleSelectMenuEntry(id); // crt_warp / audio toggles
+  };
+
   const handleRelock = () => {
     if (selectedMap !== 'hotel') {
       demoAlbum.setMusicYielded(false);
@@ -352,6 +464,7 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
   const hotelHandsBusy = Boolean(hud.hotel?.workActive || hud.hotel?.carryingBody);
   const showCrosshair =
     !isIdle &&
+    !paused &&
     hud.phase !== 'gameover' &&
     !hud.inVehicle &&
     !hud.hijacking &&
@@ -360,7 +473,7 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     !hud.isSmoking &&
     (pointerLocked || gamepadConnected);
   const showRelockHint =
-    !isIdle && hud.phase !== 'gameover' && !pointerLocked && !gamepadConnected;
+    !isIdle && !paused && hud.phase !== 'gameover' && !pointerLocked && !gamepadConnected;
   const sniperGlow =
     hud.mapId === 'cityscape' || hud.mapId === 'hotel' ? hud.sniperTension01 : 0;
 
@@ -410,6 +523,17 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
           crtWarp={crtWarp}
           audioEnabled={audioEnabled}
           onSelectEntry={handleSelectMenuEntry}
+        />
+      )}
+
+      {/* Start-button pause: same CRT computer, ПАУЗА mode */}
+      {paused && !isIdle && (
+        <CrtMenuOverlay
+          mode="paused"
+          entries={pauseEntries}
+          crtWarp={crtWarp}
+          audioEnabled={audioEnabled}
+          onSelectEntry={handleSelectPauseEntry}
         />
       )}
 

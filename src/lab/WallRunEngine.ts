@@ -259,6 +259,8 @@ export class WallRunEngine {
   private isSoftwareGl = false;
   private rafId: number | null = null;
   private lastTimeMs = 0;
+  /** Start-button pause: while true the demo2 simulation is fully frozen (tick renders a held frame only). */
+  private demoPaused = false;
   private elapsedSec = 0;
   private fpsAccumTime = 0;
   private fpsFrames = 0;
@@ -1732,20 +1734,32 @@ export class WallRunEngine {
   public setMap(mapId: DemoMapId, autoStartWaves = false) {
     if (this.mode !== 'demo2' || this.disposed) return;
     if (this.mapId === mapId) return;
+    this.demoPaused = false;
     this.disposeDemo2World();
     this.mountDemo2World(mapId, autoStartWaves);
   }
 
   public restartCurrentRun() {
     if (this.mode !== 'demo2' || this.disposed) return;
+    this.demoPaused = false;
     this.disposeDemo2World();
     this.mountDemo2World(this.mapId, false);
   }
 
   public stopToIdle() {
     if (this.mode !== 'demo2' || this.disposed) return;
+    this.demoPaused = false;
     this.disposeDemo2World();
     this.mountDemo2World(this.mapId, false);
+  }
+
+  /** Start-button pause: freeze/unfreeze the demo2 simulation (see tick). */
+  public setDemoPaused(paused: boolean) {
+    this.demoPaused = paused;
+  }
+
+  public isDemoPaused(): boolean {
+    return this.demoPaused;
   }
 
   private triggerHitCameraBloodSplatter(
@@ -3778,6 +3792,7 @@ export class WallRunEngine {
   private onGlobalKeyDown = (e: KeyboardEvent) => {
     this._heldKeys.add(e.code);
     if (this.mode !== 'demo2' || !this.demo2Director || e.repeat) return;
+    if (this.demoPaused) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (!this.demo2Director.isStarted() || this.demo2Director.isGameOver()) return;
@@ -3861,6 +3876,7 @@ export class WallRunEngine {
 
   private onGlobalMouseDown = (e: MouseEvent) => {
     if (e.button !== 0) return;
+    if (this.demoPaused) return;
     this._hotelLmbDown = true;
     if (this.mode === 'demo2' && this.mapId === 'hotel' && this.hotelDirector) {
       if (this.hotelDirector.isWorkActive()) {
@@ -4077,6 +4093,21 @@ export class WallRunEngine {
     if (this.disposed) return;
     const rawDt = Math.max(0.001, (nowMs - this.lastTimeMs) / 1000);
     this.lastTimeMs = nowMs;
+
+    if (this.demoPaused && this.mode === 'demo2') {
+      // PAUSED (gamepad Start / Esc): freeze the entire simulation — no director,
+      // enemy, economy, vehicle or timer updates run — and hold the last frame
+      // under the ПАУЗА menu. lastTimeMs already advanced above, so on resume the
+      // sim continues from this exact state with no time jump (the normal path
+      // additionally clamps dt to 0.05).
+      this.renderer.render(this.scene, this.camera);
+      if (this.isSoftwareGl) {
+        window.setTimeout(this.scheduleNextFrame, 0);
+      } else {
+        this.scheduleNextFrame();
+      }
+      return;
+    }
 
     this.fpsAccumTime += rawDt;
     this.fpsFrames += 1;
@@ -5471,6 +5502,7 @@ export class WallRunEngine {
   }
 
   public startFight() {
+    this.demoPaused = false;
     this.audio.unlock();
     arenaAudio.unlock();
     this.demo2Director?.begin();

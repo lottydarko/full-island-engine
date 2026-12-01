@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 export type CrtMenuMode = 'start' | 'paused';
 
 export type CrtMenuGlyph =
+  | 'play'
   | 'building'
   | 'door'
   | 'skull'
@@ -249,6 +250,16 @@ function drawEntryGlyph(
   ctx.lineJoin = 'round';
 
   switch (glyph) {
+    case 'play': {
+      // Resume triangle
+      ctx.beginPath();
+      ctx.moveTo(-7.5, -10.5);
+      ctx.lineTo(11, 0);
+      ctx.lineTo(-7.5, 10.5);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
     case 'building': {
       // Warehouse block + sawtooth roof + bay door
       ctx.beginPath();
