@@ -910,6 +910,7 @@ export function detectLedgeGrabCandidate(
   boxes: readonly CourseBox[],
   options?: {
     minRelLedgeHeightM?: number;
+    maxRelLedgeHeightM?: number;
     minEdgeDeltaY?: number;
     maxReachHoriz?: number;
   },
@@ -924,7 +925,7 @@ export function detectLedgeGrabCandidate(
 
   const maxReachHoriz = options?.maxReachHoriz ?? playerRadius + 0.62;
   const minEdgeY = pos.y + (options?.minEdgeDeltaY ?? 0.28);
-  const maxEdgeY = pos.y + playerHeight + 0.87;
+  const maxEdgeY = pos.y + Math.min(playerHeight + 0.87, options?.maxRelLedgeHeightM ?? playerHeight + 0.87);
   const minRelLedgeHeightM = options?.minRelLedgeHeightM ?? TRAVERSAL_THRESHOLDS.chestMaxM;
 
   for (let i = 0; i < boxes.length; i++) {

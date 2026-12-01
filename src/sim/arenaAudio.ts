@@ -466,12 +466,18 @@ class ArenaAudioEngine {
     });
   }
 
-  private canSpawnVoice(key: string, minIntervalMs: number, isGun: boolean): boolean {
+  private canSpawnVoice(
+    key: string,
+    minIntervalMs: number,
+    isGun: boolean,
+    priority = false,
+  ): boolean {
     const now = performance.now();
     const last = this.lastPlayedByKey.get(key) ?? 0;
     if (now - last < minIntervalMs) return false;
     if (isGun) {
-      if (this.activeGunVoices >= this.maxGunVoices) return false;
+      const cap = priority ? this.maxGunVoices + 6 : this.maxGunVoices;
+      if (this.activeGunVoices >= cap) return false;
     } else if (this.activeFoleyVoices >= this.maxFoleyVoices) {
       return false;
     }
@@ -577,50 +583,51 @@ class ArenaAudioEngine {
   /**
    * Play a REAL recorded gunshot from /audio-gather/sfx-gunfire/ with take rotation,
    * distance attenuation, darker enemy EQ, and space-aware filtering.
+   * Returns true if a real recorded sound (or melee sound) played.
    */
-  public playGunshot(profile: GunshotAudioProfile, distanceM = 0): void {
-    if (this.muted) return;
+  public playGunshot(profile: GunshotAudioProfile, distanceM = 0): boolean {
+    if (this.muted) return false;
     this.unlock();
 
-    const isPlayerShot = distanceM < 1.5;
-    const cdMs = isPlayerShot ? 28 : profile === 'sniper' || profile === 'sniper_crack' ? 80 : 60;
-    if (!this.canSpawnVoice(`gun:${profile}`, cdMs, true)) return;
+    const isPlayerShot =
+      distanceM < 1.5 &&
+      profile !== 'enemy_carbine' &&
+      profile !== 'enemy_full_auto' &&
+      profile !== 'enemy_pistol';
+    const cdMs = isPlayerShot ? 24 : profile === 'sniper' || profile === 'sniper_crack' ? 80 : 60;
+    if (!this.canSpawnVoice(`gun:${profile}`, cdMs, true, isPlayerShot)) return false;
 
     if (profile === 'sword_swing') {
       this.playMeleeNoise(0.11, 'bandpass', 1900 + Math.random() * 400, 420, 0.42, 1.6);
       this.playMeleeThud(165, 68, 0.08, 0.22, 'triangle');
-      return;
+      return true;
     }
     if (profile === 'sword_hit') {
       this.playMeleeThud(130, 42, 0.12, 0.58, 'triangle');
       this.playMeleeNoise(0.06, 'bandpass', 2600, 800, 0.45, 2.2);
-      return;
+      return true;
     }
 
     const atten = distanceM <= 1.2 ? 1.0 : Math.max(0.1, 1 / (1 + distanceM * 0.042));
     const jitter = 0.96 + Math.random() * 0.08;
     const isFar = distanceM > 14;
-    const isEnemy =
-      profile === 'enemy_carbine' ||
-      profile === 'enemy_full_auto' ||
-      profile === 'enemy_pistol' ||
-      !isPlayerShot;
+    const isEnemy = !isPlayerShot;
 
     if (distanceM < 34) {
       this.notifyGunfireDuck();
     }
 
-    // Distant/enemy shots are darker & rolled off above 3.4kHz..7kHz
+    // Distant/enemy shots are darker & rolled off above 3.4kHz..7kHz; player shots stay full-spectrum crisp
     const distLowpass = isEnemy
       ? Math.max(1600, 7200 - distanceM * 95)
       : this.acousticSpace === 'underground'
-        ? 9200
-        : 18500;
+        ? 11500
+        : 19500;
 
     if (profile === 'sniper_crack') {
       const buf = this.pickBufferFromPool('sniper', GUNFIRE_BASE, GUNFIRE_POOLS.sniper);
       if (buf) {
-        this.playDecodedSample(buf, {
+        return this.playDecodedSample(buf, {
           volume: 0.92,
           rate: 1.18 * jitter,
           toGunBus: true,
@@ -629,13 +636,13 @@ class ArenaAudioEngine {
           spaceFilter: true,
         });
       }
-      return;
+      return false;
     }
 
     if (profile === 'sniper') {
       const buf = this.pickBufferFromPool('sniper', GUNFIRE_BASE, GUNFIRE_POOLS.sniper);
       if (buf) {
-        this.playDecodedSample(buf, {
+        return this.playDecodedSample(buf, {
           volume: 1.05 * atten,
           rate: 0.96 * jitter,
           toGunBus: true,
@@ -643,7 +650,7 @@ class ArenaAudioEngine {
           spaceFilter: true,
         });
       }
-      return;
+      return false;
     }
 
     if (profile === 'pump_shotgun' || profile === 'futuristic') {
@@ -654,15 +661,15 @@ class ArenaAudioEngine {
         pool,
       );
       if (buf) {
-        this.playDecodedSample(buf, {
-          volume: (profile === 'pump_shotgun' ? 1.04 : 0.96) * atten,
-          rate: (profile === 'futuristic' ? 1.06 : 0.98) * jitter,
+        return this.playDecodedSample(buf, {
+          volume: (profile === 'pump_shotgun' ? 1.12 : 1.02) * atten,
+          rate: (profile === 'futuristic' ? 1.04 : 0.98) * jitter,
           toGunBus: true,
           lowpassHz: distLowpass,
           spaceFilter: true,
         });
       }
-      return;
+      return false;
     }
 
     if (profile === 'full_auto_carbine' || profile === 'enemy_full_auto') {
@@ -670,46 +677,47 @@ class ArenaAudioEngine {
       const buf = this.pickBufferFromPool('auto', GUNFIRE_BASE, pool);
       if (buf) {
         // Trim burst recording cleanly to a punchy single-round / short-burst window per trigger event
-        this.playDecodedSample(buf, {
-          volume: 0.92 * atten,
+        return this.playDecodedSample(buf, {
+          volume: (isPlayerShot ? 1.02 : 0.92) * atten,
           rate: (profile === 'enemy_full_auto' ? 0.92 : 1.0) * jitter,
           toGunBus: true,
-          maxDurationSec: 0.24,
+          maxDurationSec: 0.28,
           lowpassHz: distLowpass,
           spaceFilter: true,
         });
       }
-      return;
+      return false;
     }
 
     if (profile === 'pistol' || profile === 'enemy_pistol') {
       const pool = isFar || profile === 'enemy_pistol' ? GUNFIRE_POOLS.pistolMid : GUNFIRE_POOLS.pistolNear;
       const buf = this.pickBufferFromPool('pistol', GUNFIRE_BASE, pool);
       if (buf) {
-        this.playDecodedSample(buf, {
-          volume: 0.88 * atten,
+        return this.playDecodedSample(buf, {
+          volume: (isPlayerShot ? 0.96 : 0.88) * atten,
           rate: (profile === 'enemy_pistol' ? 0.93 : 1.0) * jitter,
           toGunBus: true,
           lowpassHz: distLowpass,
           spaceFilter: true,
         });
       }
-      return;
+      return false;
     }
 
     // service_carbine & enemy_carbine
     const pool = isFar || profile === 'enemy_carbine' ? GUNFIRE_POOLS.carbineMid : GUNFIRE_POOLS.carbineNear;
     const buf = this.pickBufferFromPool('carbine', GUNFIRE_BASE, pool);
     if (buf) {
-      this.playDecodedSample(buf, {
-        volume: 0.96 * atten,
+      return this.playDecodedSample(buf, {
+        volume: (isPlayerShot ? 1.06 : 0.96) * atten,
         rate: (profile === 'enemy_carbine' ? 0.92 : 1.0) * jitter,
         toGunBus: true,
-        maxDurationSec: 0.62,
+        maxDurationSec: 0.68,
         lowpassHz: distLowpass,
         spaceFilter: true,
       });
     }
+    return false;
   }
 
   public play(kind: ArenaSoundKind, distanceM = 0): void {

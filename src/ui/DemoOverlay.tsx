@@ -76,6 +76,11 @@ export function DemoOverlay({
   const isCity = hud.mapId === 'cityscape';
   const isHotel = hud.mapId === 'hotel';
   const hotel = isHotel ? hud.hotel : null;
+  const ww = hud.mapId === 'warehouse_war' ? hud.warehouseWar : null;
+  const jugPct =
+    ww && ww.juggernautMaxHp > 0
+      ? Math.max(0, Math.min(100, (ww.juggernautHp / ww.juggernautMaxHp) * 100))
+      : 0;
   const vehHpPct =
     hud.vehicleMaxHp > 0 ? Math.max(0, Math.min(100, (hud.vehicleHp / hud.vehicleMaxHp) * 100)) : 0;
   const cigsCount = Number.isFinite(hud.cigarettes) ? hud.cigarettes : 0;
@@ -102,13 +107,97 @@ export function DemoOverlay({
             : ''
     : '';
 
+  const bloodAlpha = Math.max(0, Math.min(0.78, hud.bloodSplatterAlpha ?? 0));
+  const bloodDripPx = (hud.bloodSplatterDrip01 ?? 0) * 18;
+  const bloodFlipX = (hud.bloodSplatterSeed ?? 1) % 2 === 0 ? -1 : 1;
+
   return (
     <div className="pointer-events-none fixed inset-0 z-30">
-      {/* TOP-CENTER: wave / economy banner + active snatch struggle */}
+      {/* Smooth close/moderate-range wet dark-maroon outer-edge camera blood splatter (never blocks center!) */}
+      {bloodAlpha > 0.01 && hud.phase !== 'gameover' && (
+        <svg
+          className="pointer-events-none fixed inset-0 w-full h-full"
+          viewBox="0 0 1000 562"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+          style={{
+            opacity: bloodAlpha,
+            transform: `scaleX(${bloodFlipX}) translateY(${bloodDripPx.toFixed(1)}px)`,
+            transition: 'opacity 140ms ease-out',
+          }}
+        >
+          <defs>
+            <radialGradient id="wetBloodDrop" cx="38%" cy="32%" r="65%">
+              <stop offset="0%" stopColor="#6c0a12" stopOpacity="0.88" />
+              <stop offset="65%" stopColor="#42050b" stopOpacity="0.82" />
+              <stop offset="100%" stopColor="#260307" stopOpacity="0.35" />
+            </radialGradient>
+            <radialGradient id="wetBloodMist" cx="50%" cy="50%" r="55%">
+              <stop offset="0%" stopColor="#58070f" stopOpacity="0.46" />
+              <stop offset="70%" stopColor="#350409" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#220205" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          {/* Top-left wet droplets & soft mist */}
+          <ellipse cx="96" cy="54" rx="68" ry="38" fill="url(#wetBloodMist)" />
+          <path d="M62,36 C74,26 98,32 104,48 C110,64 95,78 78,74 C60,70 50,48 62,36 Z" fill="url(#wetBloodDrop)" />
+          <ellipse cx="134" cy="46" rx="11" ry="15" transform="rotate(-18 134 46)" fill="url(#wetBloodDrop)" />
+          <ellipse cx="152" cy="78" rx="6" ry="9" fill="url(#wetBloodDrop)" />
+          <ellipse cx="44" cy="112" rx="9" ry="16" transform="rotate(12 44 112)" fill="url(#wetBloodDrop)" />
+          <path d="M78,70 L81,106 C81,111 76,112 75,107 L73,72 Z" fill="url(#wetBloodDrop)" opacity="0.72" />
+          {/* Top-right flecks */}
+          <ellipse cx="905" cy="72" rx="62" ry="34" fill="url(#wetBloodMist)" />
+          <path d="M882,52 C898,42 920,50 924,66 C928,82 910,92 894,86 C878,80 870,62 882,52 Z" fill="url(#wetBloodDrop)" />
+          <ellipse cx="848" cy="46" rx="8" ry="11" transform="rotate(22 848 46)" fill="url(#wetBloodDrop)" />
+          <ellipse cx="944" cy="126" rx="7" ry="14" fill="url(#wetBloodDrop)" />
+          <path d="M904,82 L907,122 C907,127 902,127 901,122 L899,83 Z" fill="url(#wetBloodDrop)" opacity="0.68" />
+          {/* Bottom-left & bottom-right edge droplets (subtle) */}
+          <ellipse cx="82" cy="486" rx="54" ry="30" fill="url(#wetBloodMist)" />
+          <ellipse cx="64" cy="462" rx="12" ry="17" transform="rotate(-14 64 462)" fill="url(#wetBloodDrop)" opacity="0.82" />
+          <ellipse cx="118" cy="506" rx="7" ry="10" fill="url(#wetBloodDrop)" opacity="0.76" />
+          <ellipse cx="916" cy="472" rx="58" ry="32" fill="url(#wetBloodMist)" />
+          <path d="M904,458 C918,450 938,458 940,472 C942,486 926,496 912,490 C898,484 894,466 904,458 Z" fill="url(#wetBloodDrop)" opacity="0.84" />
+          <ellipse cx="872" cy="496" rx="6" ry="9" fill="url(#wetBloodDrop)" opacity="0.72" />
+          <ellipse cx="956" cy="434" rx="5" ry="11" fill="url(#wetBloodDrop)" opacity="0.70" />
+        </svg>
+      )}
+
+      {/* TOP-CENTER: wave / economy banner + Juggernaut Boss HP bar */}
       {hud.banner && hud.phase !== 'gameover' && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2">
-          <div className="px-6 py-2 bg-[#121418]/92 border-2 border-[#b91c1c] text-[#f4efe6] text-base font-bold tracking-[0.26em] shadow-lg">
+        <div
+          className={`absolute left-1/2 -translate-x-1/2 ${
+            ww
+              ? ww.juggernautActive
+                ? 'top-[86px]'
+                : 'top-5'
+              : 'top-16'
+          }`}
+        >
+          <div
+            className={
+              ww
+                ? 'px-4 py-1.5 bg-[#121418]/92 border border-[#b91c1c] text-[#f4efe6] text-xs font-mono-hud font-bold tracking-[0.18em] shadow-lg whitespace-nowrap'
+                : 'px-6 py-2 bg-[#121418]/92 border-2 border-[#b91c1c] text-[#f4efe6] text-base font-bold tracking-[0.26em] shadow-lg whitespace-nowrap'
+            }
+          >
             {hud.banner}
+          </div>
+        </div>
+      )}
+
+      {ww && ww.juggernautActive && hud.phase !== 'gameover' && (
+        <div className="absolute top-5 left-1/2 -translate-x-1/2 w-[380px] bg-[#0e1217]/92 border border-[#b91c1c]/80 px-4 py-2 shadow-2xl">
+          <div className="flex items-center justify-between text-[11px] font-mono-hud tracking-[0.22em] text-[#f4efe6] mb-1">
+            <span className="text-[#ef4444] font-bold">JUGGERNAUT FREAKAZOID</span>
+            <span>
+              {ww.juggernautHp} / {ww.juggernautMaxHp}
+            </span>
+          </div>
+          <div className="h-2.5 bg-[#1b1f26] border border-[#ef4444]/40">
+            <div
+              className="h-full bg-[#b91c1c] transition-[width] duration-100"
+              style={{ width: `${jugPct}%` }}
+            />
           </div>
         </div>
       )}
@@ -205,6 +294,58 @@ export function DemoOverlay({
                           : `СЛУХИ В ГОРОДЕ · ВНИМАНИЕ ×${hotel.cityHeat}`}
               </div>
             )}
+          </div>
+        </div>
+      ) : ww ? (
+        <div className="absolute top-5 left-6 flex items-stretch bg-[#0d1117]/90 border border-slate-500/35 shadow-xl">
+          <div
+            className={`w-2 ${
+              ww.elevatorUnlocked ? 'bg-emerald-500' : 'bg-[#b91c1c]'
+            }`}
+          />
+          <div className="px-3.5 py-2.5 flex flex-col gap-1 min-w-[270px]">
+            <div className="flex items-center justify-between gap-4 text-[10px] font-mono-hud tracking-[0.24em] text-slate-400">
+              <span>THE WAREHOUSE</span>
+              <span className="text-slate-200 font-bold">FLOOR {ww.floor} / 3</span>
+            </div>
+            <div className="text-lg font-black tracking-[0.14em] text-slate-100">
+              {ww.floorTitle}
+            </div>
+            <div className="h-[1px] bg-white/15 my-0.5" />
+            <div className="flex items-center gap-4 text-xs font-mono-hud tracking-wider">
+              <span className="text-red-300">ZOMBIES: {ww.zombiesAlive}</span>
+              <span className="text-amber-200">SHOOTERS: {ww.shootersAlive}</span>
+            </div>
+            {ww.warActive && (
+              <div
+                className={`mt-0.5 px-2 py-0.5 text-[10px] font-mono-hud font-bold tracking-[0.18em] ${
+                  ww.warMode === 'three_way_war'
+                    ? 'bg-amber-950/80 border border-amber-400/50 text-amber-200'
+                    : 'bg-[#b91c1c] text-[#f4efe6]'
+                }`}
+              >
+                {ww.warMode === 'three_way_war'
+                  ? '3-WAY WAR · FACTIONS CLASHING'
+                  : 'TRUCE · BOTH FACTIONS ON YOU'}
+              </div>
+            )}
+            <div
+              className={`mt-0.5 px-2 py-0.5 text-[10px] font-mono-hud font-bold tracking-[0.18em] ${
+                ww.elevatorState === 'riding' || ww.elevatorState === 'closing'
+                  ? 'bg-slate-800 text-amber-200 border border-amber-300/40'
+                  : ww.elevatorUnlocked
+                    ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-400/60'
+                    : 'bg-red-950/85 text-red-300 border border-red-500/50'
+              }`}
+            >
+              {ww.campaignComplete
+                ? 'SECTOR CLEARED · ALL 3 FLOORS COMPLETE'
+                : ww.elevatorState === 'riding' || ww.elevatorState === 'closing'
+                  ? `ELEVATOR ASCENDING → FLOOR 0${Math.min(3, ww.floor + 1)}`
+                  : ww.elevatorUnlocked
+                    ? `ELEVATOR OPEN · BOARD NORTH LIFT → F0${ww.floor + 1}`
+                    : `ELEVATOR LOCKED · ${ww.enemiesRemaining} HOSTILES REMAIN`}
+            </div>
           </div>
         </div>
       ) : (
@@ -476,6 +617,29 @@ export function DemoOverlay({
           </>
         )}
       </div>
+
+      {/* Compact Close-Object Hide / Corner-Peek Prompt */}
+      {(hud.coverHideActive || hud.coverNear) && hud.phase !== 'gameover' && !hud.inVehicle && (
+        <div className="absolute bottom-20 left-1/2 -translate-x-1/2">
+          <div className="flex items-center gap-2 px-3 py-1 bg-[#0b1016]/86 border border-slate-500/50 text-[10px] font-mono-hud tracking-[0.18em] text-slate-200 shadow-lg">
+            {hud.coverHideActive ? (
+              <>
+                <span className="text-amber-300 font-bold">УКРЫТИЕ</span>
+                <XboxIcon label="LT" color="#cbd5e1" />
+                <span>ВЫГЛЯНУТЬ</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-300">LB+RB / Q ВЫЙТИ</span>
+              </>
+            ) : (
+              <>
+                <span className="text-slate-200 font-bold">LB + RB</span>
+                <span className="text-slate-400">/ Q</span>
+                <span className="text-amber-200">СПРЯТАТЬСЯ</span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* BOTTOM-CENTER: Single yellow cinematic movie subtitle */}
       {subtitleLine && hud.phase !== 'gameover' && (

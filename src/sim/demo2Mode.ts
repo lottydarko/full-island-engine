@@ -30,8 +30,16 @@ import type {
   VehicleHandsAnimState,
 } from './fpsWeaponView';
 
+import type { WarehouseWarHudSnapshot } from './warehouseWarDirector';
+
 export type DemoPhase = 'idle' | 'combat' | 'breather' | 'gameover';
-export type DemoMapId = 'hotel' | 'archive_hall' | 'cityscape' | 'warehouse' | 'skyscraper';
+export type DemoMapId =
+  | 'hotel'
+  | 'archive_hall'
+  | 'cityscape'
+  | 'warehouse'
+  | 'warehouse_war'
+  | 'skyscraper';
 
 export interface HotelHudSnapshot {
   level: number;
@@ -119,7 +127,13 @@ export interface DemoHudState {
   radioFreq: string | null;
   radioTrack: string | null;
   radioHudAlpha: number;
+  bloodSplatterAlpha: number;
+  bloodSplatterDrip01: number;
+  bloodSplatterSeed: number;
+  coverHideActive: boolean;
+  coverNear: boolean;
   hotel: HotelHudSnapshot | null;
+  warehouseWar: WarehouseWarHudSnapshot | null;
 }
 
 export interface SmokeRenderState {
@@ -129,6 +143,8 @@ export interface SmokeRenderState {
   ashTap01: number;
   puffsLeft: number;
   maxPuffs: number;
+  cigBurn01: number;
+  swapDip01: number;
 }
 
 export interface DopamineModifiers {
@@ -321,9 +337,11 @@ const BREATHER_SEC = 6;
 const WAREHOUSE_BREATHER_SEC = 3; // fast pace on the warehouse map
 const MAX_HEALTH = 100;
 
-// Cigarettes & Dopamine tuning: 7 cigarettes per green pack; RB smokes 1 cigarette for dopamine.
+// Cigarettes & Dopamine tuning: 7 cigarettes per green pack; hold RB / T to smoke continuously & chain sticks!
 const START_CIGARETTES = CIGARETTES_PER_PACK; // 7 (1 full green pack)
-const SMOKE_DURATION_SEC = 1.55;
+const CIG_BURN_SEC = 1.9; // Burns out fast (~1.9s per cigarette while dragging)
+const CIG_MIN_PUFF_SEC = 0.65; // Minimum quick-tap puff duration
+const CIG_SWAP_SEC = 0.54; // Animated dip down to grab & light next cigarette from pack
 const START_DOPAMINE = 78;
 const DOPAMINE_CIG_GAIN = 36;
 const DOPAMINE_DECAY_PER_SEC = 1.45;
@@ -405,7 +423,17 @@ export class Demo2Director {
 
   private health = MAX_HEALTH;
   private lastHealth = MAX_HEALTH;
+  private timeSinceDamageSec = 999;
   private lowHealthQuipped = false;
+
+  // Smooth moderate/close-range camera lens blood splatter state
+  private bloodSplatterTarget = 0;
+  private bloodSplatterAlpha = 0;
+  private bloodSplatterDrip01 = 0;
+  private bloodSplatterSeed = 1;
+  private coverHideActive = false;
+  private coverNear = false;
+  private padRbSmokeDelayTimer = -1;
 
   // Dopamine & Cigarettes state (7 cigarettes per pack)
   private dopamine = START_DOPAMINE;
@@ -414,6 +442,13 @@ export class Demo2Director {
   private smokeTimer = 0;
   private smokePuffApplied = false;
   private smokeLower01 = 0;
+  private cigBurn01 = 0;
+  private cigSwapTimer = 0;
+  private smokeActiveBlend = 0;
+  private smokeLiftBlend = 0;
+  private smokeReleaseTimer = 0;
+  private keyTSmokeHeld = false;
+  private padRbSmokeHeld = false;
   private _smokeRender: SmokeRenderState = {
     active01: 0,
     smokeLift01: 0,
@@ -421,6 +456,8 @@ export class Demo2Director {
     ashTap01: 0,
     puffsLeft: CIGARETTES_PER_PACK,
     maxPuffs: CIGARETTES_PER_PACK,
+    cigBurn01: 0,
+    swapDip01: 0,
   };
   private _dopamineMods: DopamineModifiers = {
     speedScale: 1.0,
@@ -522,6 +559,8 @@ export class Demo2Director {
     this.recomputeDopamineModifiers();
 
     window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('blur', this.handleBlur);
@@ -572,8 +611,9 @@ export class Demo2Director {
 
     if (this.inVehicle || this.hijacking) return;
 
-    if (e.code === 'KeyT' && !e.repeat) {
-      this.tryStartSmoke();
+    if (e.code === 'KeyT') {
+      this.keyTSmokeHeld = true;
+      if (!e.repeat) this.tryStartSmoke();
       return;
     }
 
@@ -604,6 +644,18 @@ export class Demo2Director {
     }
   };
 
+  private handleKeyUp = (e: KeyboardEvent) => {
+    if (e.code === 'KeyT') {
+      this.smokeKeyHeld = false;
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent) => {
+    if (e.code === 'KeyT') {
+      this.keyTSmokeHeld = false;
+    }
+  };
+
   /** Sniff 1 stash unit [G] — works on foot and inside a vehicle. */
   triggerSniff(): boolean {
     const canFight = this.phase === 'combat' || this.phase === 'breather';
@@ -618,6 +670,20 @@ export class Demo2Director {
 
   isSniffing(): boolean {
     return this.sniffActive;
+  }
+
+  /** Smooth outer-edge lens blood splatter when hitting enemies at close to moderate range (<= 7.5m). */
+  triggerCameraBloodSplatter(intensity01: number): void {
+    const clamped = THREE.MathUtils.clamp(intensity01, 0.14, 0.78);
+    // Smoothly cap max intensity so screen edges stay moody and readable (never too heavy!)
+    this.bloodSplatterTarget = Math.min(0.78, Math.max(this.bloodSplatterTarget * 0.72 + clamped * 0.55, clamped));
+    this.bloodSplatterDrip01 = Math.max(0, this.bloodSplatterDrip01 * 0.35);
+    this.bloodSplatterSeed = (this.bloodSplatterSeed % 997) + 1;
+  }
+
+  setCoverHudState(active: boolean, near: boolean): void {
+    this.coverHideActive = active;
+    this.coverNear = near;
   }
 
   setRadioHudState(
@@ -635,16 +701,21 @@ export class Demo2Director {
     }
   }
 
-  /** Smoke 1 cigarette from the current 7-pack for a dopamine boost (RB / T). */
+  /** Smoke cigarettes continuously while RB / T is held (or take a quick drag on tap). */
   tryStartSmoke(): boolean {
     const canFight = this.phase === 'combat' || this.phase === 'breather';
-    if (!this.started || !canFight || this.isSmoking || this.inVehicle || this.hijacking) return false;
+    if (!this.started || !canFight || this.inVehicle || this.hijacking) return false;
     if (this.cigarettes <= 0) return false;
 
-    this.isSmoking = true;
-    this.smokeTimer = 0;
-    this.smokePuffApplied = false;
-    this.lastActionAt = this.elapsed;
+    if (!this.isSmoking) {
+      this.isSmoking = true;
+      this.smokeTimer = 0;
+      this.cigSwapTimer = 0;
+      this.smokeReleaseTimer = 0;
+      this.smokePuffApplied = false;
+      if (this.cigBurn01 >= 0.96) this.cigBurn01 = 0;
+      this.lastActionAt = this.elapsed;
+    }
     return true;
   }
 
@@ -735,6 +806,11 @@ export class Demo2Director {
 
   private hotelSnap: HotelHudSnapshot | null = null;
   private hotelHandsBusy = false;
+  private warehouseWarSnap: WarehouseWarHudSnapshot | null = null;
+
+  setWarehouseWarOverlayState(snap: WarehouseWarHudSnapshot | null): void {
+    this.warehouseWarSnap = snap;
+  }
 
   setHotelOverlayState(opts: {
     sniperTension01: number;
@@ -854,6 +930,11 @@ export class Demo2Director {
         this.waveTotal = 0;
         this.waveSpawned = 0;
         this.showBanner('БАШНЯ · НАВЕРХ');
+      } else if (this.host.getMapId?.() === 'warehouse_war') {
+        // Multi-floor Warehouse War director owns spawning, 3-way war & elevator gating
+        this.wave = 1;
+        this.waveTotal = 0;
+        this.waveSpawned = 0;
       } else if (this.host.getMapId?.() !== 'hotel') {
         this.startWave(1);
       } else {
@@ -923,6 +1004,8 @@ export class Demo2Director {
     this.lastActionAt = this.elapsed;
     this.health = MAX_HEALTH;
     this.lastHealth = MAX_HEALTH;
+    this.timeSinceDamageSec = 999;
+    this.lowHealthQuipped = false;
     this.dopamine = START_DOPAMINE;
     this.cigarettes = START_CIGARETTES;
     this.recomputeDopamineModifiers();
@@ -939,6 +1022,11 @@ export class Demo2Director {
       this.waveSpawned = 0;
       this.finaleState = 'none';
       this.showBanner('БАШНЯ · НАВЕРХ');
+    } else if (this.host.getMapId?.() === 'warehouse_war') {
+      this.phase = 'combat';
+      this.wave = 1;
+      this.waveTotal = 0;
+      this.waveSpawned = 0;
     } else {
       this.startWave(1);
     }
@@ -1005,6 +1093,7 @@ export class Demo2Director {
   applyPlayerDamage(amount: number) {
     if (!this.started || this.phase === 'gameover' || amount <= 0) return;
     this.health = Math.max(0, this.health - amount);
+    this.timeSinceDamageSec = 0;
     this.lastActionAt = this.elapsed;
     this.host.onDamageTaken?.(amount, this.health);
   }
@@ -1426,17 +1515,37 @@ export class Demo2Director {
         }
         this.padYWas = yDown;
 
-        // RB (button 5) smokes 1 cigarette for dopamine (NEVER reloads!) —
-        // except in warehouse cover context, where RB takes the right corner
+        // RB (button 5) smokes continuously while held (NEVER reloads!) —
+        // Pressing LB + RB simultaneously toggles cover and MUST NOT smoke!
+        const lbDown = pad.buttons[4]?.pressed ?? false;
         const rbDown = pad.buttons[5]?.pressed ?? false;
-        if (rbDown && !this.padRbWas && canFight && !this.host.isCoverContext?.()) {
-          this.tryStartSmoke();
+        this.padRbSmokeHeld = rbDown && !lbDown && canFight;
+        if (lbDown) {
+          this.padRbSmokeDelayTimer = -1;
+        } else if (rbDown && !this.padRbWas && canFight) {
+          if (this.host.isCoverContext?.()) {
+            // Brief chord grace window when near cover so simultaneous LB+RB never sparks a cig
+            this.padRbSmokeDelayTimer = 0.11;
+          } else {
+            this.tryStartSmoke();
+          }
+        }
+        if (this.padRbSmokeDelayTimer >= 0) {
+          this.padRbSmokeDelayTimer -= dt;
+          if (this.padRbSmokeDelayTimer <= 0) {
+            this.padRbSmokeDelayTimer = -1;
+            if (!lbDown && canFight) {
+              this.tryStartSmoke();
+            }
+          }
         }
         this.padRbWas = rbDown;
       } else {
         this.padCycleWas = false;
         this.padYWas = pad.buttons[3]?.pressed ?? false;
         this.padRbWas = false;
+        this.padRbSmokeHeld = false;
+        this.padRbSmokeDelayTimer = -1;
       }
 
       // Gamepad A (button 0) or Start (button 9) restarts on «ВЫ ПАЛИ» screen
@@ -1449,6 +1558,7 @@ export class Demo2Director {
       this.padCycleWas = false;
       this.padYWas = false;
       this.padRbWas = false;
+      this.padRbSmokeHeld = false;
       this.padRestartWas = false;
     }
 
@@ -1468,6 +1578,36 @@ export class Demo2Director {
         this.sniffActive = false;
         this.sniffTimer = 0;
         this.setVehicleAnimState({ mode: 'none', progress01: 0 });
+      }
+    }
+
+    // Gradual health regeneration: 5.0s clean no-damage delay, then steady 7.5 HP/sec recovery (not too fast)
+    if (canFight && this.health > 0 && this.health < MAX_HEALTH) {
+      this.timeSinceDamageSec += dt;
+      if (this.timeSinceDamageSec >= 5.0) {
+        this.health = Math.min(MAX_HEALTH, this.health + 7.5 * dt);
+        this.lastHealth = this.health;
+        if (this.health >= 50) {
+          this.lowHealthQuipped = false;
+        }
+      }
+    }
+
+    // Smooth attack & gentle downward drip/fade for close/moderate-range camera blood splatter
+    if (this.bloodSplatterTarget > 0.002 || this.bloodSplatterAlpha > 0.002) {
+      this.bloodSplatterTarget = Math.max(0, this.bloodSplatterTarget - dt * 0.24);
+      const rate = this.bloodSplatterTarget > this.bloodSplatterAlpha ? 15.0 : 2.4;
+      this.bloodSplatterAlpha = THREE.MathUtils.damp(
+        this.bloodSplatterAlpha,
+        this.bloodSplatterTarget,
+        rate,
+        dt,
+      );
+      if (this.bloodSplatterAlpha > 0.01) {
+        this.bloodSplatterDrip01 = Math.min(1, this.bloodSplatterDrip01 + dt * 0.22);
+      } else {
+        this.bloodSplatterAlpha = 0;
+        this.bloodSplatterDrip01 = 0;
       }
     }
 
@@ -1639,6 +1779,7 @@ export class Demo2Director {
 
     const isHotel = this.host.getMapId?.() === 'hotel';
     const isWarehouse = this.host.getMapId?.() === 'warehouse';
+    const isWarehouseWar = this.host.getMapId?.() === 'warehouse_war';
     const isTower = this.host.getMapId?.() === 'skyscraper';
     if (this.phase === 'combat') {
       this.aliveThisWave = alive;
@@ -1684,6 +1825,8 @@ export class Demo2Director {
           this.showBanner('ВОЛНА ЗАЧИЩЕНА');
           this.quips.tryPlay('wave_clear');
         }
+      } else if (isWarehouseWar) {
+        // Multi-floor Warehouse War director drives spawning, elevator locks, and floor swaps
       } else if (isTower) {
         // Pure climb — no waves; the summit finale above is the only fight
       } else if (!isHotel) {
@@ -1849,7 +1992,11 @@ export class Demo2Director {
       vehicleMaxHp: this.vehicleMaxHp,
       vehicleSpeedKmh: Math.round(this.vehicleSpeedKmh),
       vehiclePrompt: this.vehiclePrompt,
-      contextPrompt: this.hotelSnap?.promptLabel ?? econ?.activePrompt?.label ?? null,
+      contextPrompt:
+        this.warehouseWarSnap?.promptLabel ??
+        this.hotelSnap?.promptLabel ??
+        econ?.activePrompt?.label ??
+        null,
       cash: this.hotelSnap?.cash ?? econ?.cash ?? 0,
       trunkCash: econ?.trunkCash ?? 0,
       stashUnits: this.hotelSnap?.baggies ?? econ?.stashUnits ?? 0,
@@ -1865,6 +2012,7 @@ export class Demo2Director {
       ammoLabel,
       banner:
         (this.bannerText && performance.now() < this.bannerUntil ? this.bannerText : null) ??
+        this.warehouseWarSnap?.statusBanner ??
         this.hotelSnap?.statusBanner ??
         econ?.statusBanner ??
         null,
@@ -1875,13 +2023,21 @@ export class Demo2Director {
       radioFreq: this.radioFreq,
       radioTrack: this.radioTrack,
       radioHudAlpha: this.radioHudAlpha,
+      bloodSplatterAlpha: this.bloodSplatterAlpha,
+      bloodSplatterDrip01: this.bloodSplatterDrip01,
+      bloodSplatterSeed: this.bloodSplatterSeed,
+      coverHideActive: this.coverHideActive,
+      coverNear: this.coverNear,
       hotel: this.hotelSnap,
+      warehouseWar: this.warehouseWarSnap,
     };
   }
 
   dispose() {
     this.disposed = true;
     window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('blur', this.handleBlur);

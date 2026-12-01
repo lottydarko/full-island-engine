@@ -33,6 +33,12 @@ export interface ZombieLimbRig {
   leftElbowPivot: THREE.Group;
   rightShoulderPivot: THREE.Group;
   rightElbowPivot: THREE.Group;
+  coatBackPivot: THREE.Group;
+  coatLeftPivot: THREE.Group;
+  coatRightPivot: THREE.Group;
+  coatFrontLeftPivot: THREE.Group;
+  coatFrontRightPivot: THREE.Group;
+  scarfPivot: THREE.Group;
   woundDecal: THREE.Mesh;
   bloodPool: THREE.Mesh;
   contactShadow: THREE.Mesh;
@@ -959,6 +965,10 @@ export interface ZombieSkinAssets {
     bloodPool: THREE.BufferGeometry;
     contactShadow: THREE.BufferGeometry;
     bloodDrop: THREE.BufferGeometry;
+    coatTailBack: THREE.BufferGeometry;
+    coatTailSide: THREE.BufferGeometry;
+    coatTailFront: THREE.BufferGeometry;
+    scarfTail: THREE.BufferGeometry;
   };
   variants: Array<{
     skinMat: THREE.MeshStandardMaterial;
@@ -1172,9 +1182,68 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       roundCorners: 0.16,
     }),
     woundDecal: new THREE.PlaneGeometry(0.14, 0.17),
-    bloodPool: new THREE.CircleGeometry(1, 14),
+    bloodPool: new THREE.CircleGeometry(1, 16),
     contactShadow: new THREE.PlaneGeometry(0.92, 0.92),
-    bloodDrop: new THREE.SphereGeometry(0.03, 5, 4),
+    bloodDrop: new THREE.SphereGeometry(0.032, 6, 5),
+    // Top-hinged curved flowing cloth panels (pivot at y = 0, hangs to -h)
+    coatTailBack: (() => {
+      const g = new THREE.PlaneGeometry(0.34, 0.44, 4, 5);
+      const p = g.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i);
+        const y = p.getY(i); // +0.22 (top) .. -0.22 (bottom)
+        const v = (0.22 - y) / 0.44; // 0 at waist, 1 at hem
+        const flare = 1 + v * 0.34;
+        const archZ = -Math.cos((x / 0.17) * Math.PI * 0.42) * 0.032 - v * v * 0.045;
+        const tatter = v > 0.88 ? Math.sin(x * 38) * 0.028 : 0;
+        p.setXYZ(i, x * flare, y - 0.22 + tatter, archZ);
+      }
+      g.computeVertexNormals();
+      return g;
+    })(),
+    coatTailSide: (() => {
+      const g = new THREE.PlaneGeometry(0.22, 0.40, 3, 4);
+      const p = g.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i);
+        const y = p.getY(i);
+        const v = (0.20 - y) / 0.40;
+        const flare = 1 + v * 0.28;
+        const billow = Math.sin(v * Math.PI * 0.85) * 0.028 + v * v * 0.025;
+        const tatter = v > 0.86 ? Math.cos(x * 42) * 0.024 : 0;
+        p.setXYZ(i, x * flare, y - 0.20 + tatter, billow);
+      }
+      g.computeVertexNormals();
+      return g;
+    })(),
+    coatTailFront: (() => {
+      const g = new THREE.PlaneGeometry(0.15, 0.34, 2, 4);
+      const p = g.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i);
+        const y = p.getY(i);
+        const v = (0.17 - y) / 0.34;
+        const flare = 1 + v * 0.24;
+        const curveZ = v * v * 0.032;
+        const tatter = v > 0.86 ? Math.sin(x * 52) * 0.02 : 0;
+        p.setXYZ(i, x * flare, y - 0.17 + tatter, curveZ);
+      }
+      g.computeVertexNormals();
+      return g;
+    })(),
+    scarfTail: (() => {
+      const g = new THREE.PlaneGeometry(0.085, 0.34, 2, 5);
+      const p = g.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i);
+        const y = p.getY(i);
+        const v = (0.17 - y) / 0.34;
+        const waveZ = Math.sin(v * Math.PI * 1.35) * 0.022 - v * 0.03;
+        p.setXYZ(i, x * (1 - v * 0.18), y - 0.17, waveZ);
+      }
+      g.computeVertexNormals();
+      return g;
+    })(),
   };
 
   geos.bloodPool.rotateX(-Math.PI * 0.5);
@@ -1399,12 +1468,13 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
   });
 
   const bloodPoolMat = new THREE.MeshStandardMaterial({
-    // Realism pass (Nov 30, 2026): deeper, darker red, matching shooters
-    color: 0x270306,
-    roughness: 0.22,
-    metalness: 0.08,
+    // Glossy wet dark-maroon pooled blood (never bright arcade red)
+    color: 0x2a0307,
+    roughness: 0.12,
+    metalness: 0.12,
+    envMapIntensity: 0.85,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.94,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -1412,9 +1482,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
   });
 
   const bloodDropMat = new THREE.MeshStandardMaterial({
-    color: 0x38050a,
-    roughness: 0.3,
-    metalness: 0.05,
+    color: 0x45050b,
+    roughness: 0.14,
+    metalness: 0.10,
+    envMapIntensity: 0.75,
   });
 
   const contactShadowMat = new THREE.MeshBasicMaterial({
@@ -1579,17 +1650,60 @@ export function buildZombieVisualRig(
   collarMesh.rotation.z = shoulderDroopSide * 0.08 + microRot() * 0.5;
   spinePivot.add(collarMesh);
 
+  // Articulated flowing coat tails, unbuttoned front jacket flaps, & tattered neck scarf
+  // — driven organically every frame by movement speed, stride, stagger, and ragdoll collapse!
+  const coatBackPivot = new THREE.Group();
+  coatBackPivot.position.set(0, 0.06, -0.095 * torsoDepthScale);
+  spinePivot.add(coatBackPivot);
+  const coatBackMesh = mk(assets.geos.coatTailBack, vm.jacketDoubleMat, false);
+  coatBackPivot.add(coatBackMesh);
+
+  const coatLeftPivot = new THREE.Group();
+  coatLeftPivot.position.set(-0.145 * torsoWidthScale, 0.06, -0.01);
+  spinePivot.add(coatLeftPivot);
+  const coatLeftMesh = mk(assets.geos.coatTailSide, vm.jacketDoubleMat, false);
+  coatLeftMesh.rotation.y = -Math.PI * 0.5;
+  coatLeftPivot.add(coatLeftMesh);
+
+  const coatRightPivot = new THREE.Group();
+  coatRightPivot.position.set(0.145 * torsoWidthScale, 0.06, -0.01);
+  spinePivot.add(coatRightPivot);
+  const coatRightMesh = mk(assets.geos.coatTailSide, vm.jacketDoubleMat, false);
+  coatRightMesh.rotation.y = Math.PI * 0.5;
+  coatRightPivot.add(coatRightMesh);
+
+  const coatFrontLeftPivot = new THREE.Group();
+  coatFrontLeftPivot.position.set(-0.088 * torsoWidthScale, 0.055, 0.096 * torsoDepthScale);
+  spinePivot.add(coatFrontLeftPivot);
+  const coatFrontLeftMesh = mk(assets.geos.coatTailFront, vm.jacketDoubleMat, false);
+  coatFrontLeftMesh.rotation.y = -0.22;
+  coatFrontLeftPivot.add(coatFrontLeftMesh);
+
+  const coatFrontRightPivot = new THREE.Group();
+  coatFrontRightPivot.position.set(0.088 * torsoWidthScale, 0.055, 0.096 * torsoDepthScale);
+  spinePivot.add(coatFrontRightPivot);
+  const coatFrontRightMesh = mk(assets.geos.coatTailFront, vm.jacketDoubleMat, false);
+  coatFrontRightMesh.rotation.y = 0.22;
+  coatFrontRightPivot.add(coatFrontRightMesh);
+
+  const scarfPivot = new THREE.Group();
+  scarfPivot.position.set(shoulderDroopSide * 0.055, 0.485, -0.068);
+  spinePivot.add(scarfPivot);
+  const scarfMesh = mk(assets.geos.scarfTail, vm.shirtMat, false);
+  scarfMesh.material = vm.jacketDoubleMat;
+  scarfPivot.add(scarfMesh);
+
   if (hasFrontFlap) {
     const flap1 = mk(assets.geos.clothFlapLong, vm.jacketDoubleMat, false);
-    flap1.position.set(-0.095 * torsoWidthScale, -0.03, 0.092);
-    flap1.rotation.set(-0.18, -0.14, 0.12);
-    spinePivot.add(flap1);
+    flap1.position.set(-0.02, -0.14, 0.015);
+    flap1.rotation.set(-0.14, -0.12, 0.08);
+    coatFrontLeftPivot.add(flap1);
   }
   if (hasSideFlap) {
     const flap2 = mk(assets.geos.clothFlapShort, vm.jacketDoubleMat, false);
-    flap2.position.set(0.125 * torsoWidthScale, -0.01, -0.01);
-    flap2.rotation.set(0.08, Math.PI * 0.46, -0.16);
-    spinePivot.add(flap2);
+    flap2.position.set(0.01, -0.12, -0.01);
+    flap2.rotation.set(0.06, Math.PI * 0.46, -0.12);
+    coatRightPivot.add(flap2);
   }
 
   const buildArm = (side: -1 | 1) => {
@@ -1744,6 +1858,12 @@ export function buildZombieVisualRig(
     leftElbowPivot: leftArm.elbowPivot,
     rightShoulderPivot: rightArm.shoulderPivot,
     rightElbowPivot: rightArm.elbowPivot,
+    coatBackPivot,
+    coatLeftPivot,
+    coatRightPivot,
+    coatFrontLeftPivot,
+    coatFrontRightPivot,
+    scarfPivot,
     woundDecal,
     bloodPool,
     contactShadow,

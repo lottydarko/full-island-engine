@@ -51,17 +51,51 @@ const INITIAL_HUD: DemoHudState = {
   radioFreq: null,
   radioTrack: null,
   radioHudAlpha: 0,
+  bloodSplatterAlpha: 0,
+  bloodSplatterDrip01: 0,
+  bloodSplatterSeed: 1,
+  coverHideActive: false,
+  coverNear: false,
   hotel: null,
+  warehouseWar: null,
 };
 
 function getInitialMapId(): DemoMapId {
-  if (typeof window === 'undefined') return 'hotel';
+  if (typeof window === 'undefined') return 'warehouse_war';
   const m = new URLSearchParams(window.location.search).get('map');
+  if (m === 'hotel') return 'hotel';
   if (m === 'cityscape') return 'cityscape';
   if (m === 'warehouse') return 'warehouse';
+  if (m === 'warehouse_war') return 'warehouse_war';
   if (m === 'skyscraper' || m === 'tower') return 'skyscraper';
   if (m === 'archive_hall' || m === 'archive') return 'archive_hall';
-  return 'hotel';
+  return 'warehouse_war';
+}
+
+function sameWarehouseWarHud(
+  a: DemoHudState['warehouseWar'],
+  b: DemoHudState['warehouseWar'],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.floor === b.floor &&
+    a.zombiesAlive === b.zombiesAlive &&
+    a.shootersAlive === b.shootersAlive &&
+    a.enemiesRemaining === b.enemiesRemaining &&
+    a.warMode === b.warMode &&
+    a.warActive === b.warActive &&
+    a.elevatorState === b.elevatorState &&
+    a.elevatorUnlocked === b.elevatorUnlocked &&
+    Math.abs(a.rideProgress01 - b.rideProgress01) < 0.03 &&
+    a.juggernautActive === b.juggernautActive &&
+    a.juggernautHp === b.juggernautHp &&
+    a.promptLabel === b.promptLabel &&
+    a.statusBanner === b.statusBanner &&
+    a.campaignComplete === b.campaignComplete &&
+    a.factionHits === b.factionHits &&
+    a.factionKills === b.factionKills
+  );
 }
 
 function sameHotelHud(
@@ -176,7 +210,13 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
             prev.radioFreq === nextHud.radioFreq &&
             prev.radioTrack === nextHud.radioTrack &&
             Math.abs(prev.radioHudAlpha - nextHud.radioHudAlpha) < 0.02 &&
-            sameHotelHud(prev.hotel, nextHud.hotel)
+            Math.abs(prev.bloodSplatterAlpha - nextHud.bloodSplatterAlpha) < 0.015 &&
+            Math.abs(prev.bloodSplatterDrip01 - nextHud.bloodSplatterDrip01) < 0.02 &&
+            prev.bloodSplatterSeed === nextHud.bloodSplatterSeed &&
+            prev.coverHideActive === nextHud.coverHideActive &&
+            prev.coverNear === nextHud.coverNear &&
+            sameHotelHud(prev.hotel, nextHud.hotel) &&
+            sameWarehouseWarHud(prev.warehouseWar, nextHud.warehouseWar)
               ? prev
               : nextHud,
           ),
@@ -310,12 +350,30 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
                 </div>
               </div>
             </div>
+          ) : selectedMap === 'warehouse_war' ? (
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex items-stretch border-2 border-[#f4efe6]/80 bg-[#10141a]/92 shadow-2xl">
+                <div className="w-3 bg-[#b91c1c]" />
+                <div className="px-7 py-4 flex flex-col items-center">
+                  <div className="text-[11px] font-mono-hud tracking-[0.34em] text-[#d6a346] font-bold uppercase mb-1">
+                    3 FLOORS · FREIGHT ELEVATOR · 3-WAY WAR
+                  </div>
+                  <div className="text-5xl font-black tracking-[0.22em] text-[#f4efe6]">
+                    THE WAREHOUSE
+                  </div>
+                  <div className="mt-1.5 w-full h-[2px] bg-[#b91c1c]" />
+                  <div className="mt-1.5 text-[11px] font-mono-hud tracking-[0.26em] text-[#c7d0d9]">
+                    F01 WAREHOUSE WAR → F02 SORTING DECK → F03 JUGGERNAUT
+                  </div>
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="text-4xl font-bold tracking-[0.35em] text-[#f4efe6] drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
               {selectedMap === 'cityscape'
                 ? 'THE CITYSCAPE'
                 : selectedMap === 'warehouse'
-                  ? 'СКЛАД · WAREHOUSE'
+                  ? 'СКЛАД · ARENA'
                   : selectedMap === 'skyscraper'
                     ? 'БАШНЯ · SKYSCRAPER'
                     : 'АРХИВ · ЗАЛ'}
@@ -324,6 +382,18 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
 
           {/* Map selector */}
           <div className="flex flex-wrap items-center justify-center gap-2.5 px-4">
+            <button
+              type="button"
+              data-testid="map-warehouse-war"
+              onClick={() => handleSelectMap('warehouse_war')}
+              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
+                selectedMap === 'warehouse_war'
+                  ? 'bg-[#b91c1c] border-[#f4efe6] text-[#f4efe6] font-bold'
+                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
+              }`}
+            >
+              THE WAREHOUSE · 3-WAY WAR
+            </button>
             <button
               type="button"
               data-testid="map-hotel"
@@ -370,7 +440,7 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
                   : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
               }`}
             >
-              СКЛАД · WAREHOUSE
+              СКЛАД · LEGACY
             </button>
             <button
               type="button"
@@ -404,19 +474,23 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
           >
             {selectedMap === 'hotel'
               ? 'ВОЙТИ В НОМЕР 101 · A / КЛИК'
-              : 'НАЧАТЬ · КНОПКА A ИЛИ КЛИК'}
+              : selectedMap === 'warehouse_war'
+                ? 'ENTER THE WAREHOUSE · A / CLICK'
+                : 'НАЧАТЬ · КНОПКА A ИЛИ КЛИК'}
           </button>
 
           <div className="text-[11px] font-mono-hud tracking-[0.16em] text-[#d6d0c4]/85 text-center max-w-2xl px-4">
             {selectedMap === 'hotel'
               ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · RT/ЛКМ ОГОНЬ · E/X ТЕЛЕФОН / СТОЛ / МЕШОК / ШКАФ · T СИГАРЕТА'
-              : selectedMap === 'cityscape'
-                ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · Y АВТО · X/E ДЕЙСТВИЕ · T СИГАРЕТА · F/G ЗАНАЧКА'
-                : selectedMap === 'warehouse'
-                  ? 'WASD · A/ПРОБЕЛ ПРЫЖОК И ПОДТЯГИВАНИЕ · LB/Q УКРЫТИЕ СЛЕВА · RB/E УКРЫТИЕ СПРАВА · LT/ПКМ ВЫГЛЯНУТЬ И ОГОНЬ · RS БЛИЖНИЙ БОЙ'
-                  : selectedMap === 'skyscraper'
-                    ? 'WASD · A/ПРОБЕЛ ПРЫЖОК, СТЕНЫ И ПОДТЯГИВАНИЕ · ЦЕЛЬ — ВЕРШИНА БАШНИ'
-                    : 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · T / УДЕРЖ. RB СИГАРЕТА · 1–8 ОРУЖИЕ'}
+              : selectedMap === 'warehouse_war'
+                ? 'WASD · SHIFT+A/SPACE WALL-RUN · A/SPACE JUMP & MOUNT · LT/RMB AIM · RT/LMB FIRE · E/X ELEVATOR · CLEAR FLOOR TO UNLOCK LIFT'
+                : selectedMap === 'cityscape'
+                  ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · Y АВТО · X/E ДЕЙСТВИЕ · T СИГАРЕТА · F/G ЗАНАЧКА'
+                  : selectedMap === 'warehouse'
+                    ? 'WASD · A/ПРОБЕЛ ПРЫЖОК И ПОДТЯГИВАНИЕ · LB/Q УКРЫТИЕ СЛЕВА · RB/E УКРЫТИЕ СПРАВА · LT/ПКМ ВЫГЛЯНУТЬ И ОГОНЬ · RS БЛИЖНИЙ БОЙ'
+                    : selectedMap === 'skyscraper'
+                      ? 'WASD · A/ПРОБЕЛ ПРЫЖОК, СТЕНЫ И ПОДТЯГИВАНИЕ · ЦЕЛЬ — ВЕРШИНА БАШНИ'
+                      : 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · T / УДЕРЖ. RB СИГАРЕТА · 1–8 ОРУЖИЕ'}
           </div>
         </div>
       )}

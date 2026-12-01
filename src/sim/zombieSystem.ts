@@ -99,6 +99,9 @@ export interface ZombieAgent {
   deathTimer: number;
   isSprinter: boolean;
   isCrawler: boolean;
+  isJuggernaut?: boolean;
+  key?: string;
+  rayTarget?: FpsRayTarget;
   detectRadius: number;
   suspicion: number;
   loseSightTimer: number;
@@ -120,6 +123,13 @@ export interface ZombieAgent {
   suspicionSprite?: THREE.Sprite;
 }
 
+export interface ZombieFactionTarget {
+  key: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface ZombiePlayerContext {
   pos: THREE.Vector3;
   inVehicle: boolean;
@@ -127,6 +137,12 @@ export interface ZombiePlayerContext {
   onPlayerHit?: (damage: number) => void;
   /** Optional floor-streaming gate: agents returning false sleep (paused AI, hidden). */
   isAgentAwake?: (ag: ZombieAgent) => boolean;
+  /** Unique War Mechanics: hostile non-player faction targets (e.g., shooters) */
+  hostileTargets?: readonly ZombieFactionTarget[];
+  /** Shifting war stance: three-way faction war vs temporary truce teaming up on player */
+  warMode?: 'three_way_war' | 'team_up_player';
+  onHostileTargetHit?: (targetKey: string, damage: number, attackerPos: THREE.Vector3) => void;
+  onJuggernautStomp?: (x: number, y: number, z: number, intensity: number) => void;
 }
 
 export interface ZombieCivilianTarget {
@@ -140,6 +156,8 @@ export interface ZombieSpawnOptions {
   hp?: number;
   y?: number;
   isSprinter?: boolean;
+  /** Boss-class oversized Juggernaut freakazoid zombie built on the existing rig */
+  isJuggernaut?: boolean;
   detectRadius?: number;
   /** Spawn already hunting the player (demo waves). */
   alerted?: boolean;
@@ -193,6 +211,8 @@ export interface ZombieSystemHandles {
   ) => boolean;
   /** Remove a dead corpse (e.g. bagged into a body bag in THE HOTEL). */
   removeCorpse?: (agentKey: string) => boolean;
+  /** Clear all living & dead agents (e.g. during elevator floor transitions). */
+  clearAll?: () => void;
   applyMeleeHit?: (
     agentKey: string,
     damage: number,

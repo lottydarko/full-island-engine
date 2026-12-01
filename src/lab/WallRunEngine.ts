@@ -23,7 +23,11 @@ import { CityscapeRingTrain } from '../sim/cityscapeTrain';
 import { demoAlbum } from '../sim/demoAlbum';
 import { Demo2Director, type DemoHudState, type DemoMapId } from '../sim/demo2Mode';
 import { DemoPostBlur, type DemoPostBlurInput } from '../sim/demoPostBlur';
-import { buildEnemyShooterSystem, type EnemyShooterSystemHandles } from '../sim/enemyShooters';
+import {
+  buildEnemyShooterSystem,
+  type EnemyShooterSystemHandles,
+  type EnemyShooterZombieTarget,
+} from '../sim/enemyShooters';
 import type { FpsRayTarget } from '../sim/fpsBridge';
 import {
   createFpsWeaponView,
@@ -40,7 +44,12 @@ import {
 } from '../sim/parkourAnimState';
 import { buildProceduralZombieSystem } from '../sim/proceduralZombies';
 import { SharedWeaponFxPool, type SharedWeaponId } from '../sim/sharedWeapon';
-import type { MeleeHitKind, ZombieSystemHandles } from '../sim/zombieSystem';
+import { WarehouseWarDirector } from '../sim/warehouseWarDirector';
+import type {
+  MeleeHitKind,
+  ZombieFactionTarget,
+  ZombieSystemHandles,
+} from '../sim/zombieSystem';
 import {
   buildCityscapeMap,
   classifyCityscapeSpace,
@@ -58,6 +67,12 @@ import {
 import { buildHotelMap, type HotelMapData } from './hotelMap';
 import { buildSkyscraperMap, type SkyscraperMapResult } from './skyscraperMap';
 import { buildWarehouseMap, type WarehouseMapResult } from './warehouseMap';
+import {
+  buildWarehouseWarMap,
+  WAREHOUSE_WAR,
+  type WarehouseWarFloorNumber,
+  type WarehouseWarMapResult,
+} from './warehouseWarMap';
 import { ParkourFxPool } from './parkourFx';
 import { buildWallRunCourseScene, CourseBuildResult } from './WallRunCourse';
 import {
@@ -116,24 +131,52 @@ export class WallRunEngine {
   private cityscapeMap: CityscapeMapResult | null = null;
   private hotelMap: HotelMapData | null = null;
   private warehouseMap: WarehouseMapResult | null = null;
+  private warehouseWarMap: WarehouseWarMapResult | null = null;
+  private warehouseWarDirector: WarehouseWarDirector | null = null;
+  private _wwZombieTargetsPool: EnemyShooterZombieTarget[] = [];
+  private _wwZombieTargetsActive: EnemyShooterZombieTarget[] = [];
+  private _wwShooterTargetsPool: ZombieFactionTarget[] = [];
+  private _wwShooterTargetsActive: ZombieFactionTarget[] = [];
+  private _wwInteractWas = false;
+  private _wwFloorPopulatedOnStart = false;
   private towerMap: SkyscraperMapResult | null = null;
-  // Player cover state (warehouse): snapped at a cover-box corner; leaning
-  // with ADS offsets the camera (and therefore the shot origin) past the edge.
+  // Player hide/cover state: press LB+RB simultaneously once (or Q) to lock tightly into cover
+  // against a close wall/object; stays locked until LB+RB (or Q) is pressed again.
+  // Turns POV parallel to the wall while hugging tight; holding ADS slides to closest edge & peeks out.
   private coverState = {
     active: false,
     side: 0 as -1 | 0 | 1,
     x: 0,
     z: 0,
     floorY: 0,
+    faceCenterX: 0,
+    faceCenterZ: 0,
+    normalX: 0,
+    normalZ: 1,
+    tangentX: 1,
+    tangentZ: 0,
+    halfSpan: 1.0,
+    boxTop: 1.25,
+    isLowCover: true,
+    hideX: 0,
+    hideZ: 0,
+    peekEdgeSign: 1 as -1 | 1,
+    peekOverTop: false,
     leanDirX: 0,
     leanDirZ: 0,
     lean01: 0,
+    hide01: 0,
+    turnInTimer: 0,
+    adsTurnTimer: 0,
+    wasAdsPeeking: false,
   };
   private coverContextNear = false;
   private _padCoverLbWas = false;
   private _padCoverRbWas = false;
+  private _padCoverLbTimer = 0;
+  private _padCoverRbTimer = 0;
+  private _padCoverChordConsumed = false;
   private _keyCoverQWas = false;
-  private _keyCoverEWas = false;
   private _playerVelX = 0;
   private _playerVelZ = 0;
   private _prevPlayerX = 0;
@@ -337,7 +380,7 @@ export class WallRunEngine {
     }
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(74, width / height, 0.08, isDemo2 ? 180 : 360);
+    this.camera = new THREE.PerspectiveCamera(74, width / height, 0.035, isDemo2 ? 180 : 360);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
@@ -614,6 +657,9 @@ export class WallRunEngine {
     this.demo2Room = null;
     this.cityscapeMap = null;
     this.warehouseMap = null;
+    this.warehouseWarMap = null;
+    this.warehouseWarDirector = null;
+    this._wwFloorPopulatedOnStart = false;
     this.towerMap = null;
     this.coverState.active = false;
     this.coverState.lean01 = 0;
@@ -621,7 +667,78 @@ export class WallRunEngine {
     if (typeof window !== 'undefined') {
       delete (window as unknown as Record<string, unknown>).__cityscapeDebug;
       delete (window as unknown as Record<string, unknown>).__hotelDebug;
+      delete (window as unknown as Record<string, unknown>).__warehouseWarDebug;
     }
+  }
+
+  /**
+   * Asynchronously loads and swaps the next Warehouse War floor behind closed
+   * freight elevator doors (zero loading screen, player remains seamlessly inside cab).
+   */
+  private async swapWarehouseWarFloorAsync(nextFloor: WarehouseWarFloorNumber): Promise<void> {
+    if (this.disposed || this.mapId !== 'warehouse_war') return;
+    // Yield a frame so the elevator ride vibration & closed doors keep rendering smoothly
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve());
+    });
+    if (this.disposed || this.mapId !== 'warehouse_war') return;
+
+    if (this.shooters) {
+      this.scene.remove(this.shooters.root);
+      this.shooters.dispose();
+      this.shooters = null;
+    }
+    if (this.zombies) {
+      this.scene.remove(this.zombies.root);
+      this.zombies.dispose();
+      this.zombies = null;
+    }
+    if (this.course) {
+      this.scene.remove(this.course.group);
+      this.course.dispose();
+    }
+
+    this.warehouseWarMap = buildWarehouseWarMap(nextFloor, this.maxAniso, true);
+    this.course = this.warehouseWarMap.courseScene;
+    this.scene.add(this.course.group);
+    // Keep doors closed while the ride finishes
+    this.warehouseWarMap.elevator.setDoorOpen01(0);
+    this.warehouseWarMap.elevator.setUnlockedVisual(false);
+
+    // Preserve player inside the elevator cab facing +Z out of the elevator
+    this.player.setCourseSpec(this.warehouseWarMap.courseSpec);
+    this.player.setPoseForVerification(
+      WAREHOUSE_WAR.elevatorArrivalX,
+      0,
+      WAREHOUSE_WAR.elevatorArrivalZ,
+      WAREHOUSE_WAR.elevatorArrivalYawRad,
+      0,
+    );
+    this.player.update(0.001);
+    this._playerPos.set(WAREHOUSE_WAR.elevatorArrivalX, 0, WAREHOUSE_WAR.elevatorArrivalZ);
+
+    const col = this.warehouseWarMap.collisionWorld;
+    this.zombies = buildProceduralZombieSystem(col, 20261130 + nextFloor * 97, {
+      flatFloorY: 0,
+      getFloorY: (x, curY, z) => this.warehouseWarMap!.sampleFloorY(x, curY, z),
+      castShadow: true,
+      roomBounds: this.warehouseWarMap.bounds,
+    });
+    this.scene.add(this.zombies.root);
+
+    this.shooters = buildEnemyShooterSystem(
+      col,
+      this.weaponFxPool!,
+      78211 + nextFloor * 53,
+      this.warehouseWarMap.bounds,
+    );
+    this.scene.add(this.shooters.root);
+
+    this.demo2Director?.setCollisionAndSpawns(col, this.warehouseWarMap.edgeSpawnPoints);
+    this.warehouseWarDirector?.populateCurrentFloor(this.warehouseWarMap);
+    // Re-lock doors closed for remainder of elevator ride
+    this.warehouseWarMap.elevator.setDoorOpen01(0);
+    this.warehouseWarMap.elevator.setUnlockedVisual(false);
   }
 
   private advanceHotelLevel(nextLevel: number) {
@@ -647,6 +764,7 @@ export class WallRunEngine {
     const isCity = mapId === 'cityscape';
     const isHotel = mapId === 'hotel';
     const isWarehouse = mapId === 'warehouse';
+    const isWarehouseWar = mapId === 'warehouse_war';
     const isTower = mapId === 'skyscraper';
     this.coverState.active = false;
     this.coverState.lean01 = 0;
@@ -768,6 +886,7 @@ export class WallRunEngine {
       this.hotelMap = null;
       this.cityscapeMap = null;
       this.demo2Room = null;
+      this.warehouseWarMap = null;
       this.towerMap = null;
       this.warehouseMap = buildWarehouseMap(this.maxAniso);
       courseSpec = this.warehouseMap.courseSpec;
@@ -786,11 +905,35 @@ export class WallRunEngine {
       this.sunLight.position.set(10, 26, 6);
       arenaAudio.setAcousticSpace('interior');
       demoAlbum.setMusicYielded(false);
+    } else if (isWarehouseWar) {
+      this.hotelMap = null;
+      this.cityscapeMap = null;
+      this.demo2Room = null;
+      this.warehouseMap = null;
+      this.towerMap = null;
+      this.warehouseWarMap = buildWarehouseWarMap(1, this.maxAniso, false);
+      courseSpec = this.warehouseWarMap.courseSpec;
+      this.course = this.warehouseWarMap.courseScene;
+
+      // Desaturated cold industrial horror warehouse + wet fog (never flat ambient)
+      this.scene.background = new THREE.Color(0x0b0f14);
+      this.scene.fog = new THREE.FogExp2(0x0c1117, 0.0145);
+      this.camera.far = 140;
+      this.camera.updateProjectionMatrix();
+      this.hemiLight.color.setHex(0x637990);
+      this.hemiLight.groundColor.setHex(0x0e1116);
+      this.hemiLight.intensity = 0.34;
+      this.sunLight.color.setHex(0xb8cde2);
+      this.sunLight.intensity = 0.85;
+      this.sunLight.position.set(10, 24, 8);
+      arenaAudio.setAcousticSpace('interior');
+      demoAlbum.setMusicYielded(false);
     } else if (isTower) {
       this.hotelMap = null;
       this.cityscapeMap = null;
       this.demo2Room = null;
       this.warehouseMap = null;
+      this.warehouseWarMap = null;
       this.towerMap = buildSkyscraperMap(this.maxAniso);
       courseSpec = this.towerMap.courseSpec;
       this.course = this.towerMap.courseScene;
@@ -851,18 +994,22 @@ export class WallRunEngine {
         ? this.cityscapeMap!.collisionWorld
         : isWarehouse
           ? this.warehouseMap!.collisionWorld
-          : isTower
-            ? this.towerMap!.collisionWorld
-            : this.demo2Room!.collisionWorld;
+          : isWarehouseWar
+            ? this.warehouseWarMap!.collisionWorld
+            : isTower
+              ? this.towerMap!.collisionWorld
+              : this.demo2Room!.collisionWorld;
     const edgeSpawnPoints = isHotel
       ? []
       : isCity
         ? this.cityscapeMap!.edgeSpawnPoints
         : isWarehouse
           ? this.warehouseMap!.edgeSpawnPoints
-          : isTower
-            ? this.towerMap!.edgeSpawnPoints
-            : this.demo2Room!.edgeSpawnPoints;
+          : isWarehouseWar
+            ? this.warehouseWarMap!.edgeSpawnPoints
+            : isTower
+              ? this.towerMap!.edgeSpawnPoints
+              : this.demo2Room!.edgeSpawnPoints;
 
     this.zombies = buildProceduralZombieSystem(collisionWorld, 20261128 + this.hotelLevel * 13, {
       flatFloorY: 0,
@@ -872,9 +1019,11 @@ export class WallRunEngine {
           ? (x, curY, z) => sampleCityscapeSurface(x, curY, z).floorY
           : isWarehouse
             ? (x, curY, z) => this.warehouseMap!.sampleFloorY(x, curY, z)
-            : isTower
-              ? (x, curY, z) => this.towerMap!.sampleFloorY(x, curY, z)
-              : undefined,
+            : isWarehouseWar
+              ? (x, curY, z) => this.warehouseWarMap!.sampleFloorY(x, curY, z)
+              : isTower
+                ? (x, curY, z) => this.towerMap!.sampleFloorY(x, curY, z)
+                : undefined,
       castShadow: true,
       roomBounds: isHotel
         ? this.hotelMap!.bounds
@@ -882,9 +1031,11 @@ export class WallRunEngine {
           ? this.cityscapeMap!.bounds
           : isWarehouse
             ? this.warehouseMap!.bounds
-            : isTower
-              ? this.towerMap!.bounds
-              : DEMO2_SPAWN_BOUNDS,
+            : isWarehouseWar
+              ? this.warehouseWarMap!.bounds
+              : isTower
+                ? this.towerMap!.bounds
+                : DEMO2_SPAWN_BOUNDS,
     });
     this.scene.add(this.zombies.root);
 
@@ -926,6 +1077,35 @@ export class WallRunEngine {
         isWarehouse ? this.warehouseMap!.bounds : this.towerMap!.bounds,
       );
       this.scene.add(this.shooters.root);
+    }
+    if (isWarehouseWar && this.warehouseWarMap) {
+      this.shooters = buildEnemyShooterSystem(
+        collisionWorld,
+        this.weaponFxPool,
+        78211,
+        this.warehouseWarMap.bounds,
+      );
+      this.scene.add(this.shooters.root);
+
+      this.warehouseWarDirector = new WarehouseWarDirector({
+        getMap: () => this.warehouseWarMap,
+        getZombies: () => this.zombies,
+        getShooters: () => this.shooters,
+        onSwapFloorAsync: (nextFloor) => this.swapWarehouseWarFloorAsync(nextFloor),
+        onRideTremor: (intensity01) => {
+          this._hitJoltPitch = THREE.MathUtils.clamp(
+            this._hitJoltPitch + (Math.random() - 0.5) * 0.004 * intensity01,
+            -0.02,
+            0.02,
+          );
+          this._hitJoltRoll = THREE.MathUtils.clamp(
+            this._hitJoltRoll + (Math.random() - 0.5) * 0.004 * intensity01,
+            -0.02,
+            0.02,
+          );
+        },
+      });
+      this._wwFloorPopulatedOnStart = false;
     }
     this.fpsWeaponView?.setMutedRealism(isHotel);
 
@@ -1087,7 +1267,8 @@ export class WallRunEngine {
               spawns: this.towerMap!.finaleSpawnPoints,
             })
           : undefined,
-      isCoverContext: () => this.mapId === 'warehouse' && this.coverContextNear,
+      isCoverContext: () =>
+        (this.mapId === 'warehouse' || this.mapId === 'warehouse_war') && this.coverContextNear,
       getEnemyShooters: () => this.shooters,
       getCigarettePickups: () => this.cigarettePickups,
       getMapId: () => this.mapId,
@@ -1109,12 +1290,14 @@ export class WallRunEngine {
           this.hotelMap?.spawnPos ??
           this.cityscapeMap?.courseSpec.spawnPosition ??
           this.warehouseMap?.courseSpec.spawnPosition ??
+          this.warehouseWarMap?.courseSpec.spawnPosition ??
           this.towerMap?.courseSpec.spawnPosition ??
           this._playerPos;
         const yaw =
           this.hotelMap?.spawnYaw ??
           this.cityscapeMap?.courseSpec.spawnYawRad ??
           this.warehouseMap?.courseSpec.spawnYawRad ??
+          this.warehouseWarMap?.courseSpec.spawnYawRad ??
           this.towerMap?.courseSpec.spawnYawRad ??
           0;
         this.player.setPoseForVerification(sp.x, sp.y, sp.z, yaw, 0);
@@ -1146,8 +1329,115 @@ export class WallRunEngine {
     }
     if (autoStartWaves) {
       this.demo2Director.begin();
+      if (isWarehouseWar && this.warehouseWarMap && this.warehouseWarDirector) {
+        this.warehouseWarDirector.populateCurrentFloor(this.warehouseWarMap);
+        this._wwFloorPopulatedOnStart = true;
+      }
     }
     this.onDemoHud?.(this.demo2Director.getHudState());
+
+    if (isWarehouseWar && this.warehouseWarMap && typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__warehouseWarDebug = {
+        getState: () => ({
+          fps: this.liveFps,
+          frameMs: this.liveFrameMs,
+          playerPos: { x: this._playerPos.x, y: this._playerPos.y, z: this._playerPos.z },
+          playerState: this.player.getState(),
+          parkourExt: this.player.getParkourExtensionState(),
+          parkourAnim: {
+            parkourState: this._parkourState.parkourState,
+            ledgeBlend: this._parkourState.ledgeBlend,
+            ledgeClimbProgress01: this._parkourState.ledgeClimbProgress01,
+            stepUpBlend: this._parkourState.stepUpBlend,
+            stepUpProgress01: this._parkourState.stepUpProgress01,
+            vaultBlend: this._parkourState.vaultBlend,
+            vaultProgress01: this._parkourState.vaultProgress01,
+            hasPkLeftHandPose: this._parkourState.hasPkLeftHandPose,
+            hasPkStepUpHandPose: this._parkourState.hasPkStepUpHandPose,
+            hasPkRightHandPose: this._parkourState.hasPkRightHandPose,
+          },
+          war: this.warehouseWarDirector?.getHudSnapshot() ?? null,
+          zombies: this.zombies?.agents.map((z) => ({
+            key: z.key ?? `zombie_${z.id}`,
+            x: z.x,
+            y: z.y,
+            z: z.z,
+            hp: z.hp,
+            maxHp: z.maxHp,
+            alive: z.alive,
+            isJuggernaut: Boolean(z.isJuggernaut),
+          })) ?? [],
+          shooters: this.shooters?.agents.map((s) => ({
+            key: s.key,
+            x: s.x,
+            y: s.y,
+            z: s.z,
+            hp: s.hp,
+            alive: s.alive,
+            behavior: s.behavior,
+          })) ?? [],
+          mountTestCrate: this.warehouseWarMap?.mountTestCrate ?? null,
+          wallRunWall: this.warehouseWarMap?.wallRunWall ?? null,
+        }),
+        startFight: () => this.startFight(),
+        beginViaGamepadPath: () => {
+          this.demo2Director?.begin();
+        },
+        triggerSmoke: () => this.demo2Director?.tryStartSmoke() ?? false,
+        getSmokeState: () => this.demo2Director?.getSmokeRenderState() ?? null,
+        damagePlayer: (amount: number) => this.demo2Director?.applyPlayerDamage(amount),
+        getHealth: () => this.demo2Director?.getPlayerHealth() ?? 0,
+        triggerHide: () => (this.coverState.active ? (this.exitCover(), false) : this.tryEnterHideBehindClosestObject()),
+        getCoverState: () => ({
+          active: this.coverState.active,
+          near: this.coverContextNear,
+          isLowCover: this.coverState.isLowCover,
+          peekEdgeSign: this.coverState.peekEdgeSign,
+          peekOverTop: this.coverState.peekOverTop,
+          lean01: this.coverState.lean01,
+          hide01: this.coverState.hide01,
+          hideX: this.coverState.hideX,
+          hideZ: this.coverState.hideZ,
+        }),
+        triggerBloodSplatter: (intensity = 0.65) =>
+          this.demo2Director?.triggerCameraBloodSplatter(intensity),
+        testFireShake: (weaponId: PlayerWeaponId = 'rustShotgun') => {
+          this.player.applyWeaponFireShake(weaponId, 0);
+        },
+        unlockAudio: () => {
+          this.audio.unlock();
+          arenaAudio.unlock();
+        },
+        testPlayerGunshot: (weaponId: PlayerWeaponId = 'retroSmg') => {
+          arenaAudio.unlock();
+          const prof = mapWeaponIdToGunshotProfile(weaponId);
+          return prof ? arenaAudio.playGunshot(prof, 0) : false;
+        },
+        setPose: (x: number, y: number, z: number, yaw: number, pitch = 0) => {
+          this.player.setPoseForVerification(x, y, z, yaw, pitch);
+          this.player.update(0.001);
+          this._playerPos.set(x, y, z);
+        },
+        setWarMode: (mode: 'three_way_war' | 'team_up_player') => {
+          this.warehouseWarDirector?.setWarMode(mode);
+        },
+        clearFloor: () => {
+          this.warehouseWarDirector?.clearFloorEnemies();
+        },
+        activateElevator: (force = false) => {
+          return this.warehouseWarDirector?.tryActivateElevator(this._playerPos, force) ?? false;
+        },
+        loadFloorDirect: async (floor: WarehouseWarFloorNumber) => {
+          await this.swapWarehouseWarFloorAsync(floor);
+        },
+        healPlayer: () => {
+          this.demo2Director?.healPlayer(100);
+        },
+        selectSlot: (slot: number) => {
+          this.demo2Director?.selectSlot(slot);
+        },
+      };
+    }
 
     if (isHotel && this.hotelMap && typeof window !== 'undefined') {
       (window as unknown as Record<string, unknown>).__hotelDebug = {
@@ -1275,6 +1565,24 @@ export class WallRunEngine {
     this.mountDemo2World(mapId, autoStartWaves);
   }
 
+  private triggerHitCameraBloodSplatter(
+    shooterPos: THREE.Vector3,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    damage: number,
+  ): void {
+    const dist = Math.hypot(targetX - shooterPos.x, targetY - shooterPos.y, targetZ - shooterPos.z);
+    // Smooth outer-edge lens blood splatter from close up through moderate range (<= 7.5m)
+    if (dist <= 7.5) {
+      const range01 = THREE.MathUtils.clamp(1 - (dist - 1.2) / 6.3, 0, 1);
+      const smoothRange = range01 * range01 * (3 - 2 * range01);
+      const dmgBoost = THREE.MathUtils.clamp(damage / 55, 0.75, 1.22);
+      const intensity = (0.20 + smoothRange * 0.46) * dmgBoost;
+      this.demo2Director?.triggerCameraBloodSplatter(intensity);
+    }
+  }
+
   private handleDemoHit(
     agentId: string,
     damage: number,
@@ -1289,6 +1597,12 @@ export class WallRunEngine {
       const target = this.shooters?.agents.find((a) => a.key === agentId);
       const wasAlive = Boolean(target && target.alive && !target.dying);
       this.shooters?.applyDamage(agentId, damage, shooterPos, hitPoint);
+      if (target) {
+        const hx = hitPoint ? hitPoint.x : target.x;
+        const hy = hitPoint ? hitPoint.y : target.y + 1.15;
+        const hz = hitPoint ? hitPoint.z : target.z;
+        this.triggerHitCameraBloodSplatter(shooterPos, hx, hy, hz, damage);
+      }
       if (wasAlive && target && (!target.alive || target.dying)) {
         this.economy?.recordFactionKill(target.faction, true);
         this.cityscapeActors?.notifyChaos(target.x, target.z, 26);
@@ -1312,7 +1626,16 @@ export class WallRunEngine {
       this.vehicles?.damageSnatchStruggle(damage);
       return;
     }
+    const zTarget = this.zombies?.agents.find(
+      (z) => z.key === agentId || `zombie_${z.id}` === agentId,
+    );
     this.zombies?.applyDamage(agentId, damage, shooterPos, hitPoint);
+    if (zTarget) {
+      const hx = hitPoint ? hitPoint.x : zTarget.x;
+      const hy = hitPoint ? hitPoint.y : zTarget.y + 1.15;
+      const hz = hitPoint ? hitPoint.z : zTarget.z;
+      this.triggerHitCameraBloodSplatter(shooterPos, hx, hy, hz, damage);
+    }
   }
 
   private collectExtraMeleeTargets(): Array<{ agentId: string; x: number; z: number }> {
@@ -1360,9 +1683,11 @@ export class WallRunEngine {
         ? this.cityscapeMap.worldRayTargets
         : this.warehouseMap
           ? this.warehouseMap.worldRayTargets
-          : this.towerMap
-            ? this.towerMap.worldRayTargets
-            : this.demo2Room?.worldRayTargets;
+          : this.warehouseWarMap
+            ? this.warehouseWarMap.worldRayTargets
+            : this.towerMap
+              ? this.towerMap.worldRayTargets
+              : this.demo2Room?.worldRayTargets;
     if (wTargets) {
       for (let i = 0; i < wTargets.length; i++) out.push(wTargets[i]);
     }
@@ -1371,26 +1696,33 @@ export class WallRunEngine {
 
   private emitKitSound(ev: PlayerSoundEventPayload) {
     this.audio.unlock();
-    this.audio.handleSoundEvent(ev);
+    arenaAudio.unlock();
+
+    // Real recorded gunfire & weapon acoustics on ALL maps — never layer fake synth shots over real WAVs!
+    if (ev.event === 'fire') {
+      const prof = mapWeaponIdToGunshotProfile(ev.weaponId);
+      const playedReal = prof ? arenaAudio.playGunshot(prof, 0) : false;
+      if (!playedReal) {
+        this.audio.handleSoundEvent(ev);
+      }
+    } else if (ev.event === 'pump') {
+      arenaAudio.play('pump_rack', 0);
+    } else if (ev.event === 'dry_fire') {
+      arenaAudio.play('dry_fire', 0);
+    } else if (ev.event === 'swing') {
+      arenaAudio.playGunshot('sword_swing', 0);
+    } else if (ev.event === 'blade_hit') {
+      arenaAudio.playGunshot('sword_hit', 0);
+    } else {
+      this.audio.handleSoundEvent(ev);
+    }
 
     if (this.mapId === 'hotel') {
       if (ev.event === 'fire') {
-        const prof = mapWeaponIdToGunshotProfile(ev.weaponId);
-        if (prof) {
-          arenaAudio.playGunshot(prof, 0);
-        }
         this.hotelDirector?.onPlayerFiredShot(this._playerPos);
-      } else if (ev.event === 'swing') {
-        arenaAudio.playGunshot('sword_swing', 0);
-      } else if (ev.event === 'blade_hit') {
-        arenaAudio.playGunshot('sword_hit', 0);
       }
     } else if (this.mapId === 'cityscape') {
       if (ev.event === 'fire') {
-        const prof = mapWeaponIdToGunshotProfile(ev.weaponId);
-        if (prof) {
-          arenaAudio.playGunshot(prof, 0);
-        }
         this.vehicles?.notifyGunfire(this._playerPos.x, this._playerPos.y, this._playerPos.z);
         this.cityscapeActors?.notifyChaos(this._playerPos.x, this._playerPos.z, 26);
         this.cityscapeAi?.addHeat(2.2);
@@ -1400,20 +1732,72 @@ export class WallRunEngine {
           this.vehicles?.damageSnatchStruggle(28);
         }
       } else if (ev.event === 'swing') {
-        arenaAudio.playGunshot('sword_swing', 0);
         const snatch = this.vehicles?.getSnatchVanStatus();
         if (snatch?.struggleActive) {
           this.vehicles?.damageSnatchStruggle(42);
         }
-      } else if (ev.event === 'blade_hit') {
-        arenaAudio.playGunshot('sword_hit', 0);
       }
     }
 
-    if (ev.event === 'fire' && this.postBlur) {
-      const strength =
-        ev.weaponId === 'rustShotgun' ? 0.34 : ev.weaponId === 'pistol9mm' ? 0.16 : 0.22;
-      this.postBlur.triggerRecoilMicroSmear(strength);
+    if (ev.event === 'fire') {
+      // Crisp tactical firing camera recoil + Xbox controller dual-rumble vibration for intense feel without eye strain!
+      const adsBlend = this.demo2Director?.getAdsState().adsBlend ?? 0;
+      this.player.applyWeaponFireShake(ev.weaponId, adsBlend);
+      if (ev.weaponId === 'rustShotgun') {
+        this.triggerControllerRumble(0.95, 0.72, 130);
+      } else if (ev.weaponId === 'pistol9mm') {
+        this.triggerControllerRumble(0.58, 0.42, 65);
+      } else {
+        this.triggerControllerRumble(0.54, 0.38, 58);
+      }
+      if (this.postBlur) {
+        const strength =
+          ev.weaponId === 'rustShotgun' ? 0.32 : ev.weaponId === 'pistol9mm' ? 0.16 : 0.20;
+        this.postBlur.triggerRecoilMicroSmear(strength);
+      }
+    } else if (ev.event === 'pump' || ev.event === 'reload_end') {
+      this.triggerControllerRumble(0.28, 0.22, 50);
+    }
+  }
+
+  /** Fires Xbox/WebGamepad dual-rumble haptic feedback safely on any connected controller. */
+  private triggerControllerRumble(
+    strongMagnitude: number,
+    weakMagnitude: number,
+    durationMs: number,
+  ) {
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+    const pads = navigator.getGamepads();
+    for (const p of pads) {
+      if (!p || !p.connected) continue;
+      const actuator = (
+        p as Gamepad & {
+          vibrationActuator?: {
+            playEffect?: (
+              type: string,
+              params: {
+                startDelay: number;
+                duration: number;
+                weakMagnitude: number;
+                strongMagnitude: number;
+              },
+            ) => Promise<string>;
+          };
+        }
+      ).vibrationActuator;
+      if (actuator && typeof actuator.playEffect === 'function') {
+        try {
+          void actuator.playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: Math.max(20, Math.round(durationMs)),
+            weakMagnitude: THREE.MathUtils.clamp(weakMagnitude, 0, 1),
+            strongMagnitude: THREE.MathUtils.clamp(strongMagnitude, 0, 1),
+          });
+        } catch {
+          // ignore unsupported rumble effect
+        }
+      }
+      break;
     }
   }
 
@@ -1423,7 +1807,9 @@ export class WallRunEngine {
         ? 'rustShotgun'
         : weaponId === 'full_auto_carbine'
           ? 'rustSmg'
-          : 'retroSmg';
+          : (weaponId as string) === 'futuristic'
+            ? 'futuristic'
+            : 'retroSmg';
     const intensity =
       event === 'fire'
         ? weaponId === 'pump_shotgun'
@@ -1573,156 +1959,407 @@ export class WallRunEngine {
     });
   }
 
-  // ============ PLAYER COVER (warehouse) ============
-  // LB / Q takes the LEFT corner of a nearby cover box, RB / E the RIGHT.
-  // Holding AIM leans the camera past the edge — shots originate from the
-  // camera, so aimed fire genuinely clears the corner; releasing aim
-  // ducks back. Moving off, jumping, or the opposite bumper exits.
-  private coverCandidates(
-    cb: (stanceX: number, stanceZ: number, yaw: number, leanX: number, leanZ: number, cornerSide: -1 | 1) => boolean,
-  ): boolean {
-    if (!this.warehouseMap) return false;
+  // ============ TIGHT WALL-HUG COVER & PARALLEL-POV CORNER PEEK ============
+  // Pressing LB + RB simultaneously ONCE (or keyboard Q) when close (<= 1.65m) to a solid
+  // wall/crate/pillar locks the player tightly against the wall and turns their POV parallel
+  // to the wall they are hugging. You can slide right up to either edge of the wall without
+  // detaching; cover stays locked until you press LB + RB (or Q) again!
+  // Holding ADS (LT / RMB) glides smoothly to the closest edge, swings POV around the corner
+  // so you can aim freely & shoot, and pulls back tight & parallel when released.
+  private findClosestHideFace(maxDistM = 1.65): {
+    hideX: number;
+    hideZ: number;
+    faceCenterX: number;
+    faceCenterZ: number;
+    normalX: number;
+    normalZ: number;
+    tangentX: number;
+    tangentZ: number;
+    halfSpan: number;
+    boxTop: number;
+    isLowCover: boolean;
+    dist: number;
+  } | null {
+    const activeBoxes =
+      this.mapId === 'warehouse_war'
+        ? this.warehouseWarMap?.courseSpec.boxes
+        : this.mapId === 'warehouse'
+          ? this.warehouseMap?.courseSpec.boxes
+          : this.mapId === 'cityscape'
+            ? this.cityscapeMap?.courseSpec.boxes
+            : this.mapId === 'skyscraper'
+              ? this.towerMap?.courseSpec.boxes
+              : this.demo2Room?.courseSpec.boxes;
+    if (!activeBoxes) return null;
+
     const px = this._playerPos.x;
     const py = this._playerPos.y;
     const pz = this._playerPos.z;
-    for (const b of this.warehouseMap.coverBoxes) {
-      const top = b.center.y + b.halfExtents.y;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+    // Hug right against the collider face (playerRadiusM = 0.42)
+    const standoff = 0.425;
+
+    let best: {
+      hideX: number;
+      hideZ: number;
+      faceCenterX: number;
+      faceCenterZ: number;
+      normalX: number;
+      normalZ: number;
+      tangentX: number;
+      tangentZ: number;
+      halfSpan: number;
+      boxTop: number;
+      isLowCover: boolean;
+      dist: number;
+    } | null = null;
+
+    for (let i = 0; i < activeBoxes.length; i++) {
+      const b = activeBoxes[i];
       const base = b.center.y - b.halfExtents.y;
-      if (top < 0.9 || top > 1.55) continue;
-      if (Math.abs(base - py) > 0.6) continue;
+      const top = b.center.y + b.halfExtents.y;
+      const height = top - base;
+      // Allow hugging any solid wall, partition, pillar, shelf, desk, or crate on the current floor
+      if (height < 0.78) continue;
+      if (base > py + 0.65 || top < py + 0.78) continue;
       const hw = b.halfExtents.x;
       const hd = b.halfExtents.z;
-      if (hw >= hd) {
-        for (const sf of [-1, 1] as const) {
-          for (const se of [-1, 1] as const) {
-            const sx = b.center.x + se * (hw - 0.5);
-            const sz = b.center.z + sf * (hd + 0.42);
-            const cornerSide = (se * sf > 0 ? 1 : -1) as -1 | 1;
-            if (cb(sx, sz, Math.atan2(0, -sf), se, 0, cornerSide)) return true;
-          }
-        }
+      // Skip giant flat floor/ceiling slabs (very wide on BOTH axes)
+      if (hw > 11 && hd > 11) continue;
+
+      const minX = b.center.x - hw;
+      const maxX = b.center.x + hw;
+      const minZ = b.center.z - hd;
+      const maxZ = b.center.z + hd;
+      const clampedX = THREE.MathUtils.clamp(px, minX, maxX);
+      const clampedZ = THREE.MathUtils.clamp(pz, minZ, maxZ);
+      const dx = px - clampedX;
+      const dz = pz - clampedZ;
+      const edgeDist = Math.hypot(dx, dz);
+      if (!Number.isFinite(edgeDist) || edgeDist > maxDistM || edgeDist < 0.001) continue;
+
+      let nx = 0;
+      let nz = 0;
+      let tx = 1;
+      let tz = 0;
+      let fcx = b.center.x;
+      let fcz = b.center.z;
+      let halfSpan = hw;
+
+      if (Math.abs(dx) >= Math.abs(dz)) {
+        nx = dx >= 0 ? 1 : -1;
+        nz = 0;
+        tx = 0;
+        tz = 1;
+        fcx = nx > 0 ? maxX : minX;
+        fcz = b.center.z;
+        halfSpan = hd;
       } else {
-        for (const sf of [-1, 1] as const) {
-          for (const se of [-1, 1] as const) {
-            const sx = b.center.x + sf * (hw + 0.42);
-            const sz = b.center.z + se * (hd - 0.5);
-            const cornerSide = (-se * sf > 0 ? 1 : -1) as -1 | 1;
-            if (cb(sx, sz, Math.atan2(-sf, 0), 0, se, cornerSide)) return true;
-          }
-        }
+        nx = 0;
+        nz = dz >= 0 ? 1 : -1;
+        tx = 1;
+        tz = 0;
+        fcx = b.center.x;
+        fcz = nz > 0 ? maxZ : minZ;
+        halfSpan = hw;
+      }
+
+      const along = THREE.MathUtils.clamp(
+        (px - fcx) * tx + (pz - fcz) * tz,
+        -Math.max(0, halfSpan - 0.06),
+        Math.max(0, halfSpan - 0.06),
+      );
+      const hideX = fcx + nx * standoff + tx * along;
+      const hideZ = fcz + nz * standoff + tz * along;
+
+      if (!best || edgeDist < best.dist) {
+        best = {
+          hideX,
+          hideZ,
+          faceCenterX: fcx,
+          faceCenterZ: fcz,
+          normalX: nx,
+          normalZ: nz,
+          tangentX: tx,
+          tangentZ: tz,
+          halfSpan,
+          boxTop: top,
+          isLowCover: top - py <= 1.56,
+          dist: edgeDist,
+        };
       }
     }
-    return false;
+
+    return best;
   }
 
-  private tryEnterCover(side: -1 | 1): boolean {
-    if (!this.warehouseMap || !this.demo2Director?.isStarted() || this.demo2Director.isGameOver()) {
+  private tryEnterHideBehindClosestObject(): boolean {
+    if (!this.demo2Director?.isStarted() || this.demo2Director.isGameOver()) {
       return false;
     }
-    let found = false;
-    let bestD = 1.35;
-    let bx = 0;
-    let bz = 0;
-    let bYaw = 0;
-    let bLeanX = 0;
-    let bLeanZ = 0;
-    this.coverCandidates((sx, sz, yaw, leanX, leanZ, cornerSide) => {
-      if (cornerSide !== side) return false;
-      const d = Math.hypot(sx - this._playerPos.x, sz - this._playerPos.z);
-      if (d < bestD) {
-        bestD = d;
-        bx = sx;
-        bz = sz;
-        bYaw = yaw;
-        bLeanX = leanX;
-        bLeanZ = leanZ;
-        found = true;
-      }
-      return false;
-    });
-    if (!found) return false;
-    const floorY = this.warehouseMap.sampleFloorY(bx, this._playerPos.y, bz);
-    this.coverState.active = true;
-    this.coverState.side = side;
-    this.coverState.x = bx;
-    this.coverState.z = bz;
-    this.coverState.floorY = floorY;
-    this.coverState.leanDirX = bLeanX;
-    this.coverState.leanDirZ = bLeanZ;
-    this.player.teleportPose(bx, floorY, bz, bYaw, 0);
-    this.player.update(0.001);
-    this._prevPlayerX = bx;
-    this._prevPlayerZ = bz;
+    const candidate = this.findClosestHideFace(1.65);
+    if (!candidate) return false;
+
+    const cs = this.coverState;
+    cs.active = true;
+    cs.floorY = this._playerPos.y;
+    cs.faceCenterX = candidate.faceCenterX;
+    cs.faceCenterZ = candidate.faceCenterZ;
+    cs.normalX = candidate.normalX;
+    cs.normalZ = candidate.normalZ;
+    cs.tangentX = candidate.tangentX;
+    cs.tangentZ = candidate.tangentZ;
+    cs.halfSpan = candidate.halfSpan;
+    cs.boxTop = candidate.boxTop;
+    cs.isLowCover = candidate.isLowCover;
+    cs.hideX = candidate.hideX;
+    cs.hideZ = candidate.hideZ;
+    cs.x = candidate.hideX;
+    cs.z = candidate.hideZ;
+    const along =
+      (this._playerPos.x - cs.faceCenterX) * cs.tangentX +
+      (this._playerPos.z - cs.faceCenterZ) * cs.tangentZ;
+    // Prefer whichever corner edge the player is closest to; if centered, align with current look direction
+    if (Math.abs(along) > 0.14) {
+      cs.peekEdgeSign = along >= 0 ? 1 : -1;
+    } else {
+      const yaw = this.player.getState().yaw;
+      const lookX = -Math.sin(yaw);
+      const lookZ = -Math.cos(yaw);
+      cs.peekEdgeSign = lookX * cs.tangentX + lookZ * cs.tangentZ >= 0 ? 1 : -1;
+    }
+    cs.side = cs.peekEdgeSign;
+    // If barricade is shorter than the player, allow peeking OVER the top anywhere except right at the corner edge!
+    const distToEdge = Math.max(0, cs.halfSpan - Math.abs(along));
+    cs.peekOverTop = cs.isLowCover && distToEdge >= 0.32;
+    cs.leanDirX = cs.tangentX * cs.peekEdgeSign;
+    cs.leanDirZ = cs.tangentZ * cs.peekEdgeSign;
+    // Smoothly turn POV parallel to the wall as we hug into cover
+    cs.turnInTimer = 0.65;
+    cs.adsTurnTimer = 0;
+    cs.wasAdsPeeking = false;
     return true;
   }
 
   private exitCover() {
     this.coverState.active = false;
     this.coverState.side = 0;
+    this.coverState.turnInTimer = 0;
+    this.coverState.adsTurnTimer = 0;
+    this.coverState.wasAdsPeeking = false;
+    this.player.setCoverHidePose(0, 0);
   }
 
   private updateCover(dt: number) {
-    if (this.mapId !== 'warehouse' || !this.warehouseMap) {
+    const cs = this.coverState;
+    const inVehicle = Boolean(this.vehicles?.getActiveVehicle());
+    if (inVehicle || !this.demo2Director?.isStarted() || this.demo2Director.isGameOver()) {
+      if (cs.active) this.exitCover();
       this.coverContextNear = false;
+      this.demo2Director?.setCoverHudState(false, false);
       return;
     }
-    const cs = this.coverState;
-    // Context for the director's RB gate (RB = cover here, not smoke)
-    if (cs.active) {
-      this.coverContextNear = true;
-    } else {
-      let near = false;
-      this.coverCandidates((sx, sz) => {
-        if (Math.hypot(sx - this._playerPos.x, sz - this._playerPos.z) <= 1.35) {
-          near = true;
-          return true;
-        }
-        return false;
-      });
-      this.coverContextNear = near;
-    }
 
-    const pad =
-      typeof navigator !== 'undefined' ? (navigator.getGamepads?.()[0] ?? null) : null;
+    const nearCandidate = cs.active ? null : this.findClosestHideFace(1.65);
+    this.coverContextNear = cs.active || nearCandidate !== null;
+
+    // Poll first connected gamepad for simultaneous LB (4) + RB (5) chord!
+    const pads = typeof navigator !== 'undefined' ? navigator.getGamepads?.() : null;
+    let pad: Gamepad | null = null;
+    if (pads) {
+      for (const p of pads) {
+        if (p && p.connected) {
+          pad = p;
+          break;
+        }
+      }
+    }
     const lbDown = pad ? (pad.buttons[4]?.pressed ?? false) : false;
     const rbDown = pad ? (pad.buttons[5]?.pressed ?? false) : false;
-    const qDown = this._heldKeys.has('KeyQ');
-    const eDown = this._heldKeys.has('KeyE');
-    const pressLeft = (lbDown && !this._padCoverLbWas) || (qDown && !this._keyCoverQWas);
-    const pressRight = (rbDown && !this._padCoverRbWas) || (eDown && !this._keyCoverEWas);
+    const lbJust = lbDown && !this._padCoverLbWas;
+    const rbJust = rbDown && !this._padCoverRbWas;
     this._padCoverLbWas = lbDown;
     this._padCoverRbWas = rbDown;
-    this._keyCoverQWas = qDown;
-    this._keyCoverEWas = eDown;
 
-    if (pressLeft || pressRight) {
-      const side = (pressLeft ? -1 : 1) as -1 | 1;
-      if (cs.active && cs.side === side) {
+    if (lbJust) this._padCoverLbTimer = 0.18;
+    else if (this._padCoverLbTimer > 0) this._padCoverLbTimer = Math.max(0, this._padCoverLbTimer - dt);
+
+    if (rbJust) this._padCoverRbTimer = 0.18;
+    else if (this._padCoverRbTimer > 0) this._padCoverRbTimer = Math.max(0, this._padCoverRbTimer - dt);
+
+    const bothHeldNow = lbDown && rbDown;
+    const chordHit =
+      bothHeldNow &&
+      !this._padCoverChordConsumed &&
+      (lbJust || rbJust || this._padCoverLbTimer > 0 || this._padCoverRbTimer > 0);
+    if (!bothHeldNow) {
+      this._padCoverChordConsumed = false;
+    }
+
+    const qDown = this._heldKeys.has('KeyQ');
+    const qJust = qDown && !this._keyCoverQWas;
+    this._keyCoverQWas = qDown;
+
+    // Toggle cover strictly by pressing LB + RB (or Q) once to enter, and again to exit!
+    if (chordHit || qJust) {
+      if (chordHit) {
+        this._padCoverChordConsumed = true;
+        this._padCoverLbTimer = 0;
+        this._padCoverRbTimer = 0;
+      }
+      if (cs.active) {
         this.exitCover();
-      } else if (!this.tryEnterCover(side)) {
-        if (cs.active) this.exitCover();
+      } else {
+        this.tryEnterHideBehindClosestObject();
       }
     }
 
     if (cs.active) {
-      const moved = Math.hypot(this._playerPos.x - cs.x, this._playerPos.z - cs.z);
-      if (
-        moved > 1.5 ||
-        this._playerPos.y > cs.floorY + 0.5 ||
-        !this.demo2Director?.isStarted() ||
-        this.demo2Director.isGameOver()
-      ) {
-        this.exitCover();
+      const pSt = this.player.getState();
+      const adsBlend = this.demo2Director.getAdsState().adsBlend;
+      const isAdsPeeking = adsBlend > 0.14;
+      const standoff = 0.425;
+
+      // Project player strictly along the wall face — you can slide smoothly all the way
+      // to either edge of the wall, and it NEVER lets you slip off or detach until LB+RB is pressed again!
+      const rawAlong =
+        (this._playerPos.x - cs.faceCenterX) * cs.tangentX +
+        (this._playerPos.z - cs.faceCenterZ) * cs.tangentZ;
+      const maxAlong = Math.max(0, cs.halfSpan - 0.05);
+      const clampedAlong = THREE.MathUtils.clamp(rawAlong, -maxAlong, maxAlong);
+
+      if (!isAdsPeeking) {
+        // Just released ADS? Smoothly turn POV back parallel to the wall!
+        if (cs.wasAdsPeeking) {
+          cs.wasAdsPeeking = false;
+          cs.turnInTimer = 0.55;
+        }
+        cs.hideX = cs.faceCenterX + cs.normalX * standoff + cs.tangentX * clampedAlong;
+        cs.hideZ = cs.faceCenterZ + cs.normalZ * standoff + cs.tangentZ * clampedAlong;
+        // Pick whichever edge the player is closest to (or moving toward)
+        if (Math.abs(clampedAlong) > 0.08) {
+          const nextSign: -1 | 1 = clampedAlong >= 0 ? 1 : -1;
+          if (nextSign !== cs.peekEdgeSign) {
+            cs.peekEdgeSign = nextSign;
+            cs.turnInTimer = Math.max(cs.turnInTimer, 0.38);
+          }
+        }
+        cs.side = cs.peekEdgeSign;
+        // Shorter-than-player barricades allow peeking right OVER the top (unless slid right up to the corner edge!)
+        const distToEdge = Math.max(0, cs.halfSpan - Math.abs(clampedAlong));
+        cs.peekOverTop = cs.isLowCover && distToEdge >= 0.32;
+      } else if (!cs.wasAdsPeeking) {
+        // Just pressed ADS! Begin smooth turn-out around the corner (or over the top) to face past the barricade
+        cs.wasAdsPeeking = true;
+        cs.adsTurnTimer = 0.28;
+      }
+
+      // Compute exact locked feet position:
+      // - Tucked: hugs tight against the wall at `standoff` and clamped to `[-maxAlong, +maxAlong]`
+      // - Holding ADS: glides smoothly to the closest edge if peeking around corner, or stays in place if peeking over top!
+      const edgeAlong = cs.peekEdgeSign * maxAlong;
+      const cornerTargetX = cs.faceCenterX + cs.normalX * standoff + cs.tangentX * edgeAlong;
+      const cornerTargetZ = cs.faceCenterZ + cs.normalZ * standoff + cs.tangentZ * edgeAlong;
+
+      const adsSmooth = THREE.MathUtils.smoothstep(adsBlend, 0.14, 0.88);
+      const targetFeetX =
+        isAdsPeeking && !cs.peekOverTop
+          ? THREE.MathUtils.lerp(cs.hideX, cornerTargetX, adsSmooth)
+          : cs.hideX;
+      const targetFeetZ =
+        isAdsPeeking && !cs.peekOverTop
+          ? THREE.MathUtils.lerp(cs.hideZ, cornerTargetZ, adsSmooth)
+          : cs.hideZ;
+
+      // Always keep feet locked tightly to the wall rail (high stiffness perpendicular & at edges)
+      this.player.nudgeFeetToward(targetFeetX, targetFeetZ, isAdsPeeking ? 14.0 : 18.0, dt);
+      this._playerPos.copy(this.player.getState().position);
+
+      // Turn POV parallel to the wall while hugging cover, and turn around the corner when ADS peeking!
+      const parX = cs.tangentX * cs.peekEdgeSign;
+      const parZ = cs.tangentZ * cs.peekEdgeSign;
+      // Angle ~10° away from flat wall so you look cleanly down the wall toward the corner edge
+      const parallelLookX = parX * 0.985 + cs.normalX * 0.17;
+      const parallelLookZ = parZ * 0.985 + cs.normalZ * 0.17;
+      const parallelYaw = Math.atan2(-parallelLookX, -parallelLookZ);
+      // Outward look past the wall away from the player's side is (-normalX, -normalZ)
+      const outCornerYaw = Math.atan2(cs.normalX, cs.normalZ);
+
+      if (isAdsPeeking) {
+        if (cs.adsTurnTimer > 0) {
+          cs.adsTurnTimer = Math.max(0, cs.adsTurnTimer - dt);
+          this.player.guideYawToward(outCornerYaw, 10.5, dt);
+        }
+      } else {
+        if (cs.turnInTimer > 0) {
+          cs.turnInTimer = Math.max(0, cs.turnInTimer - dt);
+          this.player.guideYawToward(parallelYaw, 10.0, dt);
+        } else {
+          // Gently keep POV from staring directly into the wall brick while allowing free look along/away from wall
+          const curYaw = this.player.getState().yaw;
+          const lookX = -Math.sin(curYaw);
+          const lookZ = -Math.cos(curYaw);
+          const intoWallDot = -(lookX * cs.normalX + lookZ * cs.normalZ);
+          if (intoWallDot > 0.35) {
+            this.player.guideYawToward(parallelYaw, 6.5, dt);
+          }
+        }
+      }
+
+      // Compute tactile shoulder-hug roll (pressing shoulder into the wall while tucked, leaning out on ADS)
+      const camYaw = this.player.getState().yaw;
+      const camRightX = Math.cos(camYaw);
+      const camRightZ = -Math.sin(camYaw);
+      // Wall is on the side of (-normalX, -normalZ); determine if wall is to camera-left or camera-right
+      const wallRightDot = -(cs.normalX * camRightX + cs.normalZ * camRightZ);
+      const hugShoulderRoll = -Math.sign(wallRightDot || cs.peekEdgeSign) * 0.085 * (1 - cs.lean01);
+      const peekRightAlign = parX * camRightX + parZ * camRightZ;
+      const adsPeekRoll = cs.peekOverTop
+        ? 0
+        : -Math.sign(peekRightAlign || cs.peekEdgeSign) * 0.085 * cs.lean01;
+      const totalRoll = hugShoulderRoll + adsPeekRoll;
+
+      // Drop eye stance low when behind low cover; keep compact combat hunch against tall walls
+      const crouchHideWeight = cs.isLowCover
+        ? cs.peekOverTop
+          ? 1 - cs.lean01 * 0.90
+          : 0.92 - cs.lean01 * 0.22
+        : 0.38 * (1 - cs.lean01 * 0.45);
+      this.player.setCoverHidePose(crouchHideWeight, totalRoll);
+
+      cs.leanDirX = parX;
+      cs.leanDirZ = parZ;
+    } else {
+      this.player.setCoverHidePose(0, 0);
+    }
+
+    const hideTarget = cs.active ? 1 : 0;
+    const adsTarget = cs.active ? (this.demo2Director?.getAdsState().adsBlend ?? 0) : 0;
+    cs.hide01 = THREE.MathUtils.damp(cs.hide01, hideTarget, 11, dt);
+    cs.lean01 = THREE.MathUtils.damp(cs.lean01, adsTarget, 12, dt);
+
+    if (cs.hide01 > 0.01) {
+      // Pull camera tightly INWARD against the wall surface while tucked (really hugs the wall!)
+      const tightHugPull = cs.hide01 * (1 - cs.lean01) * 0.19;
+      this.camera.position.x -= cs.normalX * tightHugPull;
+      this.camera.position.z -= cs.normalZ * tightHugPull;
+
+      if (cs.lean01 > 0.01) {
+        if (cs.peekOverTop) {
+          // Rise just enough over the short barricade rim to clear eyes & barrel cleanly (subtle, tight!)
+          this.camera.position.y += 0.24 * cs.lean01;
+          this.camera.position.x -= cs.normalX * 0.08 * cs.lean01;
+          this.camera.position.z -= cs.normalZ * 0.08 * cs.lean01;
+        } else {
+          // Tight half-head tactical corner peek (don't expose full body past the edge!)
+          this.camera.position.x += (cs.leanDirX * 0.30 - cs.normalX * 0.08) * cs.lean01;
+          this.camera.position.z += (cs.leanDirZ * 0.30 - cs.normalZ * 0.08) * cs.lean01;
+          this.camera.position.y += (cs.isLowCover ? 0.06 : -0.02) * cs.lean01;
+        }
       }
     }
 
-    const adsTarget = cs.active ? (this.demo2Director?.getAdsState().adsBlend ?? 0) : 0;
-    cs.lean01 += (adsTarget - cs.lean01) * Math.min(1, dt * 11);
-    if (cs.active && cs.lean01 > 0.02) {
-      this.camera.position.x += cs.leanDirX * 0.62 * cs.lean01;
-      this.camera.position.z += cs.leanDirZ * 0.62 * cs.lean01;
-      this.camera.position.y -= 0.05 * cs.lean01;
-    }
+    this.demo2Director?.setCoverHudState(cs.active, this.coverContextNear);
   }
 
   private tryTriggerContextualMelee(): boolean {
@@ -1771,6 +2408,7 @@ export class WallRunEngine {
     const col =
       this.cityscapeMap?.collisionWorld ??
       this.warehouseMap?.collisionWorld ??
+      this.warehouseWarMap?.collisionWorld ??
       this.towerMap?.collisionWorld ??
       this.demo2Room?.collisionWorld;
 
@@ -2125,6 +2763,7 @@ export class WallRunEngine {
 
   private unlockAudio = () => {
     this.audio.unlock();
+    arenaAudio.unlock();
   };
 
   private onResize = () => {
@@ -2238,7 +2877,10 @@ export class WallRunEngine {
       pk.pkLeftHandWorldQuat.copy(ext.leftHandWorldQuat);
       pk.pkLeftElbowRot.copy(ext.leftElbowRot);
       pk.hasPkStepUpHandPose = true;
-      pk.hasPkLeftHandPose = false;
+      // FIX (Lotty playtest): Existing Hands Engine mount animation requires
+      // hasPkLeftHandPose = true so applyFreeHandParkourClimb drives the free
+      // left hand onto the crate/ledge while lockRightHandOnGrip keeps the gun hand on grip!
+      pk.hasPkLeftHandPose = true;
       pk.hasPkRightHandPose = false;
     } else {
       pk.hasPkLeftHandPose = false;
@@ -2485,10 +3127,14 @@ export class WallRunEngine {
             const curStance = this.player.getStance();
             this.demo2Director.setStance(curStance);
 
-            // RS click (gamepad button 11) contextual melee
+            // RS click (gamepad button 11): contextual melee when an enemy is in range,
+            // otherwise toggles persistent sprint latch so player stays sprinting without holding!
             const padMeleeDown = pad ? (pad.buttons[11]?.pressed ?? false) : false;
             if (padMeleeDown && !this._padMeleeWas && fightStarted) {
-              this.tryTriggerContextualMelee();
+              const didMelee = this.tryTriggerContextualMelee();
+              if (!didMelee) {
+                this.player.toggleGamepadSprintLatch();
+              }
             }
             this._padMeleeWas = padMeleeDown;
 
@@ -3111,20 +3757,170 @@ export class WallRunEngine {
               onVehicleHit: () => {},
             });
           }
+          // 6c. Multi-Floor Warehouse War (3-way faction war + balcony posts + elevator gate)
+          const isWarehouseWar = this.mapId === 'warehouse_war';
+          if (isWarehouseWar && this.warehouseWarMap && this.warehouseWarDirector) {
+            // CRITICAL FIX: Always populate Floor 1 the instant fightStarted flips true —
+            // even when started via Xbox gamepad A/Start inside Demo2Director (which bypasses startFight())!
+            if (!this._wwFloorPopulatedOnStart) {
+              this._wwFloorPopulatedOnStart = true;
+              this.warehouseWarDirector.populateCurrentFloor(this.warehouseWarMap);
+            }
+            const pad =
+              typeof navigator !== 'undefined' ? (navigator.getGamepads?.()[0] ?? null) : null;
+            const interactDown =
+              this._heldKeys.has('KeyE') || Boolean(pad && pad.buttons[2]?.pressed);
+            const interactPressed = interactDown && !this._wwInteractWas;
+            this._wwInteractWas = interactDown;
+
+            this.warehouseWarDirector.update(dt, this._playerPos, interactPressed);
+            const wwSnap = this.warehouseWarDirector.getHudSnapshot();
+            const wwMode = wwSnap.warMode;
+
+            // Populate zero-allocation faction target arrays for 3-way war
+            this._wwZombieTargetsActive.length = 0;
+            if (this.zombies && wwMode === 'three_way_war') {
+              let slot = 0;
+              for (let i = 0; i < this.zombies.agents.length; i++) {
+                const zg = this.zombies.agents[i];
+                if (!zg.alive || zg.dying || !zg.rayTarget) continue;
+                const zKey = zg.key ?? `zombie_${zg.id}`;
+                let rec = this._wwZombieTargetsPool[slot];
+                if (!rec) {
+                  rec = {
+                    key: zKey,
+                    x: zg.x,
+                    y: zg.y,
+                    z: zg.z,
+                    rayTarget: zg.rayTarget,
+                    isJuggernaut: zg.isJuggernaut,
+                  };
+                  this._wwZombieTargetsPool[slot] = rec;
+                } else {
+                  rec.key = zKey;
+                  rec.x = zg.x;
+                  rec.y = zg.y;
+                  rec.z = zg.z;
+                  rec.rayTarget = zg.rayTarget;
+                  rec.isJuggernaut = zg.isJuggernaut;
+                }
+                this._wwZombieTargetsActive.push(rec);
+                slot++;
+              }
+            }
+
+            this._wwShooterTargetsActive.length = 0;
+            if (this.shooters && wwMode === 'three_way_war') {
+              let slot = 0;
+              for (let i = 0; i < this.shooters.agents.length; i++) {
+                const sh = this.shooters.agents[i];
+                if (!sh.alive || sh.dying) continue;
+                let rec = this._wwShooterTargetsPool[slot];
+                if (!rec) {
+                  rec = { key: sh.key, x: sh.x, y: sh.y, z: sh.z };
+                  this._wwShooterTargetsPool[slot] = rec;
+                } else {
+                  rec.key = sh.key;
+                  rec.x = sh.x;
+                  rec.y = sh.y;
+                  rec.z = sh.z;
+                }
+                this._wwShooterTargetsActive.push(rec);
+                slot++;
+              }
+            }
+
+            if (this.shooters) {
+              const shooterStance = this.player.getStance();
+              const playerEyeY =
+                this._playerPos.y +
+                (shooterStance === 'crawl' ? 0.44 : shooterStance === 'crouch' ? 1.02 : 1.56);
+              if (dt > 0.0001) {
+                const vx = (this._playerPos.x - this._prevPlayerX) / dt;
+                const vz = (this._playerPos.z - this._prevPlayerZ) / dt;
+                const vl = Math.hypot(vx, vz);
+                const vScale = vl > 12 ? 12 / vl : 1;
+                this._playerVelX = vx * vScale;
+                this._playerVelZ = vz * vScale;
+              }
+              this.shooters.update(dt, this.elapsedSec, {
+                playerPos: this._playerPos,
+                playerEyeY,
+                playerStance: shooterStance,
+                playerVelXZ: { x: this._playerVelX, z: this._playerVelZ },
+                playerExposedOnWall: false,
+                playerInInterior: false,
+                inVehicle: false,
+                vehicleBounds: null,
+                vehicleRayId: null,
+                zombieTargets: this._wwZombieTargetsActive,
+                warMode: wwMode,
+                holdPostYMin: 3.4,
+                getFloorY: (x, curY, z) => this.warehouseWarMap!.sampleFloorY(x, curY, z),
+                isFactionHostile: () => true,
+                sniperPerches: [],
+                coverPoints: this.warehouseWarMap.coverPoints,
+                onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
+                onVehicleHit: () => {},
+                onZombieHit: (zKey, dmg, shooterPos, hitPt) => {
+                  const target = this.zombies?.agents.find(
+                    (z) => (z.key ?? `zombie_${z.id}`) === zKey,
+                  );
+                  const wasAlive = Boolean(target && target.alive && !target.dying);
+                  this.zombies?.applyDamage(zKey, dmg, shooterPos, hitPt);
+                  const killed = Boolean(wasAlive && target && (!target.alive || target.dying));
+                  this.warehouseWarDirector?.recordFactionHit(killed);
+                },
+              });
+            }
+
+            this.demo2Director.setWarehouseWarOverlayState(wwSnap);
+          }
+
           this._prevPlayerX = this._playerPos.x;
           this._prevPlayerZ = this._playerPos.z;
 
-          // 7. Update Zombies
+          // 7. Update Zombies (supports 3-way faction war & Juggernaut stomp tremor)
           this.zombies?.update(dt, this.elapsedSec, {
             pos: this._playerPos,
             inVehicle: Boolean(this.vehicles?.getActiveVehicle()),
             speedKmh: this._walkSpeedKmh,
+            hostileTargets:
+              isWarehouseWar ? this._wwShooterTargetsActive : undefined,
+            warMode:
+              isWarehouseWar && this.warehouseWarDirector
+                ? this.warehouseWarDirector.getWarMode()
+                : undefined,
             isAgentAwake:
               isHotel && this.hotelDirector
                 ? (ag) => this.hotelDirector!.isWorldYAwake(ag.y)
                 : undefined,
             onPlayerHit: (dmg) => {
               this.demo2Director?.applyPlayerDamage(dmg);
+            },
+            onHostileTargetHit: isWarehouseWar
+              ? (targetKey, dmg, attackerPos) => {
+                  const target = this.shooters?.agents.find((s) => s.key === targetKey);
+                  const wasAlive = Boolean(target && target.alive && !target.dying);
+                  this.shooters?.applyDamage(targetKey, dmg, attackerPos);
+                  const killed = Boolean(wasAlive && target && (!target.alive || target.dying));
+                  this.warehouseWarDirector?.recordFactionHit(killed);
+                }
+              : undefined,
+            onJuggernautStomp: (distM) => {
+              const strength = THREE.MathUtils.clamp(1 - distM / 18, 0, 1);
+              if (strength > 0.05) {
+                this._hitJoltPitch = THREE.MathUtils.clamp(
+                  this._hitJoltPitch - 0.022 * strength,
+                  -0.08,
+                  0.04,
+                );
+                this._hitJoltRoll = THREE.MathUtils.clamp(
+                  this._hitJoltRoll + (Math.random() < 0.5 ? -1 : 1) * 0.018 * strength,
+                  -0.08,
+                  0.08,
+                );
+              }
             },
           });
 
@@ -3186,8 +3982,20 @@ export class WallRunEngine {
                 ? { kind: 'trunk_store', label: nearbyPrompt.label, targetId: nearbyPrompt.carKey }
                 : rawEconPrompt;
 
+            if (this.mapId !== 'warehouse_war') {
+              this.demo2Director.setWarehouseWarOverlayState(null);
+            }
+            const wwPromptActive = Boolean(
+              this.mapId === 'warehouse_war' &&
+                this.warehouseWarDirector?.getHudSnapshot().elevatorUnlocked &&
+                this.warehouseWarDirector?.getHudSnapshot().promptLabel,
+            );
             this.demo2Director.setSuppressPadReload(
-              Boolean(displayContextPrompt && (defusePrompt || isTrunkProductPrompt || displayContextPrompt.kind !== 'trunk_store')),
+              wwPromptActive ||
+                Boolean(
+                  displayContextPrompt &&
+                    (defusePrompt || isTrunkProductPrompt || displayContextPrompt.kind !== 'trunk_store'),
+                ),
             );
 
             this.demo2Director.setVehicleHudState({
@@ -3261,6 +4069,8 @@ export class WallRunEngine {
         sm.ashTap01,
         sm.puffsLeft,
         sm.maxPuffs,
+        sm.cigBurn01,
+        sm.swapDip01,
       );
       this.weaponFxPool?.update(dt);
       this.course.update(dt, this.elapsedSec);
@@ -3332,7 +4142,18 @@ export class WallRunEngine {
 
   public startFight() {
     this.audio.unlock();
+    arenaAudio.unlock();
     this.demo2Director?.begin();
+    if (
+      this.mapId === 'warehouse_war' &&
+      this.warehouseWarMap &&
+      this.warehouseWarDirector &&
+      !this._wwFloorPopulatedOnStart
+    ) {
+      this._wwFloorPopulatedOnStart = true;
+      this.warehouseWarDirector.populateCurrentFloor(this.warehouseWarMap);
+      this.demo2Director?.setWarehouseWarOverlayState(this.warehouseWarDirector.getHudSnapshot());
+    }
     if (this.demo2Director) {
       this.onDemoHud?.(this.demo2Director.getHudState());
     }
@@ -3353,6 +4174,7 @@ export class WallRunEngine {
 
   public requestPointerLock() {
     this.audio.unlock();
+    arenaAudio.unlock();
     this.player.requestPointerLock();
   }
 
