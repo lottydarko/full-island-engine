@@ -54,7 +54,6 @@ function XboxIcon({ label, color }: { label: string; color: string }) {
 const GATE_MAP_LABELS: Record<DemoHudState['mapId'], string> = {
   warehouse_war: 'СКЛАД · ТРЁХСТОРОННЯЯ ВОЙНА',
   warehouse_horror: 'ТЁМНЫЙ СКЛАД · ЛИФТ',
-  hotel: 'ГОСТИНИЦА · НОМЕР 101',
   archive_hall: 'АРХИВ · ЗАЛ',
   cityscape: 'ГОРОД · РАЙОН',
   warehouse: 'СКЛАД · АРЕНА',
@@ -160,8 +159,6 @@ export function DemoOverlay({
           : 'bg-rose-700';
 
   const isCity = hud.mapId === 'cityscape';
-  const isHotel = hud.mapId === 'hotel';
-  const hotel = isHotel ? hud.hotel : null;
   const ww =
     hud.mapId === 'warehouse_war' || hud.mapId === 'warehouse_horror' ? hud.warehouseWar : null;
   const jugPct =
@@ -174,25 +171,6 @@ export function DemoOverlay({
   const packLeft = Number.isFinite(hud.cigarettePackLeft) ? hud.cigarettePackLeft : 0;
   const packSize = Number.isFinite(hud.cigarettePackSize) && hud.cigarettePackSize > 0 ? hud.cigarettePackSize : 7;
   const subtitleLine = hud.subtitleEn ?? hud.quipEn;
-
-  const hotelFloorLabel = hotel
-    ? hotel.currentFloor === 0
-      ? '0 · ФОЙЕ'
-      : hotel.currentFloor >= hotel.totalFloors
-        ? 'КРЫША'
-        : `${hotel.currentFloor} / ${hotel.totalFloors}`
-    : '';
-  const hotelWorkTitle = hotel
-    ? hotel.workStage === 'weigh'
-      ? 'ВЗВЕШИВАНИЕ · ВЕСЫ'
-      : hotel.workStage === 'bag'
-        ? 'ФАСОВКА · ПАКЕТЫ'
-        : hotel.workStage === 'count_supplier'
-          ? 'СЧЁТ · ДОЛЯ ПОСТАВЩИКА (СНАЧАЛА)'
-          : hotel.workStage === 'count_profit'
-            ? 'СЧЁТ · ТВОЯ ПРИБЫЛЬ'
-            : ''
-    : '';
 
   const bloodAlpha = Math.max(0, Math.min(0.78, hud.bloodSplatterAlpha ?? 0));
   const bloodDripPx = (hud.bloodSplatterDrip01 ?? 0) * 18;
@@ -308,82 +286,8 @@ export function DemoOverlay({
         </div>
       )}
 
-      {/* TOP-LEFT: THE HOTEL Soviet RED & WHITE architectural plaque OR Wave HUD */}
-      {hotel ? (
-        <div className="absolute top-5 left-6 flex items-stretch bg-[#101216]/88 border border-[#f4efe6]/30 shadow-xl">
-          <div className="w-2 bg-[#b91c1c]" />
-          <div className="px-3.5 py-2.5 flex flex-col gap-1 min-w-[248px]">
-            <div className="flex items-center justify-between gap-4 text-[10px] font-mono-hud tracking-[0.26em] text-[#d6d0c4]">
-              <span>★ ГОСТИНИЦА</span>
-              <span className="text-[#ef4444] font-bold">УР. {hotel.level}</span>
-            </div>
-            <div className="flex items-baseline justify-between gap-3">
-              <div className="text-xl font-black tracking-[0.18em] text-[#f4efe6]">
-                ЭТАЖ {hotelFloorLabel}
-              </div>
-              <div className="text-[11px] font-mono-hud tracking-[0.18em] text-[#d6d0c4]">
-                ДОМ · {hotel.homeRoomLabel}
-              </div>
-            </div>
-            <div className="h-[1px] bg-[#f4efe6]/20 my-0.5" />
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-hud tracking-wider">
-              <span className="text-[#f4efe6]">${hotel.cash}</span>
-              {hotel.supplierDebt > 0 && (
-                <span className="text-[#ef4444]">ДОЛГ ${hotel.supplierDebt}</span>
-              )}
-              <span className="text-[#d6d0c4]">СЫРЬЁ {hotel.rawGrams}г</span>
-              <span className="text-[#f4efe6]">ПАК. ×{hotel.baggies}</span>
-            </div>
-            <div className="flex items-center justify-between text-[10px] font-mono-hud tracking-[0.16em] text-[#d6d0c4]">
-              <span>
-                СДЕЛКИ {hotel.dealsCompleted}/{hotel.dealsTarget}
-              </span>
-              {hotel.inElevator && (
-                <span className="text-[#f4efe6]">ЛИФТ · ЭТ.{hotel.elevatorFloor ?? 0} [↑/↓]</span>
-              )}
-              {!hotel.inElevator && hotel.bodiesHidden > 0 && (
-                <span>В ШКАФАХ: {hotel.bodiesHidden}</span>
-              )}
-            </div>
-            <div
-              className={`mt-0.5 text-[11px] font-mono-hud tracking-[0.14em] ${
-                hotel.roofReady || hotel.phoneRinging || hotel.conciergeAlert || hotel.policeActive
-                  ? 'text-[#f4efe6] bg-[#b91c1c] px-2 py-0.5 font-bold'
-                  : 'text-[#e5dfd3]'
-              }`}
-            >
-              {hotel.roofReady
-                ? 'КРЫША · ВОДОНАПОРНАЯ БАШНЯ → СЛЕД. УРОВЕНЬ'
-                : hotel.phoneRinging
-                  ? `ЗВОНИТ ТЕЛЕФОН · НОМ. ${hotel.homeRoomLabel}`
-                  : hotel.carryKind === 'cocaine_bag'
-                    ? 'МЕШОК С ТОВАРОМ НА ПЛЕЧЕ → СТОЛ 101 · [G] БРОСИТЬ'
-                    : hotel.carryKind === 'body_bag'
-                      ? 'МЕШОК С ТЕЛОМ НА ПЛЕЧЕ → ШКАФ / ОКНО · [G] БРОСИТЬ'
-                      : hotel.carryKind === 'drag_body'
-                        ? 'ТАЩИШЬ ТЕЛО → [E] УПАКОВАТЬ · [G] БРОСИТЬ'
-                        : hotel.activeContractLabel
-                          ? hotel.activeContractLabel
-                          : 'ТИХО · [E] ДЕЙСТВИЕ · [K] СТУК · НОМ. 101'}
-            </div>
-            {(hotel.policeActive || hotel.witnessAlert || hotel.conciergeAlert || (hotel.cityHeat ?? 0) > 0 || hotel.takeoverLabel) && (
-              <div className="text-[10px] font-mono-hud tracking-[0.18em] text-[#ef4444]">
-                {hotel.policeInterrogationActive
-                  ? 'МИЛИЦИЯ · ДОПРОС: [E] ПОДЧИНИТЬСЯ · [R] ОТКАЗАТЬСЯ'
-                  : hotel.takeoverLabel
-                    ? hotel.takeoverLabel
-                    : hotel.policeActive
-                      ? 'МИЛИЦИЯ В ЗДАНИИ · ОПРОС ЖИЛЬЦОВ И КОНСЬЕРЖА'
-                      : hotel.conciergeAlert
-                        ? 'КОНСЬЕРЖ ПОДНЯЛ ТРЕВОГУ В ФОЙЕ'
-                        : hotel.witnessAlert
-                          ? 'СВИДЕТЕЛЬ БЕЖИТ ВНИЗ К АДМИНИСТРАТОРУ'
-                          : `СЛУХИ В ГОРОДЕ · ВНИМАНИЕ ×${hotel.cityHeat}`}
-              </div>
-            )}
-          </div>
-        </div>
-      ) : ww ? (
+      {/* TOP-LEFT: Warehouse War HUD OR Wave HUD */}
+      {ww ? (
         <div className="absolute top-5 left-6 flex items-stretch bg-[#0d1117]/90 border border-slate-500/35 shadow-xl">
           <div
             className={`w-2 ${
@@ -499,48 +403,7 @@ export function DemoOverlay({
         </div>
       )}
 
-      {/* CENTER-LOWER: Hands-On Hotel Workbench Gauge OR Context interact & skim prompts */}
-      {hotel && hotel.workActive && hud.phase !== 'gameover' && (
-        <div className="absolute bottom-28 left-1/2 -translate-x-1/2 w-[360px] bg-[#101216]/94 border-2 border-[#f4efe6] shadow-2xl">
-          <div className="bg-[#b91c1c] px-3.5 py-1 flex items-center justify-between text-[11px] font-mono-hud font-bold tracking-[0.2em] text-[#f4efe6]">
-            <span>{hotelWorkTitle}</span>
-            <span>{Math.round(hotel.workProgress01 * 100)}%</span>
-          </div>
-          <div className="p-3 flex flex-col gap-2">
-            <div className="h-2.5 bg-[#1b1f26] border border-[#f4efe6]/30">
-              <div
-                className={`h-full transition-[width] duration-75 ${
-                  hotel.workStage === 'count_supplier' ? 'bg-[#b91c1c]' : 'bg-[#f4efe6]'
-                }`}
-                style={{ width: `${Math.round(hotel.workProgress01 * 100)}%` }}
-              />
-            </div>
-            {hotel.workPrompt && (
-              <div className="text-[11px] font-mono-hud tracking-wider text-[#f4efe6] text-center">
-                {hotel.workPrompt}
-              </div>
-            )}
-            <div className="flex items-center justify-center gap-3 text-[10px] font-mono-hud text-[#d6d0c4]">
-              <span className="flex items-center gap-1">
-                <XboxIcon label="RT" color="#f4efe6" />
-                <span>ЛКМ / E</span>
-              </span>
-              {hotel.workStage === 'count_supplier' && (
-                <span className="flex items-center gap-1 text-[#ef4444]">
-                  <XboxIcon label="Y" color="#ef4444" />
-                  <span>[F] УТАИТЬ</span>
-                </span>
-              )}
-              <span className="flex items-center gap-1">
-                <XboxIcon label="B" color="#ef4444" />
-                <span>TAB ВЫЙТИ</span>
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {(!hotel || !hotel.workActive) &&
+      {
         (hud.contextPrompt || hud.vehiclePrompt || hud.skimProgress01 > 0.02) &&
         hud.phase !== 'gameover' && (
           <div className="absolute bottom-32 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
@@ -559,13 +422,9 @@ export function DemoOverlay({
             )}
             {hud.contextPrompt && (
               <div
-                className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-mono-hud tracking-wider shadow-lg ${
-                  isHotel
-                    ? 'bg-[#101216]/94 border-l-4 border-l-[#b91c1c] border border-[#f4efe6]/45 text-[#f4efe6]'
-                    : 'bg-slate-950/92 border border-white/20 text-slate-100'
-                }`}
+                className="flex items-center gap-2 px-3.5 py-1.5 text-xs font-mono-hud tracking-wider shadow-lg bg-slate-950/92 border border-white/20 text-slate-100"
               >
-                <XboxIcon label="X" color={isHotel ? '#f4efe6' : '#38bdf8'} />
+                <XboxIcon label="X" color="#38bdf8" />
                 <span>{hud.contextPrompt}</span>
               </div>
             )}
@@ -689,14 +548,7 @@ export function DemoOverlay({
             <div className="text-xs font-mono-hud tracking-wider text-slate-300">
               {hud.ammoLabel}
             </div>
-            {isHotel ? (
-              <div className="flex items-center gap-2 text-[10px] font-mono-hud tracking-[0.16em] text-[#d6d0c4] mt-1">
-                <span className="px-1.5 py-0.5 bg-[#101216]/88 border border-[#f4efe6]/30">1 РУКИ</span>
-                <span className="px-1.5 py-0.5 bg-[#101216]/88 border border-[#f4efe6]/30">2 ПИСТОЛЕТ</span>
-                <span className="px-1.5 py-0.5 bg-[#101216]/88 border border-[#f4efe6]/30">3 ФОНАРЬ</span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5 text-[10px] font-mono-hud tracking-wider text-slate-400 mt-1">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono-hud tracking-wider text-slate-400 mt-1">
                 <XboxIcon label="LT" color="#cbd5e1" />
                 <span>ПРИЦЕЛ</span>
                 <XboxIcon label="RT" color="#cbd5e1" />
@@ -711,8 +563,7 @@ export function DemoOverlay({
                 <span>ДЕЙСТВИЕ</span>
                 <XboxIcon label="Y" color="#facc15" />
                 <span>АВТО/СМЕНА</span>
-              </div>
-            )}
+            </div>
           </>
         )}
       </div>

@@ -7,7 +7,7 @@ import { DemoOverlay } from './DemoOverlay';
 
 const INITIAL_HUD: DemoHudState = {
   phase: 'idle',
-  mapId: 'hotel',
+  mapId: 'warehouse_war',
   wave: 1,
   waveTotal: 10,
   alive: 0,
@@ -59,14 +59,12 @@ const INITIAL_HUD: DemoHudState = {
   bloodSplatterSeed: 1,
   coverHideActive: false,
   coverNear: false,
-  hotel: null,
   warehouseWar: null,
 };
 
 function getInitialMapId(): DemoMapId {
   if (typeof window === 'undefined') return 'warehouse_war';
   const m = new URLSearchParams(window.location.search).get('map');
-  if (m === 'hotel') return 'hotel';
   if (m === 'cityscape') return 'cityscape';
   if (m === 'warehouse') return 'warehouse';
   if (m === 'warehouse_war') return 'warehouse_war';
@@ -102,42 +100,6 @@ function sameWarehouseWarHud(
   );
 }
 
-function sameHotelHud(
-  a: DemoHudState['hotel'],
-  b: DemoHudState['hotel'],
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.level === b.level &&
-    a.currentFloor === b.currentFloor &&
-    a.totalFloors === b.totalFloors &&
-    a.inHomeRoom === b.inHomeRoom &&
-    a.cash === b.cash &&
-    a.supplierDebt === b.supplierDebt &&
-    a.rawGrams === b.rawGrams &&
-    a.separatedGrams === b.separatedGrams &&
-    a.baggies === b.baggies &&
-    a.dealsCompleted === b.dealsCompleted &&
-    a.dealsTarget === b.dealsTarget &&
-    a.phoneRinging === b.phoneRinging &&
-    a.activeContractLabel === b.activeContractLabel &&
-    a.carryingBody === b.carryingBody &&
-    a.bodiesHidden === b.bodiesHidden &&
-    a.witnessAlert === b.witnessAlert &&
-    a.conciergeAlert === b.conciergeAlert &&
-    a.roofReady === b.roofReady &&
-    a.workActive === b.workActive &&
-    a.workStage === b.workStage &&
-    a.workStageLabel === b.workStageLabel &&
-    Math.abs(a.workProgress01 - b.workProgress01) < 0.015 &&
-    Math.abs(a.workScaleBalance01 - b.workScaleBalance01) < 0.02 &&
-    a.workPrompt === b.workPrompt &&
-    a.promptLabel === b.promptLabel &&
-    a.statusBanner === b.statusBanner
-  );
-}
-
 export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => void }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<WallRunEngine | null>(null);
@@ -160,9 +122,6 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
   const pausedRef = useRef(false);
   const phaseRef = useRef(hud.phase);
   phaseRef.current = hud.phase;
-  const hotelWorkRef = useRef(false);
-  hotelWorkRef.current = Boolean(hud.hotel?.workActive);
-
   const enterPause = useCallback(() => {
     if (pausedRef.current) return;
     pausedRef.current = true;
@@ -221,8 +180,7 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     return () => cancelAnimationFrame(raf);
   }, [enterPause, resumeGame]);
 
-  // Esc pauses / resumes. In hotel work mode Esc belongs to the engine
-  // (exit work), so it is left alone there.
+  // Esc pauses / resumes.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'Escape') return;
@@ -230,7 +188,6 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
         resumeGame();
         return;
       }
-      if (hotelWorkRef.current) return; // Esc exits hotel work mode (engine's key)
       const ph = phaseRef.current;
       if (ph === 'combat' || ph === 'breather') enterPause();
     };
@@ -242,12 +199,8 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     const el = mountRef.current;
     if (!el) return;
 
-    if (selectedMap !== 'hotel') {
-      demoAlbum.setMusicYielded(false);
-      demoAlbum.start();
-    } else {
-      demoAlbum.setMusicYielded(true);
-    }
+    demoAlbum.setMusicYielded(false);
+    demoAlbum.start();
 
     const engine = new WallRunEngine(
       el,
@@ -308,7 +261,6 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
             prev.bloodSplatterSeed === nextHud.bloodSplatterSeed &&
             prev.coverHideActive === nextHud.coverHideActive &&
             prev.coverNear === nextHud.coverNear &&
-            sameHotelHud(prev.hotel, nextHud.hotel) &&
             sameWarehouseWarHud(prev.warehouseWar, nextHud.warehouseWar)
               ? prev
               : nextHud,
@@ -340,23 +292,14 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
 
   const handleSelectMap = (mapId: DemoMapId) => {
     setSelectedMap(mapId);
-    if (mapId === 'hotel') {
-      demoAlbum.setMusicYielded(true);
-    } else {
-      demoAlbum.setMusicYielded(false);
-      demoAlbum.start();
-    }
+    demoAlbum.setMusicYielded(false);
+    demoAlbum.start();
     engineRef.current?.setMap(mapId, false);
   };
 
-  const handleStartFight = (mapOverride?: DemoMapId) => {
-    const activeMap = mapOverride ?? selectedMap;
-    if (activeMap !== 'hotel') {
-      demoAlbum.setMusicYielded(false);
-      demoAlbum.start();
-    } else {
-      demoAlbum.setMusicYielded(true);
-    }
+  const handleStartFight = () => {
+    demoAlbum.setMusicYielded(false);
+    demoAlbum.start();
     engineRef.current?.startFight();
     engineRef.current?.requestPointerLock();
   };
@@ -380,7 +323,6 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
   const menuEntries = useMemo<CrtMenuEntry[]>(
     () => [
       { id: 'warehouse_war', label: 'СКЛАД · ТРЁХСТОРОННЯЯ ВОЙНА', glyph: 'building', kind: 'enter' },
-      { id: 'hotel', label: 'ГОСТИНИЦА · НОМЕР 101', glyph: 'door', kind: 'enter' },
       { id: 'archive_hall', label: 'АРХИВ · ЗАЛ', glyph: 'skull', kind: 'enter' },
       { id: 'cityscape', label: 'ГОРОД · РАЙОН', glyph: 'buildings', kind: 'enter' },
       { id: 'warehouse', label: 'СКЛАД · АРЕНА', glyph: 'crate', kind: 'enter' },
@@ -413,7 +355,6 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     }
     if (
       id === 'warehouse_war' ||
-      id === 'hotel' ||
       id === 'archive_hall' ||
       id === 'cityscape' ||
       id === 'warehouse' ||
@@ -421,7 +362,7 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
       id === 'warehouse_horror'
     ) {
       handleSelectMap(id);
-      handleStartFight(id);
+      handleStartFight();
     }
   };
 
@@ -453,29 +394,24 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
   };
 
   const handleRelock = () => {
-    if (selectedMap !== 'hotel') {
-      demoAlbum.setMusicYielded(false);
-      demoAlbum.start();
-    }
+    demoAlbum.setMusicYielded(false);
+    demoAlbum.start();
     engineRef.current?.requestPointerLock();
   };
 
   const isIdle = hud.phase === 'idle';
-  const hotelHandsBusy = Boolean(hud.hotel?.workActive || hud.hotel?.carryingBody);
   const showCrosshair =
     !isIdle &&
     !paused &&
     hud.phase !== 'gameover' &&
     !hud.inVehicle &&
     !hud.hijacking &&
-    !hotelHandsBusy &&
     hud.adsBlend < 0.55 &&
     !hud.isSmoking &&
     (pointerLocked || gamepadConnected);
   const showRelockHint =
     !isIdle && !paused && hud.phase !== 'gameover' && !pointerLocked && !gamepadConnected;
-  const sniperGlow =
-    hud.mapId === 'cityscape' || hud.mapId === 'hotel' ? hud.sniperTension01 : 0;
+  const sniperGlow = hud.mapId === 'cityscape' ? hud.sniperTension01 : 0;
 
   return (
     <div
@@ -545,9 +481,7 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
           className="fixed inset-0 z-25 flex items-center justify-center bg-black/25 cursor-crosshair"
         >
           <div className="px-5 py-2.5 bg-[#121418]/92 border-2 border-[#f4efe6]/70 text-[#f4efe6] text-xs font-mono-hud tracking-[0.22em] uppercase shadow-xl">
-            {hud.mapId === 'hotel'
-              ? 'НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · E/X ТЕЛЕФОН / СТОЛ / ШКАФ'
-              : 'НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · WASD / ПРОБЕЛ / Y АВТО / E ДЕЙСТВИЕ'}
+            {'НАЖМИТЕ ДЛЯ ПРИЦЕЛИВАНИЯ · WASD / ПРОБЕЛ / Y АВТО / E ДЕЙСТВИЕ'}
           </div>
         </button>
       )}

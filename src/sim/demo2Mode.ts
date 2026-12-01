@@ -34,52 +34,12 @@ import type { WarehouseWarHudSnapshot } from './warehouseWarDirector';
 
 export type DemoPhase = 'idle' | 'combat' | 'breather' | 'gameover';
 export type DemoMapId =
-  | 'hotel'
   | 'archive_hall'
   | 'cityscape'
   | 'warehouse'
   | 'warehouse_war'
   | 'warehouse_horror'
   | 'skyscraper';
-
-export interface HotelHudSnapshot {
-  level: number;
-  totalFloors: number;
-  currentFloor: number;
-  awakeFloors: number[];
-  homeRoomLabel: string;
-  inHomeRoom: boolean;
-  cash: number;
-  supplierDebt: number;
-  rawGrams: number;
-  separatedGrams: number;
-  baggies: number;
-  dealsCompleted: number;
-  dealsTarget: number;
-  phoneRinging: boolean;
-  activeContractLabel: string | null;
-  carryingBody: boolean;
-  bodiesHidden: number;
-  witnessAlert: boolean;
-  conciergeAlert: boolean;
-  workActive: boolean;
-  workStage: 'none' | 'weigh' | 'bag' | 'count_supplier' | 'count_profit';
-  workStageLabel: string | null;
-  workProgress01: number;
-  workScaleBalance01: number;
-  workPrompt: string | null;
-  roofReady: boolean;
-  promptLabel: string | null;
-  statusBanner: string | null;
-  elevatorFloor?: number;
-  inElevator?: boolean;
-  carryKind?: 'none' | 'body_bag' | 'cocaine_bag' | 'drag_body';
-  policeActive?: boolean;
-  cityHeat?: number;
-  policeInterrogationActive?: boolean;
-  executionActive?: boolean;
-  takeoverLabel?: string | null;
-}
 
 export interface DemoHudState {
   phase: DemoPhase;
@@ -135,7 +95,6 @@ export interface DemoHudState {
   bloodSplatterSeed: number;
   coverHideActive: boolean;
   coverNear: boolean;
-  hotel: HotelHudSnapshot | null;
   warehouseWar: WarehouseWarHudSnapshot | null;
 }
 
@@ -605,7 +564,6 @@ export class Demo2Director {
       this.started &&
       this.phase !== 'gameover' &&
       !this.isSmoking &&
-      !this.hotelHandsBusy &&
       this.slot < SHARED_SLOTS.length
     ) {
       if (this.host.getFpsWeaponView().triggerFire()) {
@@ -625,7 +583,6 @@ export class Demo2Director {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
     if (e.code === 'KeyG' && !e.repeat) {
-      if (this.host.getMapId?.() === 'hotel') return;
       this.triggerSniff();
       return;
     }
@@ -649,14 +606,6 @@ export class Demo2Director {
       'Digit8',
     ].indexOf(e.code);
     if (n >= 0) {
-      if (this.host.getMapId?.() === 'hotel') {
-        // Section 7: 3-Slot Hotel Loadout ONLY (1 = Hands, 2 = Pistol, 3 = Flashlight)
-        const hotelSlots = [7, 4, 6];
-        if (n < hotelSlots.length) {
-          this.selectSlot(hotelSlots[n]);
-        }
-        return;
-      }
       this.selectSlot(n);
       return;
     }
@@ -835,32 +784,10 @@ export class Demo2Director {
     this.jumpCharge01 = THREE.MathUtils.clamp(charge01, 0, 1);
   }
 
-  private hotelSnap: HotelHudSnapshot | null = null;
-  private hotelHandsBusy = false;
   private warehouseWarSnap: WarehouseWarHudSnapshot | null = null;
 
   setWarehouseWarOverlayState(snap: WarehouseWarHudSnapshot | null): void {
     this.warehouseWarSnap = snap;
-  }
-
-  setHotelOverlayState(opts: {
-    sniperTension01: number;
-    acousticSpace: AcousticSpace;
-    hotelSnap: HotelHudSnapshot | null;
-    handsBusy: boolean;
-  }): void {
-    this.sniperTension01 = opts.sniperTension01;
-    this.acousticSpace = opts.acousticSpace;
-    this.hotelSnap = opts.hotelSnap;
-    this.hotelHandsBusy = opts.handsBusy;
-    this.weapons.setForceHidden(opts.handsBusy);
-    if (opts.handsBusy) {
-      this.lmbHeld = false;
-      this.rmbHeld = false;
-      this.adsBlend = 0;
-      const view = this.host.getFpsWeaponView();
-      if (view.isDrawn()) view.holsterImmediate();
-    }
   }
 
   healPlayer(amount: number): void {
@@ -971,15 +898,8 @@ export class Demo2Director {
         this.wave = 1;
         this.waveTotal = 0;
         this.waveSpawned = 0;
-      } else if (this.host.getMapId?.() !== 'hotel') {
-        this.startWave(1);
       } else {
-        this.wave = 1;
-        this.waveTotal = 0;
-        this.waveSpawned = 0;
-        if (this.slot !== 7 && this.slot !== 4 && this.slot !== 6) {
-          this.selectSlot(7);
-        }
+        this.startWave(1);
       }
     } else {
       this.phase = 'idle';
@@ -1000,9 +920,9 @@ export class Demo2Director {
     return EXTRA_SLOTS[this.slot - SHARED_SLOTS.length] ?? 'unarmed';
   }
 
-  /** True when player visibly holds a firearm or blade (used for honest-LOS Hotel witness & concierge alarm). */
+  /** True when player visibly holds a firearm or blade. */
   isWeaponDrawn(): boolean {
-    if (this.hotelHandsBusy || this.inVehicle || this.hijacking) return false;
+    if (this.inVehicle || this.hijacking) return false;
     return this.slot >= 0 && this.slot <= 5;
   }
 
@@ -1024,17 +944,10 @@ export class Demo2Director {
     this.prepared = true;
     const view = this.host.getFpsWeaponView();
     view.hooks.onEnterOnFoot(this.host.getPlayerPosition(), 0);
-    if (this.host.getMapId?.() === 'hotel') {
-      // Section 7: THE HOTEL uses a 3-slot loadout (1 = Hands, 2 = Pistol, 3 = Flashlight), starting on Hands (slot 7).
-      this.slot = 7;
-      view.holsterImmediate();
-      this.weapons.equip('unarmed');
-    } else {
-      this.slot = 0;
-      view.selectWeapon('service_carbine');
-      if (!view.isDrawn()) view.toggleDraw();
-      this.weapons.holster();
-    }
+    this.slot = 0;
+    view.selectWeapon('service_carbine');
+    if (!view.isDrawn()) view.toggleDraw();
+    this.weapons.holster();
   }
 
   begin() {
@@ -1051,13 +964,7 @@ export class Demo2Director {
     this.cigInHand = false;
     this.cigBurn01 = 0;
     this.recomputeDopamineModifiers();
-    if (this.host.getMapId?.() === 'hotel') {
-      this.phase = 'combat';
-      this.wave = 1;
-      this.waveTotal = 0;
-      this.waveSpawned = 0;
-      this.showBanner('ГОСТИНИЦА · ЭТАЖ 1');
-    } else if (this.host.getMapId?.() === 'skyscraper') {
+    if (this.host.getMapId?.() === 'skyscraper') {
       this.phase = 'combat';
       this.wave = 0;
       this.waveTotal = 0;
@@ -1083,9 +990,6 @@ export class Demo2Director {
 
   selectSlot(n: number) {
     if (this.inVehicle || this.hijacking) return;
-    if (this.host.getMapId?.() === 'hotel') {
-      if (n !== 7 && n !== 4 && n !== 6) return;
-    }
     if (n === this.slot || n < 0 || n >= SLOT_COUNT) return;
     const prevKitId = SLOT_KIT_WEAPON_IDS[this.slot] ?? 'retroSmg';
     const nextKitId = SLOT_KIT_WEAPON_IDS[n] ?? 'retroSmg';
@@ -1125,13 +1029,6 @@ export class Demo2Director {
   }
 
   cycleSlot(dir: 1 | -1) {
-    if (this.host.getMapId?.() === 'hotel') {
-      const hotelSlots = [7, 4, 6];
-      const idx = hotelSlots.indexOf(this.slot);
-      const nextIdx = idx < 0 ? 0 : (idx + dir + hotelSlots.length) % hotelSlots.length;
-      this.selectSlot(hotelSlots[nextIdx]);
-      return;
-    }
     this.selectSlot((this.slot + dir + SLOT_COUNT) % SLOT_COUNT);
   }
 
@@ -1780,12 +1677,12 @@ export class Demo2Director {
     }
 
     // Apply dopamine damage scaling + smoking/work/body-carry lower pose to both weapon layers
-    const effectiveLower = Math.max(this.smokeLower01, this.hotelHandsBusy ? 1.0 : 0.0);
+    const effectiveLower = this.smokeLower01;
     view.setDamageMultiplier(this._dopamineMods.damageMultiplier);
     view.setSmokingLower(effectiveLower);
     this.weapons.setDamageMultiplier(this._dopamineMods.damageMultiplier);
     this.weapons.setSmokingLower(effectiveLower);
-    this.weapons.setForceHidden(this.hotelHandsBusy);
+    this.weapons.setForceHidden(false);
 
     // ADS (LT on gamepad / RMB on mouse) with exact PlayerKit damping (16.5 in, 13.0 out)
     const ammoBefore = view.getAmmoState();
@@ -1796,7 +1693,6 @@ export class Demo2Director {
       canFight &&
       !this.inVehicle &&
       !this.hijacking &&
-      !this.hotelHandsBusy &&
       this.slot !== 7 &&
       ((this.rmbHeld && pointerLocked) || ltDown) &&
       !isReloading &&
@@ -1826,7 +1722,6 @@ export class Demo2Director {
       !this.isSmoking &&
       !this.inVehicle &&
       !this.hijacking &&
-      !this.hotelHandsBusy &&
       this.slot < SHARED_SLOTS.length
     ) {
       const fireHeld = (this.lmbHeld && pointerLocked) || rtDown;
@@ -1847,7 +1742,6 @@ export class Demo2Director {
       !this.isSmoking &&
       !this.inVehicle &&
       !this.hijacking &&
-      !this.hotelHandsBusy &&
       (pointerLocked || pad !== null);
     this.weapons.setEnabled(allowExtraInput);
     this.weapons.update(dt, this.elapsed, this.host.getWalkSpeedKmh());
@@ -1928,7 +1822,6 @@ export class Demo2Director {
     }
     this.aliveShootersThisWave = aliveShooters;
 
-    const isHotel = this.host.getMapId?.() === 'hotel';
     const isWarehouse = this.host.getMapId?.() === 'warehouse';
     const curMapId = this.host.getMapId?.();
     const isWarehouseWar = curMapId === 'warehouse_war' || curMapId === 'warehouse_horror';
@@ -1981,7 +1874,7 @@ export class Demo2Director {
         // Multi-floor Warehouse War director drives spawning, elevator locks, and floor swaps
       } else if (isTower) {
         // Pure climb — no waves; the summit finale above is the only fight
-      } else if (!isHotel) {
+      } else {
         const unspawned = Math.max(0, this.waveTotal - this.waveSpawned);
 
         if (unspawned > 0) {
@@ -2034,7 +1927,7 @@ export class Demo2Director {
           this.quips.tryPlay('wave_clear');
         }
       }
-    } else if (this.phase === 'breather' && !isHotel) {
+    } else if (this.phase === 'breather') {
       this.breatherT -= dt;
       if (this.breatherT <= 0) {
         this.startWave(this.wave + 1);
@@ -2147,14 +2040,11 @@ export class Demo2Director {
       vehicleSpeedKmh: Math.round(this.vehicleSpeedKmh),
       vehiclePrompt: this.vehiclePrompt,
       contextPrompt:
-        this.warehouseWarSnap?.promptLabel ??
-        this.hotelSnap?.promptLabel ??
-        econ?.activePrompt?.label ??
-        null,
-      cash: this.hotelSnap?.cash ?? econ?.cash ?? 0,
+        this.warehouseWarSnap?.promptLabel ?? econ?.activePrompt?.label ?? null,
+      cash: econ?.cash ?? 0,
       trunkCash: econ?.trunkCash ?? 0,
-      stashUnits: this.hotelSnap?.baggies ?? econ?.stashUnits ?? 0,
-      deliveryLabel: this.hotelSnap?.activeContractLabel ?? econ?.targetZoneLabel ?? null,
+      stashUnits: econ?.stashUnits ?? 0,
+      deliveryLabel: econ?.targetZoneLabel ?? null,
       skimProgress01: econ?.skimProgress01 ?? 0,
       sniperTension01: this.sniperTension01,
       snatchStruggleActive: this.snatchStruggleActive,
@@ -2167,7 +2057,6 @@ export class Demo2Director {
       banner:
         (this.bannerText && performance.now() < this.bannerUntil ? this.bannerText : null) ??
         this.warehouseWarSnap?.statusBanner ??
-        this.hotelSnap?.statusBanner ??
         econ?.statusBanner ??
         null,
       quipRu: quip?.ru ?? null,
@@ -2182,7 +2071,6 @@ export class Demo2Director {
       bloodSplatterSeed: this.bloodSplatterSeed,
       coverHideActive: this.coverHideActive,
       coverNear: this.coverNear,
-      hotel: this.hotelSnap,
       warehouseWar: this.warehouseWarSnap,
     };
   }
