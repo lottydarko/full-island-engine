@@ -60,7 +60,8 @@ export type MeleeAnimMode =
   | 'knife_underhand'
   | 'knife_slash'
   | 'unarmed_shove'
-  | 'stealth_choke';
+  | 'stealth_choke'
+  | 'head_bash';
 
 export interface MeleeHandsAnimState {
   mode: MeleeAnimMode;
@@ -214,6 +215,8 @@ export interface FpsWeaponViewHandles {
   setVehicleAnimState: (state: VehicleHandsAnimState) => void;
   setInVehicleMode: (inCar: boolean) => void;
   setMeleeAnimState: (state: MeleeHandsAnimState) => void;
+  /** Bloody gloves/jacket (item 11): spike the shared bloodiness parameter 0..1 */
+  addHandBlood: (amount: number) => void;
   setDamageMultiplier: (mult: number) => void;
   setParkourState: (state: Readonly<ParkourAnimState>) => void;
   setMutedRealism: (enabled: boolean) => void;
@@ -412,6 +415,45 @@ export function createFpsWeaponView(
   let vehicleAnimProgress = 0;
   let meleeAnimMode: MeleeAnimMode = 'none';
   let meleeAnimProgress = 0;
+
+  // BLOODY GLOVES + JACKET (Muse pass, item 11): ONE bloodiness parameter
+  // (0..1) drives the shared hand-rig materials — skin + glove leather at
+  // full share, jacket sleeves at a lighter share (0.55). Spikes on events
+  // (head bash, point-blank kills), decays over ~16 s back to clean. Tint is
+  // a color lerp toward dark blood + a roughness drop (wet sheen); original
+  // values are captured once and restored exactly as blood01 reaches 0.
+  let handBlood01 = 0;
+  const BLOOD_TINT = new THREE.Color(0x4d0803);
+  const bloodMats: Array<{
+    mat: THREE.MeshPhysicalMaterial;
+    color: THREE.Color;
+    rough: number;
+    share: number;
+  }> = [];
+  let bloodMatsReady = false;
+  const ensureBloodMats = () => {
+    if (bloodMatsReady || !kitHands) return;
+    bloodMatsReady = true;
+    const reg = (mat: THREE.MeshPhysicalMaterial | undefined, share: number) => {
+      if (mat) bloodMats.push({ mat, color: mat.color.clone(), rough: mat.roughness, share });
+    };
+    reg(kitHands.skinMat, 1.0);
+    reg(kitHands.leatherMat, 0.85);
+    reg(kitHands.sleeveMat, 0.55);
+  };
+  const updateHandBlood = (dt: number) => {
+    if (handBlood01 <= 0 && bloodMats.length === 0) return;
+    ensureBloodMats();
+    if (handBlood01 > 0) {
+      handBlood01 = Math.max(0, handBlood01 - dt / 16);
+    }
+    for (let i = 0; i < bloodMats.length; i++) {
+      const b = bloodMats[i];
+      const t = THREE.MathUtils.clamp(handBlood01 * b.share, 0, 1);
+      b.mat.color.copy(b.color).lerp(BLOOD_TINT, t * 0.62);
+      b.mat.roughness = Math.max(0.18, b.rough - t * 0.3);
+    }
+  };
   let damageMultiplier = 1.0;
   let parkourState: Readonly<ParkourAnimState> = createDefaultParkourAnimState();
   let recoilKick = 0;
@@ -1223,6 +1265,16 @@ export function createFpsWeaponView(
           meleePosY = -0.24 * drive;
           meleePosZ = 0.06 * drive;
           meleeRotX = -0.52 * drive;
+        } else if (meleeAnimMode === 'head_bash') {
+          // GRAVITY MELEE (item 10): the gun DROPS OUT OF FRAME for the whole
+          // sequence — both hands leave it to grab the head (deliberate
+          // exception to the two-hands-on-gun law, per Lotty's ruling).
+          const env = Math.sin(Math.PI * Math.min(1, u * 1.1));
+          meleePosX = 0.05 * env;
+          meleePosY = -0.52 * env;
+          meleePosZ = 0.15 * env;
+          meleeRotX = -0.4 * env;
+          meleeRotZ = 0.24 * env;
         }
       }
 
@@ -1281,6 +1333,7 @@ export function createFpsWeaponView(
       weaponPivot.updateMatrixWorld(true);
 
       kitHands.setTriggerFingerCurl(triggerPull);
+      updateHandBlood(dt);
       kitHands.updateAliveMotion(
         dt,
         elapsed,
@@ -1456,6 +1509,42 @@ export function createFpsWeaponView(
             .add(_tmpOffset.set(-0.08 * drive, 0.14 * drive, -0.30 * drive));
           kitHands.rightHandGroup.quaternion.copy(_kitRightRestQuat);
           kitHands.setRightElbowPose(-0.48 * drive, -0.20 * drive, 0.35 * drive);
+        } else if (meleeAnimMode === 'head_bash') {
+          // BOTH HANDS OFF THE GUN: twin-hand grab clamped on the victim's
+          // head, then SLAM cycles — 3 bash beats across the sequence; the
+          // hands plunge down/forward at each beat and never release between
+          // beats. Posed on the real Hands Engine chains (same pattern as
+          // the stealth choke's twin-hand pose, driven down instead of up).
+          const reach =
+            THREE.MathUtils.smoothstep(u, 0, 0.14) *
+            (1 - THREE.MathUtils.smoothstep(u, 0.93, 1));
+          const beatPhase = Math.min(u, 0.999) * 3;
+          const beatFrac = beatPhase - Math.floor(beatPhase);
+          const slamSin = Math.sin(Math.PI * Math.min(1, beatFrac * 1.5));
+          const slam = slamSin * slamSin;
+          const grabY = -0.17 * reach - 0.085 * slam;
+          const grabZ = -0.31 * reach - 0.035 * slam;
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(0.105 * reach, grabY, grabZ));
+          _leftHandRotEuler.set(-0.88 * reach, 0.18 * reach, -0.22 * reach);
+          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
+          kitHands.leftHandGroup.quaternion.multiplyQuaternions(
+            _kitLeftRestQuat,
+            _leftHandShiftQuat,
+          );
+          kitHands.setLeftElbowPose(-0.58 * reach, 0.16 * reach, -0.32 * reach);
+          kitHands.rightHandGroup.position
+            .copy(_kitRightRestPos)
+            .add(_tmpOffset.set(-0.105 * reach, grabY, grabZ));
+          _leftHandRotEuler.set(-0.88 * reach, -0.18 * reach, 0.22 * reach);
+          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
+          kitHands.rightHandGroup.quaternion.multiplyQuaternions(
+            _kitRightRestQuat,
+            _leftHandShiftQuat,
+          );
+          kitHands.setRightElbowPose(-0.58 * reach, -0.16 * reach, 0.32 * reach);
+          kitHands.setPickupHandPose(0.12 * reach, 0.94 * reach);
         } else {
           // TWO-HANDED long-gun strikes (carbine_butt, auto_sweep, shotgun_pump_strike, weapon_thrust):
           // Lock BOTH hands firmly to weapon grip & forend throughout the whole swing!
@@ -1602,6 +1691,9 @@ export function createFpsWeaponView(
     setMeleeAnimState: (st: MeleeHandsAnimState) => {
       meleeAnimMode = st.mode;
       meleeAnimProgress = THREE.MathUtils.clamp(st.progress01, 0, 1);
+    },
+    addHandBlood: (amount: number) => {
+      handBlood01 = Math.min(1, handBlood01 + Math.max(0, amount));
     },
     setDamageMultiplier: (mult: number) => {
       damageMultiplier = Math.max(0.5, mult);

@@ -141,6 +141,30 @@ export interface EnemyShooterAgent {
   ragCur: Float32Array;
   ragTgt: Float32Array;
   ragVel: Float32Array;
+  // Muse gore pass: tracked velocity/momentum, hit-location, knockdown
+  // chain, edge tumbles, detached-head state (mirrors proceduralZombies)
+  prevX: number;
+  prevZ: number;
+  velX: number;
+  velZ: number;
+  speedNow: number;
+  hitZone: 'head' | 'chest' | 'body' | 'limb';
+  hitFromFront: boolean;
+  knockdownT: number;
+  knockdownMax: number;
+  knockdownDir: -1 | 1;
+  knockdownRoll: number;
+  ragFallVy: number;
+  ragTumbleZ: number;
+  ragChainHits: number;
+  headHitCd: number;
+  headBlown: boolean;
+  headDetached: boolean;
+  headVx: number;
+  headVy: number;
+  headVz: number;
+  headRx: number;
+  headRz: number;
   bodyScale: number;
   bloodPoolRadius: number;
   alerted: boolean;
@@ -585,7 +609,20 @@ export function buildEnemyShooterSystem(
     droplets.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.35, active: false });
   }
 
-  function spawnBloodBurst(wx: number, wy: number, wz: number, count: number, fromPos?: THREE.Vector3) {
+  // Muse gore pass: proximity blood scaling (same law as proceduralZombies) —
+  // full boost at <= 1.5 m from the shooter, tapering to none past 7.5 m.
+  function bloodProximity(
+    fromPos: THREE.Vector3 | undefined,
+    wx: number,
+    wz: number,
+  ): { countMul: number; sizeMul: number } {
+    if (!fromPos) return { countMul: 1, sizeMul: 1 };
+    const dist = Math.hypot(wx - fromPos.x, wz - fromPos.z);
+    const prox01 = THREE.MathUtils.clamp(1 - (dist - 1.5) / 6, 0, 1);
+    return { countMul: 1 + 0.9 * prox01, sizeMul: 1 + 0.45 * prox01 };
+  }
+
+  function spawnBloodBurst(wx: number, wy: number, wz: number, count: number, fromPos?: THREE.Vector3, sizeMul = 1) {
     let dirX = 0;
     let dirZ = 0;
     if (fromPos) {
@@ -612,7 +649,7 @@ export function buildEnemyShooterSystem(
       d.vx = dirX * spd + (rand() - 0.5) * (isMist ? 1.8 : 1.05);
       d.vy = (isMist ? 0.35 : 0.18) + rand() * (isMist ? 1.4 : 1.05);
       d.vz = dirZ * spd + (rand() - 0.5) * (isMist ? 1.8 : 1.05);
-      const s = isMist ? 0.24 + rand() * 0.24 : 0.40 + rand() * 0.40;
+      const s = (isMist ? 0.24 + rand() * 0.24 : 0.40 + rand() * 0.40) * sizeMul;
       d.mesh.scale.set(s * 0.58, s * 0.58, s * (isMist ? 1.35 : 2.35));
       d.mesh.lookAt(
         d.mesh.position.x + d.vx,
@@ -664,6 +701,7 @@ export function buildEnemyShooterSystem(
     while (deadCount > MAX_CORPSES && firstDead >= 0) {
       const dead = agents[firstDead];
       root.remove(dead.root);
+      if (dead.headDetached) root.remove(dead.headPivot);
       if (dead.sniperLaser) root.remove(dead.sniperLaser);
       disposeEnemyCarbineVisual(dead.gunVisual);
       agentsByKey.delete(dead.key);
@@ -819,22 +857,38 @@ export function buildEnemyShooterSystem(
         if (o !== ag && o.dying && o.ragInit && !o.ragSettled) settling++;
       }
       const str = ag.ragImpStr;
-      ag.ragSlideVx = ag.ragImpX * 1.15 * str;
-      ag.ragSlideVz = ag.ragImpZ * 1.15 * str;
-      ag.ragTgt[0] = (rand() - 0.5) * 0.7;
-      ag.ragTgt[1] = 0.2 + rand() * 0.85;
-      ag.ragTgt[2] = (rand() - 0.5) * 0.7;
-      ag.ragTgt[3] = 0.15 + rand() * 0.9;
-      ag.ragTgt[4] = (0.3 + rand() * 0.85) * (rand() < 0.5 ? -1 : 1);
-      ag.ragTgt[5] = (0.3 + rand() * 0.85) * (rand() < 0.5 ? -1 : 1);
-      ag.ragTgt[6] = (rand() - 0.5) * 0.7;
-      ag.ragTgt[7] = 0.15 + rand() * 0.45;
+      // Muse gore pass: shooters were tuned visibly tamer than zombies —
+      // slide/velocity/amplitudes raised to parity (a bit exaggerated).
+      ag.ragSlideVx = ag.ragImpX * (1.3 + str * 1.5);
+      ag.ragSlideVz = ag.ragImpZ * (1.3 + str * 1.5);
+      ag.ragTgt[0] = (rand() - 0.5) * 0.85;
+      ag.ragTgt[1] = 0.2 + rand() * 1.0;
+      ag.ragTgt[2] = (rand() - 0.5) * 0.85;
+      ag.ragTgt[3] = 0.15 + rand() * 1.05;
+      ag.ragTgt[4] = (0.3 + rand() * 1.0) * (rand() < 0.5 ? -1 : 1);
+      ag.ragTgt[5] = (0.3 + rand() * 1.0) * (rand() < 0.5 ? -1 : 1);
+      ag.ragTgt[6] = (rand() - 0.5) * 0.85;
+      ag.ragTgt[7] = 0.15 + rand() * 0.6;
       for (let c = 0; c < 8; c++) {
-        ag.ragVel[c] = (rand() - 0.5) * (1.6 + str * 2.4);
+        ag.ragVel[c] = (rand() - 0.5) * (2.0 + str * 2.9);
         ag.ragCur[c] = 0;
       }
+      // HIT-LOCATION FIDELITY: fold from the struck channel (same law as zombies)
+      if (ag.hitZone === 'head') {
+        ag.ragVel[7] += (ag.hitFromFront ? 1 : -1) * (2.4 + str * 1.6);
+        ag.ragVel[6] += (rand() - 0.5) * 1.2;
+      } else if (ag.hitZone === 'chest') {
+        ag.ragVel[6] += (rand() < 0.5 ? -1 : 1) * (1.4 + str * 0.7);
+        ag.ragVel[4] += (rand() - 0.5) * 1.4;
+        ag.ragVel[5] += (rand() - 0.5) * 1.4;
+      } else if (ag.hitZone === 'limb') {
+        ag.ragVel[0] += (rand() - 0.5) * 2.2;
+        ag.ragVel[1] += 1.6 + rand() * 1.2;
+        ag.ragVel[2] += (rand() - 0.5) * 2.2;
+        ag.ragVel[3] += 1.6 + rand() * 1.2;
+      }
       if (settling >= 10) {
-        ag.ragT = 2.0;
+        ag.ragT = 2.4;
         for (let c = 0; c < 8; c++) ag.ragCur[c] = ag.ragTgt[c];
       }
     }
@@ -846,11 +900,21 @@ export function buildEnemyShooterSystem(
     const cosP = Math.max(0, Math.cos(curPitch));
     const pelvisY = 0.115 + (STAND_HIP_Y - 0.115) * cosP;
 
-    // Body slides along the killing impulse while it falls
+    // Body slides along the killing impulse while it falls — resolved against
+    // real geometry: striking a crate/wall/railing kills the slide into THAT
+    // surface and picks up tumble (specific collision, not a generic fall).
     if (u < 1 && (Math.abs(ag.ragSlideVx) > 0.02 || Math.abs(ag.ragSlideVz) > 0.02)) {
       const sc = clampInside(ag.x + ag.ragSlideVx * dt, ag.z + ag.ragSlideVz * dt);
-      ag.x = sc.x;
-      ag.z = sc.z;
+      const res = collisionWorld.resolveCircleAtY(sc.x, ag.y, sc.z, SHOOTER_RADIUS, 1.74);
+      const fin = clampInside(res.x, res.z);
+      ag.x = fin.x;
+      ag.z = fin.z;
+      if (res.hit) {
+        ag.ragSlideVx *= 0.3;
+        ag.ragSlideVz *= 0.3;
+        ag.ragTumbleZ += (rand() - 0.5) * 0.55;
+        ag.ragVel[6] += (rand() - 0.5) * 1.6;
+      }
       const damp = Math.exp(-3.4 * dt);
       ag.ragSlideVx *= damp;
       ag.ragSlideVz *= damp;
@@ -859,7 +923,9 @@ export function buildEnemyShooterSystem(
     ag.pelvisPivot.position.set(0, pelvisY, ag.fallDir * 0.14 * Math.sin(Math.abs(curPitch)));
     ag.pelvisPivot.rotation.set(curPitch, 0, ag.fallRoll * 0.20 * fall01);
     ag.spinePivot.rotation.set(0, 0, ag.fallRoll * 0.08 * fall01);
-    ag.headPivot.rotation.set(0, ag.fallRoll * 0.35 * fall01, 0);
+    if (!ag.headDetached) {
+      ag.headPivot.rotation.set(0, ag.fallRoll * 0.35 * fall01, 0);
+    }
     ag.leftHipPivot.rotation.set(0, 0, -0.10 * fall01);
     ag.leftKneePivot.rotation.set(0.14 * fall01, 0, 0);
     ag.rightHipPivot.rotation.set(0, 0, 0.12 * fall01);
@@ -870,10 +936,11 @@ export function buildEnemyShooterSystem(
     ag.rightElbowPivot.rotation.set(THREE.MathUtils.lerp(-0.85, -0.18, fall01), 0, 0);
 
     // RAGDOLL SETTLE (active from mid-fall onward so limbs, elbows, head, & coat flop naturally!)
+    // Muse gore pass: damping 6.4 -> 5.2 (floppier), settle 1.8 -> 2.2 s.
     if (u >= 0.5 && !ag.ragSettled) {
       ag.ragT += dt;
       const stiff = 28;
-      const dampC = 6.4;
+      const dampC = 5.2;
       for (let c = 0; c < 8; c++) {
         const acc = (ag.ragTgt[c] - ag.ragCur[c]) * stiff - ag.ragVel[c] * dampC;
         ag.ragVel[c] += acc * dt;
@@ -891,8 +958,10 @@ export function buildEnemyShooterSystem(
       ag.leftElbowPivot.rotation.set(-0.18 - Math.abs(ag.ragCur[4]) * 0.55, 0, 0.14 * fall01);
       ag.rightElbowPivot.rotation.set(-0.18 - Math.abs(ag.ragCur[5]) * 0.55, 0, -0.14 * fall01);
       ag.spinePivot.rotation.set(0, ag.ragCur[6] * 0.78, ag.fallRoll * 0.12);
-      ag.headPivot.rotation.set(ag.ragCur[7] * 0.6, ag.fallRoll * 0.4 + ag.ragCur[7] * 0.5, ag.ragCur[7] * 0.35);
-      if (ag.ragT > 1.8) ag.ragSettled = true;
+      if (!ag.headDetached) {
+        ag.headPivot.rotation.set(ag.ragCur[7] * 0.6, ag.fallRoll * 0.4 + ag.ragCur[7] * 0.5, ag.ragCur[7] * 0.35);
+      }
+      if (ag.ragT > 2.2) ag.ragSettled = true;
     }
 
     // Flowing trenchcoat tails & scarf billow upward during collapse, then drape over floor
@@ -912,7 +981,37 @@ export function buildEnemyShooterSystem(
       ag.bloodPool.scale.setScalar(ag.bloodPoolRadius);
     }
     ag.root.position.set(ag.x, ag.y, ag.z);
-    ag.root.rotation.set(0, ag.yaw, 0);
+    // Tumble roll earned from wall strikes + edge drops (set by the update loop)
+    ag.root.rotation.set(0, ag.yaw, THREE.MathUtils.clamp(ag.ragTumbleZ, -1.1, 1.1) * fall01);
+  }
+
+  /**
+   * Knockdown pose for a LIVING shooter bowled over by a flying body: fast
+   * fall to the floor plane, a beat down, then a rise as knockdownT runs out.
+   * Applied after poseLivingShooter while knockdownT > 0.
+   */
+  function poseShooterKnockdown(ag: EnemyShooterAgent) {
+    const total = Math.max(0.2, ag.knockdownMax);
+    const elapsedKd = total - ag.knockdownT;
+    const smooth = (t: number) => {
+      const c = THREE.MathUtils.clamp(t, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+    const down01 = smooth(elapsedKd / 0.22) * (ag.knockdownT < 0.55 ? smooth(ag.knockdownT / 0.55) : 1);
+    if (down01 <= 0.001) return;
+    const pitch = ag.knockdownDir * (Math.PI * 0.5) * down01;
+    const cosP = Math.max(0, Math.cos(pitch));
+    ag.pelvisPivot.position.set(
+      0,
+      0.115 + (STAND_HIP_Y - 0.115) * cosP,
+      ag.knockdownDir * 0.14 * Math.sin(Math.abs(pitch)),
+    );
+    ag.pelvisPivot.rotation.set(pitch, 0, ag.knockdownRoll * down01);
+    ag.headPivot.rotation.set(0.32 * down01, 0, ag.knockdownRoll * 0.45 * down01);
+    ag.leftHipPivot.rotation.x = 0.45 * down01;
+    ag.leftKneePivot.rotation.x = 0.55 * down01;
+    ag.rightHipPivot.rotation.x = -0.3 * down01;
+    ag.rightKneePivot.rotation.x = 0.7 * down01;
   }
 
   const spawnShooterAt = (
@@ -1164,6 +1263,28 @@ export function buildEnemyShooterSystem(
       ragCur: new Float32Array(8),
       ragTgt: new Float32Array(8),
       ragVel: new Float32Array(8),
+      prevX: c1.x,
+      prevZ: c1.z,
+      velX: 0,
+      velZ: 0,
+      speedNow: 0,
+      hitZone: 'body',
+      hitFromFront: true,
+      knockdownT: 0,
+      knockdownMax: 1,
+      knockdownDir: -1,
+      knockdownRoll: 0,
+      ragFallVy: 0,
+      ragTumbleZ: 0,
+      ragChainHits: 0,
+      headHitCd: 0,
+      headBlown: false,
+      headDetached: false,
+      headVx: 0,
+      headVy: 0,
+      headVz: 0,
+      headRx: 0,
+      headRz: 0,
       bodyScale,
       bloodPoolRadius: 0.06,
       alerted: faction === 'rival' || role === 'sniper',
@@ -1226,7 +1347,12 @@ export function buildEnemyShooterSystem(
     return false;
   }
 
+  // Last floor sampler seen in an update ctx — dying bodies use it to fall
+  // to the floor below when they slide off an edge (gravity, not snapping).
+  let floorSamplerCache: ((x: number, curY: number, z: number) => number) | null = null;
+
   const update = (dt: number, elapsed: number, ctx: EnemyShooterUpdateCtx) => {
+    if (ctx.getFloorY) floorSamplerCache = ctx.getFloorY;
     lightPool.update(dt);
     maxSniperExposure01 = 0;
 
@@ -1298,10 +1424,131 @@ export function buildEnemyShooterSystem(
       if (!ag.alive || ag.dying) {
         if (ag.sniperLaser) ag.sniperLaser.visible = false;
         if (ag.sniperGlint) ag.sniperGlint.visible = false;
+        // GRAVITY (Muse gore pass): a corpse sliding off a platform edge
+        // falls to the floor below, pitching over as it drops (tumble).
+        if (floorSamplerCache) {
+          const floorHere = floorSamplerCache(ag.x, ag.y, ag.z);
+          if (floorHere < ag.y - 0.02) {
+            ag.ragFallVy = Math.max(-9, ag.ragFallVy - 9.8 * dt);
+            ag.y += ag.ragFallVy * dt;
+            ag.ragTumbleZ += dt * 2.0 * ag.fallDir;
+            if (ag.y <= floorHere) {
+              ag.y = floorHere;
+              ag.ragFallVy = 0;
+              ag.ragTumbleZ *= 0.4;
+            }
+          } else {
+            ag.y = floorHere;
+            ag.ragFallVy = 0;
+            ag.ragTumbleZ *= Math.exp(-3 * dt);
+          }
+        }
         poseDyingShooter(ag, dt);
+
+        // RARE decapitation flight: detached head is ballistic (system space)
+        if (ag.headBlown && !ag.headDetached) {
+          ag.headDetached = true;
+          root.attach(ag.headPivot);
+          ag.headVx = ag.ragImpX * (1.1 + ag.ragImpStr * 0.8);
+          ag.headVz = ag.ragImpZ * (1.1 + ag.ragImpStr * 0.8);
+          ag.headVy = 1.5 + ag.ragImpStr * 0.6;
+          ag.headRx = (rand() - 0.5) * 9;
+          ag.headRz = (rand() - 0.5) * 9;
+        }
+        if (ag.headDetached) {
+          const hp = ag.headPivot;
+          ag.headVy -= 9.8 * dt;
+          hp.position.x += ag.headVx * dt;
+          hp.position.y += ag.headVy * dt;
+          hp.position.z += ag.headVz * dt;
+          const hFloor =
+            (floorSamplerCache ? floorSamplerCache(hp.position.x, hp.position.y, hp.position.z) : 0) + 0.09;
+          if (hp.position.y <= hFloor) {
+            hp.position.y = hFloor;
+            if (Math.abs(ag.headVy) > 1.3) {
+              ag.headVy = -ag.headVy * 0.35;
+              ag.headVx *= 0.6;
+              ag.headVz *= 0.6;
+            } else {
+              ag.headVy = 0;
+              const hd = Math.exp(-6 * dt);
+              ag.headVx *= hd;
+              ag.headVz *= hd;
+              ag.headRx *= Math.exp(-4 * dt);
+              ag.headRz *= Math.exp(-4 * dt);
+            }
+          }
+          hp.rotation.x += ag.headRx * dt;
+          hp.rotation.z += ag.headRz * dt;
+        }
+
+        // HEAD vs GEOMETRY (same analytic fall-arc probe as the zombies):
+        // a head that meets a ledge/corner/box snaps and bleeds if struck hard.
+        if (!ag.headDetached && !ag.ragSettled && ag.deathProgress > 0.12) {
+          if (ag.headHitCd > 0) ag.headHitCd -= dt;
+          const u2 = ag.deathProgress;
+          const fall01 = u2 < 0.85 ? (u2 / 0.85) * (u2 / 0.85) : 1;
+          const pitch = ag.fallDir * (Math.PI * 0.5) * fall01;
+          const cosP = Math.cos(pitch);
+          const sinP = Math.sin(pitch);
+          const headH = 1.42 * ag.bodyScale;
+          const pelvisY = 0.115 + (STAND_HIP_Y - 0.115) * Math.max(0, cosP);
+          const lz = ag.fallDir * 0.14 * Math.sin(Math.abs(pitch)) + headH * sinP;
+          const hx = ag.x + lz * Math.sin(ag.yaw);
+          const hz = ag.z + lz * Math.cos(ag.yaw);
+          const hy = ag.y + pelvisY + headH * cosP;
+          const hres = collisionWorld.resolveCircleAtY(hx, hy - 0.18, hz, 0.15, 0.36);
+          if (hres.hit && ag.headHitCd <= 0) {
+            ag.headHitCd = 0.3;
+            const slideSpd = Math.hypot(ag.ragSlideVx, ag.ragSlideVz);
+            ag.ragVel[7] += (ag.ragVel[7] >= 0 ? 1 : -1) * 1.9;
+            ag.ragSlideVx *= 0.35;
+            ag.ragSlideVz *= 0.35;
+            ag.ragTumbleZ += (rand() - 0.5) * 0.5;
+            if (slideSpd > 2.2) spawnBloodBurst(hx, hy, hz, 6);
+          }
+        }
+
+        // BODY COLLISION CHAIN: flying shooter corpses bowl LIVING shooters
+        // down the same way — and the living ones get back up.
+        if (ag.ragChainHits < 3) {
+          const spd = Math.hypot(ag.ragSlideVx, ag.ragSlideVz);
+          if (spd > 2.0) {
+            const sdx = ag.ragSlideVx / spd;
+            const sdz = ag.ragSlideVz / spd;
+            for (let j = 0; j < agents.length; j++) {
+              const o = agents[j];
+              if (o === ag || !o.alive || o.dying || o.knockdownT > 0) continue;
+              if (Math.abs(o.y - ag.y) > 1.6) continue;
+              const ddx = o.x - ag.x;
+              const ddz = o.z - ag.z;
+              if (ddx * ddx + ddz * ddz > 0.72) continue;
+              o.knockdownT = o.knockdownMax = 1.15 + rand() * 0.6;
+              const fwdDot = sdx * Math.sin(o.yaw) + sdz * Math.cos(o.yaw);
+              o.knockdownDir = fwdDot >= 0 ? 1 : -1;
+              o.knockdownRoll = (rand() - 0.5) * 0.9;
+              o.knockbackVx += sdx * spd * 0.35;
+              o.knockbackVz += sdz * spd * 0.35;
+              o.staggerTimer = Math.max(o.staggerTimer, 0.3);
+              ag.ragSlideVx *= 0.55;
+              ag.ragSlideVz *= 0.55;
+              ag.ragChainHits++;
+              break;
+            }
+          }
+        }
         updateEnemyCarbineVisual(ag.gunVisual, dt, elapsed, 0, ag.id);
         continue;
       }
+
+      // Track true velocity — the momentum a killing shot inherits
+      if (dt > 0.0001) {
+        ag.velX = (ag.x - ag.prevX) / dt;
+        ag.velZ = (ag.z - ag.prevZ) / dt;
+        ag.speedNow = Math.hypot(ag.velX, ag.velZ);
+      }
+      ag.prevX = ag.x;
+      ag.prevZ = ag.z;
 
       if (ag.staggerTimer > 0) {
         ag.staggerTimer = Math.max(0, ag.staggerTimer - dt);
@@ -1328,6 +1575,18 @@ export function buildEnemyShooterSystem(
       if (ag.stunTimer > 0) {
         ag.stunTimer = Math.max(0, ag.stunTimer - dt);
         poseLivingShooter(ag, 0, elapsed);
+        updateEnemyCarbineVisual(ag.gunVisual, dt, elapsed, 0.05, ag.id);
+        ag.rayBox.min.set(ag.x - 0.38, ag.y, ag.z - 0.38);
+        ag.rayBox.max.set(ag.x + 0.38, ag.y + 1.45 * ag.bodyScale, ag.z + 0.38);
+        continue;
+      }
+
+      // KNOCKDOWN (bowled over by a flying body): down, a beat, back up —
+      // parallel to the stun branch; he cannot act while down.
+      if (ag.knockdownT > 0) {
+        ag.knockdownT = Math.max(0, ag.knockdownT - dt);
+        poseLivingShooter(ag, 0, elapsed);
+        poseShooterKnockdown(ag);
         updateEnemyCarbineVisual(ag.gunVisual, dt, elapsed, 0.05, ag.id);
         ag.rayBox.min.set(ag.x - 0.38, ag.y, ag.z - 0.38);
         ag.rayBox.max.set(ag.x + 0.38, ag.y + 1.45 * ag.bodyScale, ag.z + 0.38);
@@ -1953,6 +2212,15 @@ export function buildEnemyShooterSystem(
     const ag = agentsByKey.get(agentKey);
     if (!ag || !ag.alive || ag.dying) return false;
     ag.hp -= damage;
+    // HIT-LOCATION FIDELITY (parity with zombies): hit height band → zone.
+    // Shooter head center sits ~1.54·bodyScale (melee hitHeight code), so the
+    // zombie bands (1.36/1.00/0.78) read the same on this rig.
+    if (hitPoint) {
+      const relH = (hitPoint.y - ag.y) / Math.max(0.5, ag.bodyScale);
+      ag.hitZone = relH >= 1.36 ? 'head' : relH >= 1.0 ? 'chest' : relH >= 0.78 ? 'body' : 'limb';
+    } else {
+      ag.hitZone = 'body';
+    }
     ag.staggerTimer = 0.22;
     ag.staggerDuration = 0.22;
     ag.reactionKind = null;
@@ -1965,12 +2233,14 @@ export function buildEnemyShooterSystem(
       const toSz = shooterPos.z - ag.z;
       hitFromFront = toSx * Math.sin(ag.yaw) + toSz * Math.cos(ag.yaw) >= 0;
     }
+    ag.hitFromFront = hitFromFront;
     ag.flinchPitch = hitFromFront ? -0.45 : 0.40;
     ag.flinchYaw = (rand() < 0.5 ? -1 : 1) * 0.32;
     const bx = hitPoint ? hitPoint.x : ag.x;
     const by = hitPoint ? hitPoint.y : ag.y + 1.15 * ag.bodyScale;
     const bz = hitPoint ? hitPoint.z : ag.z;
-    spawnBloodBurst(bx, by, bz, ag.hp <= 0 ? 22 : 11, shooterPos);
+    const prox = bloodProximity(shooterPos, bx, bz);
+    spawnBloodBurst(bx, by, bz, Math.round((ag.hp <= 0 ? 22 : 11) * prox.countMul), shooterPos, prox.sizeMul);
 
     if (ag.hp <= 0) {
       ag.hp = 0;
@@ -1979,18 +2249,41 @@ export function buildEnemyShooterSystem(
       ag.deathProgress = 0;
       ag.fallDir = hitFromFront ? -1 : 1;
       releaseCoverClaim(ag);
-      // Ragdoll impulse: the body is thrown along the shot's travel
+      // Ragdoll impulse: the body is thrown along the shot's travel.
+      // Strength = gun power (damage/48, same law as zombies) — was a flat
+      // 1.0 for every gun; now a shotgun blast throws harder than a carbine.
       if (shooterPos) {
         const ix = ag.x - shooterPos.x;
         const iz = ag.z - shooterPos.z;
         const il = Math.hypot(ix, iz) || 1;
         ag.ragImpX = ix / il;
         ag.ragImpZ = iz / il;
-        ag.ragImpStr = 1.0;
+        ag.ragImpStr = THREE.MathUtils.clamp(damage / 48, 0.55, 1.55);
       } else {
         ag.ragImpX = -Math.sin(ag.yaw);
         ag.ragImpZ = -Math.cos(ag.yaw);
         ag.ragImpStr = 0.7;
+      }
+      // MOMENTUM — earned launch only: victim's own tracked speed scales the
+      // throw (a rusher at 4.55 m/s flies ~1.7× a standing man; cap 2.6).
+      const momBoost = 1 + THREE.MathUtils.clamp(ag.speedNow, 0, 5.5) * 0.16;
+      ag.ragImpStr = Math.min(2.6, ag.ragImpStr * momBoost);
+      // RARE decapitation — same rule as zombies: killing HEAD hit, single-hit
+      // damage ≥ 45 (point-blank shotgun aggregate only), range ≤ 3.0 m.
+      if (ag.hitZone === 'head' && damage >= 45 && shooterPos) {
+        const sd = Math.hypot(ag.x - shooterPos.x, ag.z - shooterPos.z);
+        if (sd <= 3.0) {
+          ag.headBlown = true;
+          const proxN = bloodProximity(shooterPos, ag.x, ag.z);
+          spawnBloodBurst(
+            ag.x,
+            ag.y + 1.48 * ag.bodyScale,
+            ag.z,
+            Math.round(16 * proxN.countMul),
+            shooterPos,
+            proxN.sizeMul,
+          );
+        }
       }
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
       if (ag.sniperGlint) ag.sniperGlint.visible = false;
@@ -2085,14 +2378,31 @@ export function buildEnemyShooterSystem(
       ag.flinchYaw = 0.22;
     }
 
+    // Melee kinds name the struck area — feed the hit-location system
+    ag.hitZone =
+      kind === 'head_left' || kind === 'head_right' || kind === 'overhead'
+        ? 'head'
+        : kind === 'chest_stab'
+          ? 'chest'
+          : 'body';
+    ag.hitFromFront = true;
+
     const hitHeight =
       kind === 'head_left' || kind === 'head_right' || kind === 'overhead'
         ? ag.y + 1.54 * ag.bodyScale
         : ag.y + 1.12 * ag.bodyScale;
     const isBlade =
       kind === 'chest_stab' || kind === 'overhead' || kind === 'underhand' || kind === 'slash';
-    // Bash impacts bleed heavier than bullet hits (realism pass)
-    spawnBloodBurst(ag.x, hitHeight, ag.z, isBlade ? (ag.hp <= 0 ? 20 : 12) : ag.hp <= 0 ? 14 : 8, shooterPos);
+    // Bash impacts bleed heavier than bullet hits (realism pass), proximity-scaled
+    const proxM = bloodProximity(shooterPos, ag.x, ag.z);
+    spawnBloodBurst(
+      ag.x,
+      hitHeight,
+      ag.z,
+      Math.round((isBlade ? (ag.hp <= 0 ? 20 : 12) : ag.hp <= 0 ? 14 : 8) * proxM.countMul),
+      shooterPos,
+      proxM.sizeMul,
+    );
 
     if (ag.hp <= 0) {
       ag.hp = 0;
@@ -2111,7 +2421,10 @@ export function buildEnemyShooterSystem(
         ag.ragImpX = -Math.sin(ag.yaw);
         ag.ragImpZ = -Math.cos(ag.yaw);
       }
-      ag.ragImpStr = isBlade ? 1.5 : 2.3;
+      // Base severity stays Lotty's (blade 1.5 / bash 2.3); the victim's own
+      // momentum scales it like bullet kills — earned, capped at 2.6.
+      const momBoostM = 1 + THREE.MathUtils.clamp(ag.speedNow, 0, 5.5) * 0.16;
+      ag.ragImpStr = Math.min(2.6, (isBlade ? 1.5 : 2.3) * momBoostM);
       if (ag.sniperLaser) ag.sniperLaser.visible = false;
       if (ag.sniperGlint) ag.sniperGlint.visible = false;
       pruneCorpses();
@@ -2127,6 +2440,7 @@ export function buildEnemyShooterSystem(
     if (idx >= 0) agents.splice(idx, 1);
     agentsByKey.delete(agentKey);
     root.remove(ag.root);
+    if (ag.headDetached) root.remove(ag.headPivot);
     if (ag.sniperLaser) root.remove(ag.sniperLaser);
     disposeEnemyCarbineVisual(ag.gunVisual);
     return true;
@@ -2144,6 +2458,7 @@ export function buildEnemyShooterSystem(
   const clearAll = () => {
     for (let i = 0; i < agents.length; i++) {
       root.remove(agents[i].root);
+      if (agents[i].headDetached) root.remove(agents[i].headPivot);
       if (agents[i].sniperLaser) root.remove(agents[i].sniperLaser!);
       disposeEnemyCarbineVisual(agents[i].gunVisual);
     }

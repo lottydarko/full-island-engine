@@ -340,6 +340,7 @@ const MAX_HEALTH = 100;
 // Cigarettes & Dopamine tuning: 7 cigarettes per green pack; hold RB / T to smoke continuously & chain sticks!
 const START_CIGARETTES = CIGARETTES_PER_PACK; // 7 (1 full green pack)
 const CIG_BURN_SEC = 1.9; // Burns out fast (~1.9s per cigarette while dragging)
+const SMOKE_DURATION_SEC = 3.0; // Full smoke gesture (lower → light → drag → ash tap) the render phases are normalized against
 const CIG_MIN_PUFF_SEC = 0.65; // Minimum quick-tap puff duration
 const CIG_SWAP_SEC = 0.54; // Animated dip down to grab & light next cigarette from pack
 const START_DOPAMINE = 78;
@@ -641,12 +642,6 @@ export class Demo2Director {
     }
     if (e.code === 'KeyR' && !this.isSmoking && !this.suppressPadReload && this.slot < SHARED_SLOTS.length) {
       this.host.getFpsWeaponView().triggerReload();
-    }
-  };
-
-  private handleKeyUp = (e: KeyboardEvent) => {
-    if (e.code === 'KeyT') {
-      this.smokeKeyHeld = false;
     }
   };
 

@@ -103,6 +103,12 @@ export interface RealisticHandsRig {
   leftHandGroup: THREE.Group;
   /** Exact socket nested inside the cupped left leather palm so drinks & items lock 100% into the hand */
   leftPalmSocket: THREE.Group;
+  /** Shared view-rig materials (ONE set serves both hands) — exposed additively
+   * for state effects (e.g. bloodiness tinting by the weapon view). No behavior
+   * change: these are the same material instances the rig already uses. */
+  skinMat?: THREE.MeshPhysicalMaterial;
+  leatherMat?: THREE.MeshPhysicalMaterial;
+  sleeveMat?: THREE.MeshPhysicalMaterial;
   rightIndex: FingerJoints;
   /** Subtle playful weapon roll/pitch impulse driven by idle hand fidgets (zero GC) */
   fidgetWeaponRoll: number;
@@ -2033,6 +2039,9 @@ export function buildRealisticHands(
     rightHandGroup: rightHandPivot,
     leftHandGroup: leftHandPivot,
     leftPalmSocket,
+    skinMat,
+    leatherMat,
+    sleeveMat,
     rightIndex: right.index,
     fidgetWeaponRoll: 0,
     fidgetWeaponPitch: 0,

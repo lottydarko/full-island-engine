@@ -62,6 +62,7 @@ export class WarehouseWarDirector {
   private elevatorState: WarehouseElevatorState = 'locked';
   private doorOpen01 = 0;
   private rideTimer = 0;
+  private rideTargetFloor: WarehouseWarFloorNumber = 1;
   private swapDispatched = false;
   private swapCompleted = false;
   private cabStayTimer = 0;
@@ -150,6 +151,7 @@ export class WarehouseWarDirector {
     this.elevatorState = 'locked';
     this.doorOpen01 = 0;
     this.rideTimer = 0;
+    this.rideTargetFloor = floor;
     this.swapDispatched = false;
     this.swapCompleted = false;
     this.cabStayTimer = 0;
@@ -220,8 +222,24 @@ export class WarehouseWarDirector {
 
     this.floorPopulated = true;
     this.floor = map.floorNumber;
-    if (this.elevatorState !== 'arriving') {
+    // D3 FIX (Muse pass): a mid-ride populate (the floor swap calls this while
+    // the cab is 'closing'/'riding') must NOT reset the state machine to
+    // 'locked' — that re-applied the boarding gate to a player who had already
+    // arrived and sealed him inside the cab on the new floor. During a ride we
+    // only keep the doors physically shut + the locked visual for the remainder
+    // of the ride; the state machine stays in 'riding' so 'arriving' can fire
+    // and the doors open unconditionally on arrival. The floor-clear gate
+    // applies to BOARDING/ASCENT only, never to arrival.
+    const rideInProgress =
+      this.elevatorState === 'closing' ||
+      this.elevatorState === 'riding' ||
+      this.elevatorState === 'arriving';
+    if (!rideInProgress) {
       this.elevatorState = 'locked';
+      this.doorOpen01 = 0;
+      map.elevator.setDoorOpen01(0);
+      map.elevator.setUnlockedVisual(false);
+    } else {
       this.doorOpen01 = 0;
       map.elevator.setDoorOpen01(0);
       map.elevator.setUnlockedVisual(false);
@@ -247,6 +265,7 @@ export class WarehouseWarDirector {
     }
     this.elevatorState = 'closing';
     this.rideTimer = 0;
+    this.rideTargetFloor = (this.floor + 1) as WarehouseWarFloorNumber;
     this.swapDispatched = false;
     this.swapCompleted = false;
     this.cabStayTimer = 0;
@@ -436,7 +455,9 @@ export class WarehouseWarDirector {
         promptLabel = `ENTER FREIGHT ELEVATOR → FLOOR 0${this.floor + 1}`;
       }
     } else if (this.elevatorState === 'riding' || this.elevatorState === 'closing') {
-      promptLabel = `FREIGHT ELEVATOR ASCENDING → FLOOR 0${Math.min(3, this.floor + 1)}`;
+      // Use the latched ride target: populateCurrentFloor updates this.floor
+      // mid-ride, so floor+1 would overshoot the destination after the swap.
+      promptLabel = `FREIGHT ELEVATOR ASCENDING → FLOOR 0${this.rideTargetFloor}`;
     }
 
     // Update zero-allocation HUD snapshot

@@ -45,6 +45,7 @@ export type ArenaSoundKind =
   | 'stash_use'
   | 'cash_count'
   | 'butt_strike'
+  | 'head_bash'
   | 'knife_stab'
   | 'knife_slash'
   | 'stealth_choke';
@@ -350,6 +351,8 @@ class ArenaAudioEngine {
       highpassHz?: number;
       spaceFilter?: boolean;
       delaySec?: number;
+      /** Player-gun warmth (item 8): +dB lowshelf @220 Hz, −0.4×dB highshelf @6.8 kHz */
+      bodyDb?: number;
     },
   ): boolean {
     const ctx = this.ensureContext();
@@ -404,6 +407,21 @@ class ArenaAudioEngine {
         tail.connect(air);
         tail = air;
       }
+    }
+
+    if (opts.bodyDb && opts.bodyDb !== 0) {
+      const ls = ctx.createBiquadFilter();
+      ls.type = 'lowshelf';
+      ls.frequency.value = 220;
+      ls.gain.value = opts.bodyDb;
+      tail.connect(ls);
+      tail = ls;
+      const hs = ctx.createBiquadFilter();
+      hs.type = 'highshelf';
+      hs.frequency.value = 6800;
+      hs.gain.value = -0.4 * opts.bodyDb;
+      tail.connect(hs);
+      tail = hs;
     }
 
     const g = ctx.createGain();
@@ -609,7 +627,11 @@ class ArenaAudioEngine {
     }
 
     const atten = distanceM <= 1.2 ? 1.0 : Math.max(0.1, 1 / (1 + distanceM * 0.042));
-    const jitter = 0.96 + Math.random() * 0.08;
+    // DYNAMICS (item 8, player only): wider per-shot rate jitter (0.93–1.07 vs
+    // 0.96–1.04) and a per-shot volume swing (0.92–1.08) so no two of the
+    // player's shots sound identical. Enemy fire keeps the old tight jitter.
+    const jitter = isPlayerShot ? 0.93 + Math.random() * 0.14 : 0.96 + Math.random() * 0.08;
+    const dynVol = isPlayerShot ? 0.92 + Math.random() * 0.16 : 1.0;
     const isFar = distanceM > 14;
     const isEnemy = !isPlayerShot;
 
@@ -643,11 +665,12 @@ class ArenaAudioEngine {
       const buf = this.pickBufferFromPool('sniper', GUNFIRE_BASE, GUNFIRE_POOLS.sniper);
       if (buf) {
         return this.playDecodedSample(buf, {
-          volume: 1.05 * atten,
+          volume: (isPlayerShot ? 1.05 * dynVol : 1.05) * atten,
           rate: 0.96 * jitter,
           toGunBus: true,
           lowpassHz: isFar ? Math.max(2200, 8200 - distanceM * 55) : 18500,
           spaceFilter: true,
+          bodyDb: isPlayerShot ? 3 : undefined,
         });
       }
       return false;
@@ -662,11 +685,13 @@ class ArenaAudioEngine {
       );
       if (buf) {
         return this.playDecodedSample(buf, {
-          volume: (profile === 'pump_shotgun' ? 1.12 : 1.02) * atten,
+          volume: (profile === 'pump_shotgun' ? 1.12 : 1.02) * (isPlayerShot ? dynVol : 1) * atten,
           rate: (profile === 'futuristic' ? 1.04 : 0.98) * jitter,
           toGunBus: true,
           lowpassHz: distLowpass,
           spaceFilter: true,
+          // WARMTH (item 8): the two big guns get the full body EQ
+          bodyDb: isPlayerShot ? 4 : undefined,
         });
       }
       return false;
@@ -678,12 +703,13 @@ class ArenaAudioEngine {
       if (buf) {
         // Trim burst recording cleanly to a punchy single-round / short-burst window per trigger event
         return this.playDecodedSample(buf, {
-          volume: (isPlayerShot ? 1.02 : 0.92) * atten,
+          volume: (isPlayerShot ? 1.02 * dynVol : 0.92) * atten,
           rate: (profile === 'enemy_full_auto' ? 0.92 : 1.0) * jitter,
           toGunBus: true,
           maxDurationSec: 0.28,
           lowpassHz: distLowpass,
           spaceFilter: true,
+          bodyDb: isPlayerShot ? 3 : undefined,
         });
       }
       return false;
@@ -694,11 +720,12 @@ class ArenaAudioEngine {
       const buf = this.pickBufferFromPool('pistol', GUNFIRE_BASE, pool);
       if (buf) {
         return this.playDecodedSample(buf, {
-          volume: (isPlayerShot ? 0.96 : 0.88) * atten,
+          volume: (isPlayerShot ? 0.96 * dynVol : 0.88) * atten,
           rate: (profile === 'enemy_pistol' ? 0.93 : 1.0) * jitter,
           toGunBus: true,
           lowpassHz: distLowpass,
           spaceFilter: true,
+          bodyDb: isPlayerShot ? 3 : undefined,
         });
       }
       return false;
@@ -709,18 +736,19 @@ class ArenaAudioEngine {
     const buf = this.pickBufferFromPool('carbine', GUNFIRE_BASE, pool);
     if (buf) {
       return this.playDecodedSample(buf, {
-        volume: (isPlayerShot ? 1.06 : 0.96) * atten,
+        volume: (isPlayerShot ? 1.06 * dynVol : 0.96) * atten,
         rate: (profile === 'enemy_carbine' ? 0.92 : 1.0) * jitter,
         toGunBus: true,
         maxDurationSec: 0.68,
         lowpassHz: distLowpass,
         spaceFilter: true,
+        bodyDb: isPlayerShot ? 3 : undefined,
       });
     }
     return false;
   }
 
-  public play(kind: ArenaSoundKind, distanceM = 0): void {
+  public play(kind: ArenaSoundKind, distanceM = 0, variant = 0): void {
     if (this.muted) return;
     this.unlock();
 
@@ -930,6 +958,24 @@ class ArenaAudioEngine {
         this.playMeleeThud(145, 36, 0.16, 0.78, 'triangle', 0);
         this.playMeleeNoise(0.055, 'bandpass', 1800, 520, 0.52, 1.8, 0);
         break;
+      case 'head_bash': {
+        // GRAVITY MELEE BASH (item 10) — the loudest, wettest hit in the game.
+        // Layers: skull CRACK on contact (brittle transient + splinter tail),
+        // wet SQUELCH underneath, low THUMP for body. variant = beat index:
+        // beat 1 cracks loudest/sharpest; later beats crack duller (crack
+        // share 1.0 → 0.76 → 0.52) as the skull gives and the squelch grows.
+        const beat = Math.min(2, Math.max(0, variant));
+        const crack = 1 - beat * 0.24;
+        this.playMeleeThud(112, 30, 0.24, 0.98, 'sine', 0);
+        this.playMeleeNoise(0.032, 'bandpass', 3500 - beat * 420, 1600, 0.9 * crack, 1.1, 0);
+        this.playMeleeThud(330 - beat * 45, 95, 0.055, 0.55 * crack, 'triangle', 0);
+        this.playMeleeNoise(0.014, 'bandpass', 2700, 1300, 0.34 * crack, 1.3, 0.028);
+        this.playMeleeNoise(0.012, 'bandpass', 2300, 1100, 0.24 * crack, 1.3, 0.058);
+        this.playMeleeNoise(0.012, 'bandpass', 1900, 900, 0.16 * crack, 1.3, 0.095);
+        this.playMeleeNoise(0.17 + beat * 0.035, 'lowpass', 920 - beat * 160, 230, 0.6 + beat * 0.07, 0.8, 0.012);
+        this.playMeleeNoise(0.11, 'bandpass', 640, 300, 0.42, 1.6, 0.02);
+        break;
+      }
       case 'knife_stab':
         this.playMeleeThud(125, 42, 0.11, 0.6, 'sine', 0);
         this.playMeleeNoise(0.075, 'bandpass', 2800, 1100, 0.48, 2.2, 0);

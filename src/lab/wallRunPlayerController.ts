@@ -660,48 +660,50 @@ export class WallRunPlayerController {
     let pitchKick = 0.016;
     let yawKick = 0.007;
     let rollVel = 0.85;
-    let trauma = 0.18;
+    let trauma = 0.12;
     let fovKick = 0.52;
 
+    // Muse game-feel pass: trauma (the jitter layer) is tuned DOWN ~35% per
+    // class — the punch lives in pitchKick/rollVel below, which are UNCHANGED.
     if (weaponId === 'rustShotgun') {
       pitchKick = 0.044;
       yawKick = 0.016;
       rollVel = 1.75;
-      trauma = 0.36;
+      trauma = 0.23;
       fovKick = 1.35;
     } else if (weaponId === 'rustSmg' || weaponId === 'retroSmg') {
       pitchKick = 0.019;
       yawKick = 0.009;
       rollVel = 1.05;
-      trauma = 0.21;
+      trauma = 0.14;
       fovKick = 0.58;
     } else if (weaponId === 'futuristic') {
       pitchKick = 0.016;
       yawKick = 0.0075;
       rollVel = 0.92;
-      trauma = 0.19;
+      trauma = 0.12;
       fovKick = 0.52;
     } else if (weaponId === 'pistol9mm') {
       pitchKick = 0.025;
       yawKick = 0.0105;
       rollVel = 1.18;
-      trauma = 0.24;
+      trauma = 0.16;
       fovKick = 0.72;
     }
 
     this.cameraPitchKick = THREE.MathUtils.clamp(
-      this.cameraPitchKick + pitchKick * adsScale * (0.92 + Math.random() * 0.18),
+      this.cameraPitchKick + pitchKick * adsScale * (0.95 + Math.random() * 0.10),
       -0.04,
       0.082,
     );
     this.cameraPitchKickVel += pitchKick * 5.8 * adsScale;
     this.cameraYawKick = THREE.MathUtils.clamp(
-      this.cameraYawKick + (this.fireShakeSign * 0.65 + jitter * 0.45) * yawKick * adsScale,
+      this.cameraYawKick + (this.fireShakeSign * 0.65 + jitter * 0.28) * yawKick * adsScale,
       -0.036,
       0.036,
     );
-    this.cameraRollKickVel += (this.fireShakeSign * 0.75 + jitter * 0.35) * rollVel * adsScale;
-    this.cameraTrauma = Math.min(0.58, this.cameraTrauma + trauma * adsScale);
+    this.cameraRollKickVel += (this.fireShakeSign * 0.75 + jitter * 0.22) * rollVel * adsScale;
+    this.cameraTrauma = Math.min(0.4, this.cameraTrauma + trauma * adsScale);
     this.shotFovKick = Math.min(1.9, this.shotFovKick + fovKick * adsScale);
   }
 
@@ -2884,27 +2886,31 @@ export class WallRunPlayerController {
             : 0;
     this.wallCamRoll = THREE.MathUtils.damp(this.wallCamRoll, targetWallCamRoll, 11.5, dt);
 
-    this.cameraPitchKickVel += (-this.cameraPitchKick * 185 - this.cameraPitchKickVel * 19) * dt;
+    // Muse game-feel pass: recoil springs softened (pitch 185/19 → 150/21,
+    // roll 210/24 → 175/26) so the camera RIDES the punch — powerful but
+    // smooth — and the trauma jitter amplitudes are cut ~40% with a faster
+    // trauma decay (6.5 → 7.5/s). The kick itself is untouched.
+    this.cameraPitchKickVel += (-this.cameraPitchKick * 150 - this.cameraPitchKickVel * 21) * dt;
     this.cameraPitchKick = THREE.MathUtils.clamp(
       this.cameraPitchKick + this.cameraPitchKickVel * dt,
       -0.04,
       0.085,
     );
-    this.cameraRollKickVel += (-this.cameraRollKick * 210 - this.cameraRollKickVel * 24) * dt;
+    this.cameraRollKickVel += (-this.cameraRollKick * 175 - this.cameraRollKickVel * 26) * dt;
     this.cameraRollKick = THREE.MathUtils.clamp(
       this.cameraRollKick + this.cameraRollKickVel * dt,
       -0.055,
       0.055,
     );
     this.cameraYawKick = THREE.MathUtils.damp(this.cameraYawKick, 0, 15, dt);
-    this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 6.5);
+    this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 7.5);
     const shakeMag = this.cameraTrauma * this.cameraTrauma;
     const traumaPitch =
-      shakeMag * (0.015 * Math.sin(this.elapsed * 42.0) + 0.006 * Math.cos(this.elapsed * 67.0));
+      shakeMag * (0.009 * Math.sin(this.elapsed * 42.0) + 0.0036 * Math.cos(this.elapsed * 67.0));
     const traumaYaw =
-      shakeMag * (0.010 * Math.cos(this.elapsed * 37.0) + 0.005 * Math.sin(this.elapsed * 59.0));
+      shakeMag * (0.006 * Math.cos(this.elapsed * 37.0) + 0.003 * Math.sin(this.elapsed * 59.0));
     const traumaRoll =
-      shakeMag * (0.020 * Math.sin(this.elapsed * 34.0 + 1.1) + 0.008 * Math.cos(this.elapsed * 53.0));
+      shakeMag * (0.012 * Math.sin(this.elapsed * 34.0 + 1.1) + 0.0048 * Math.cos(this.elapsed * 53.0));
 
     const camSwayMask = 1 - this.slideBlend * 0.4;
     const handheldPitch =

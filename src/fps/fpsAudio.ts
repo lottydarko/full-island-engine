@@ -236,18 +236,26 @@ export class FpsAudioSynth {
         this.playFilteredNoise(0.28, 'bandpass', 920, 1.3, 0.11);
         break;
       case 'fire': {
+        // WARMER / THICKER / MORE DYNAMIC (item 8, synth fallback path — the
+        // sample path in arenaAudio is primary): a low sine THUMP layer under
+        // every class, band centers eased down a touch, and per-shot gain
+        // dynamics keyed by event intensity × a 0.92–1.08 random swing.
+        const inten = ev.intensity * (0.92 + Math.random() * 0.16);
         const isShotgun =
           ev.weaponId === 'futuristic' || ev.weaponId === 'rustShotgun';
         const isSmg = ev.weaponId === 'rustSmg' || ev.weaponId === 'retroSmg';
         if (isShotgun) {
-          this.playTone(180, 38, 0.22, 'sawtooth', 0.24);
-          this.playFilteredNoise(0.25, 'lowpass', 2200, 0.7, 0.26);
+          this.playTone(120, 40, 0.2, 'sine', 0.3 * inten);
+          this.playTone(180, 38, 0.22, 'sawtooth', 0.24 * inten);
+          this.playFilteredNoise(0.25, 'lowpass', 1900, 0.7, 0.26 * inten);
         } else if (isSmg) {
-          this.playTone(230, 58, 0.09, 'sawtooth', 0.15);
-          this.playFilteredNoise(0.1, 'bandpass', 1800, 0.8, 0.18);
+          this.playTone(115, 42, 0.1, 'sine', 0.2 * inten);
+          this.playTone(230, 58, 0.09, 'sawtooth', 0.15 * inten);
+          this.playFilteredNoise(0.1, 'bandpass', 1600, 0.8, 0.18 * inten);
         } else {
-          this.playTone(260, 62, 0.11, 'triangle', 0.16);
-          this.playFilteredNoise(0.12, 'bandpass', 2100, 0.85, 0.18);
+          this.playTone(118, 40, 0.13, 'sine', 0.24 * inten);
+          this.playTone(260, 62, 0.11, 'triangle', 0.16 * inten);
+          this.playFilteredNoise(0.12, 'bandpass', 1800, 0.85, 0.18 * inten);
         }
         break;
       }

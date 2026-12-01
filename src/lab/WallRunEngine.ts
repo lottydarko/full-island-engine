@@ -113,6 +113,28 @@ function mapWeaponIdToGunshotProfile(wid: string): GunshotAudioProfile | null {
   }
 }
 
+/**
+ * Per-weapon haptics profiles (haptics-design-reference.md feel table).
+ * strong = low-frequency motor (weight), weak = high-frequency motor
+ * (texture/crack), ms = pulse duration, trigger = impulse-trigger bonus
+ * magnitude where 'trigger-rumble' exists (never the only channel).
+ */
+const WEAPON_RUMBLE_PROFILES: Record<
+  string,
+  { strong: number; weak: number; ms: number; trigger: number }
+> = {
+  // КС-23 «Восток» pump shotgun — one heavy push, the only gun past 150 ms
+  rustShotgun: { strong: 0.95, weak: 0.5, ms: 180, trigger: 0.9 },
+  // Pistol — sharp little kick, weak motor leads
+  pistol9mm: { strong: 0.35, weak: 0.7, ms: 60, trigger: 0.5 },
+  // ПП-41 «Гроза» SMG — shorter + lighter than the rifle = reads as a faster gun
+  rustSmg: { strong: 0.35, weak: 0.55, ms: 45, trigger: 0.5 },
+  retroSmg: { strong: 0.35, weak: 0.55, ms: 45, trigger: 0.5 },
+  futuristic: { strong: 0.55, weak: 0.6, ms: 70, trigger: 0.65 },
+  // АК-74М «Вектор» / service carbine class — short deep thump, per shot
+  default: { strong: 0.55, weak: 0.6, ms: 70, trigger: 0.65 },
+};
+
 export class WallRunEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -162,6 +184,10 @@ export class WallRunEngine {
     hideZ: 0,
     peekEdgeSign: 1 as -1 | 1,
     peekOverTop: false,
+    // Muse cover pass: input-driven peek state. 'hide' = neutral middle hide
+    // (no side assigned, no camera turn), 'side' = deliberate slide to an edge
+    // while ADS held, 'top' = peek over low cover from the middle.
+    peekMode: 'hide' as 'hide' | 'side' | 'top',
     leanDirX: 0,
     leanDirZ: 0,
     lean01: 0,
@@ -171,6 +197,7 @@ export class WallRunEngine {
     wasAdsPeeking: false,
   };
   private coverContextNear = false;
+  private _adsTapWasDown = false;
   private _padCoverLbWas = false;
   private _padCoverRbWas = false;
   private _padCoverLbTimer = 0;
@@ -275,6 +302,28 @@ export class WallRunEngine {
   private _meleeKnifeBeat = 0;
   private _lastMeleeClickAt = -10;
   private _meleeCamFwd = new THREE.Vector3();
+  // Melee items 9/10 (Muse pass): stomp arm/sequence state, face-contact
+  // scratch vectors, camera splatter drops. Fall speed comes from the
+  // engine's existing _parkourState.verticalVel (computed every frame in
+  // syncParkourStateFromPlayer) — no second tracker.
+  private _stompArm: { key: string; kind: 'zombie' | 'shooter' } | null = null;
+  private _stompArmT = 0;
+  private _stompState: {
+    active: boolean;
+    key: string;
+    kind: 'zombie' | 'shooter';
+    timer: number;
+    beatsDone: number;
+    x: number;
+    z: number;
+  } = { active: false, key: '', kind: 'zombie', timer: 0, beatsDone: 0, x: 0, z: 0 };
+  private _meleeCamPos = new THREE.Vector3();
+  private _meleeCamDir = new THREE.Vector3();
+  private _splatterCanvas: HTMLCanvasElement | null = null;
+  private _splatterCtx: CanvasRenderingContext2D | null = null;
+  private _splatterDrops: Array<{ x: number; y: number; r: number; a: number; drip: number }> = [];
+  private _splatterFade = 0;
+
   private _meleeState: {
     active: boolean;
     mode: MeleeAnimMode;
@@ -485,6 +534,34 @@ export class WallRunEngine {
       shootableMeshes: this.course.hitMeshes,
       onSoundEvent: (ev) => {
         this.audio.handleSoundEvent(ev);
+        // Haptics language (Muse pass): LIGHT LITTLE TAPS on the weak motor,
+        // fired on the same event that plays the sound. Taps are felt, not
+        // noticed; the strong motor joins only real impacts (mount, landing).
+        switch (ev.event) {
+          case 'footstep': {
+            // Soft tick under the stride, ±10% jitter so it never feels metronomic
+            const jitter = 0.9 + Math.random() * 0.2;
+            this.triggerControllerRumble(0, (0.18 + Math.random() * 0.07) * jitter, 35);
+            break;
+          }
+          case 'wall_mount':
+          case 'ledge_climb':
+            // Palm planting — the firmest tap, a little strong motor allowed
+            this.triggerControllerRumble(0.15, 0.35, 60);
+            break;
+          case 'ledge_drop':
+          case 'wall_leap':
+            // Letting go — deliberately lighter + quicker than the mount
+            this.triggerControllerRumble(0, 0.25, 35);
+            break;
+          case 'land': {
+            const inten = THREE.MathUtils.clamp(ev.intensity ?? 0.8, 0, 1);
+            this.triggerControllerRumble(0.22 * inten, 0.34 * inten, 50);
+            break;
+          }
+          default:
+            break;
+        }
         if (
           ev.event === 'wall_mount' ||
           ev.event === 'wall_step' ||
@@ -1740,31 +1817,41 @@ export class WallRunEngine {
     }
 
     if (ev.event === 'fire') {
-      // Crisp tactical firing camera recoil + Xbox controller dual-rumble vibration for intense feel without eye strain!
+      // Crisp tactical firing camera recoil + per-weapon Xbox haptics (feel
+      // table from haptics-design-reference.md: differentiate on strong/weak
+      // mix + duration, weak motor carries the crack, strong carries weight).
       const adsBlend = this.demo2Director?.getAdsState().adsBlend ?? 0;
       this.player.applyWeaponFireShake(ev.weaponId, adsBlend);
-      if (ev.weaponId === 'rustShotgun') {
-        this.triggerControllerRumble(0.95, 0.72, 130);
-      } else if (ev.weaponId === 'pistol9mm') {
-        this.triggerControllerRumble(0.58, 0.42, 65);
-      } else {
-        this.triggerControllerRumble(0.54, 0.38, 58);
-      }
+      const prof = WEAPON_RUMBLE_PROFILES[ev.weaponId] ?? WEAPON_RUMBLE_PROFILES.default;
+      this.triggerControllerRumble(prof.strong, prof.weak, prof.ms, {
+        trigger: prof.trigger,
+        triggerSide: 'right',
+      });
       if (this.postBlur) {
         const strength =
           ev.weaponId === 'rustShotgun' ? 0.32 : ev.weaponId === 'pistol9mm' ? 0.16 : 0.20;
         this.postBlur.triggerRecoilMicroSmear(strength);
       }
-    } else if (ev.event === 'pump' || ev.event === 'reload_end') {
-      this.triggerControllerRumble(0.28, 0.22, 50);
+    } else if (ev.event === 'pump') {
+      // Pump rack: a mechanical clack on the weak motor, ~on the pump sound.
+      this.triggerControllerRumble(0, 0.3, 40);
+    } else if (ev.event === 'reload_end') {
+      this.triggerControllerRumble(0, 0.22, 35);
     }
   }
 
-  /** Fires Xbox/WebGamepad dual-rumble haptic feedback safely on any connected controller. */
+  /**
+   * Fires Xbox/WebGamepad haptic feedback safely on any connected controller.
+   * Dual-rumble is the base layer and must always read complete on its own;
+   * where the pad advertises 'trigger-rumble' (Chrome/Edge on Windows, Xbox
+   * pads), an impulse-trigger pulse is added as a BONUS layer under the
+   * finger doing the work — never the only channel.
+   */
   private triggerControllerRumble(
     strongMagnitude: number,
     weakMagnitude: number,
     durationMs: number,
+    opts?: { trigger?: number; triggerSide?: 'left' | 'right' },
   ) {
     if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
     const pads = navigator.getGamepads();
@@ -1773,13 +1860,16 @@ export class WallRunEngine {
       const actuator = (
         p as Gamepad & {
           vibrationActuator?: {
+            effects?: string[];
             playEffect?: (
               type: string,
               params: {
                 startDelay: number;
                 duration: number;
-                weakMagnitude: number;
-                strongMagnitude: number;
+                weakMagnitude?: number;
+                strongMagnitude?: number;
+                leftTrigger?: number;
+                rightTrigger?: number;
               },
             ) => Promise<string>;
           };
@@ -1795,6 +1885,29 @@ export class WallRunEngine {
           });
         } catch {
           // ignore unsupported rumble effect
+        }
+        if (
+          opts?.trigger &&
+          opts.trigger > 0 &&
+          actuator.effects &&
+          actuator.effects.includes('trigger-rumble')
+        ) {
+          try {
+            void actuator.playEffect('trigger-rumble', {
+              startDelay: 0,
+              duration: Math.max(20, Math.round(Math.min(durationMs, 60))),
+              leftTrigger:
+                opts.triggerSide === 'left'
+                  ? THREE.MathUtils.clamp(opts.trigger, 0, 1)
+                  : 0,
+              rightTrigger:
+                opts.triggerSide === 'right'
+                  ? THREE.MathUtils.clamp(opts.trigger, 0, 1)
+                  : 0,
+            });
+          } catch {
+            // ignore unsupported trigger rumble
+          }
         }
       }
       break;
@@ -1959,13 +2072,16 @@ export class WallRunEngine {
     });
   }
 
-  // ============ TIGHT WALL-HUG COVER & PARALLEL-POV CORNER PEEK ============
+  // ============ TIGHT WALL-HUG COVER & INPUT-DRIVEN PEEK (Muse pass) ============
   // Pressing LB + RB simultaneously ONCE (or keyboard Q) when close (<= 1.65m) to a solid
-  // wall/crate/pillar locks the player tightly against the wall and turns their POV parallel
-  // to the wall they are hugging. You can slide right up to either edge of the wall without
+  // wall/crate/pillar locks the player tightly against the wall at THEIR OWN lateral
+  // position — a neutral MIDDLE HIDE: no peek side is assigned and the POV is NOT
+  // auto-turned toward an edge. You can slide right up to either edge of the wall without
   // detaching; cover stays locked until you press LB + RB (or Q) again!
-  // Holding ADS (LT / RMB) glides smoothly to the closest edge, swings POV around the corner
-  // so you can aim freely & shoot, and pulls back tight & parallel when released.
+  // Peeking is a DELIBERATE second move while ADS (LT / RMB) stays held:
+  //  - slide to an edge zone -> SIDE peek (feet glide to the corner, POV swings out)
+  //  - stay mid-face on low cover (top <= player height) -> TOP peek over the rim
+  //  - slide back toward the middle on low cover -> side peek transitions up into top peek
   private findClosestHideFace(maxDistM = 1.65): {
     hideX: number;
     hideZ: number;
@@ -2119,31 +2235,31 @@ export class WallRunEngine {
     const along =
       (this._playerPos.x - cs.faceCenterX) * cs.tangentX +
       (this._playerPos.z - cs.faceCenterZ) * cs.tangentZ;
-    // Prefer whichever corner edge the player is closest to; if centered, align with current look direction
+    // Muse cover pass: entry is a NEUTRAL MIDDLE HIDE. peekEdgeSign is tracked
+    // passively (lean/roll math only) — it is NOT assigned as a peek side, the
+    // POV is NOT auto-turned toward an edge, and no peek mode is engaged until
+    // the player deliberately slides while holding ADS.
     if (Math.abs(along) > 0.14) {
       cs.peekEdgeSign = along >= 0 ? 1 : -1;
-    } else {
-      const yaw = this.player.getState().yaw;
-      const lookX = -Math.sin(yaw);
-      const lookZ = -Math.cos(yaw);
-      cs.peekEdgeSign = lookX * cs.tangentX + lookZ * cs.tangentZ >= 0 ? 1 : -1;
     }
-    cs.side = cs.peekEdgeSign;
-    // If barricade is shorter than the player, allow peeking OVER the top anywhere except right at the corner edge!
-    const distToEdge = Math.max(0, cs.halfSpan - Math.abs(along));
-    cs.peekOverTop = cs.isLowCover && distToEdge >= 0.32;
+    cs.side = 0;
+    cs.peekMode = 'hide';
+    cs.peekOverTop = false;
     cs.leanDirX = cs.tangentX * cs.peekEdgeSign;
     cs.leanDirZ = cs.tangentZ * cs.peekEdgeSign;
-    // Smoothly turn POV parallel to the wall as we hug into cover
-    cs.turnInTimer = 0.65;
+    cs.turnInTimer = 0;
     cs.adsTurnTimer = 0;
     cs.wasAdsPeeking = false;
+    // Haptics: the cover snap lands in the hand — a solid little thock.
+    this.triggerControllerRumble(0.25, 0.4, 70);
     return true;
   }
 
   private exitCover() {
     this.coverState.active = false;
     this.coverState.side = 0;
+    this.coverState.peekMode = 'hide';
+    this.coverState.peekOverTop = false;
     this.coverState.turnInTimer = 0;
     this.coverState.adsTurnTimer = 0;
     this.coverState.wasAdsPeeking = false;
@@ -2159,6 +2275,13 @@ export class WallRunEngine {
       this.demo2Director?.setCoverHudState(false, false);
       return;
     }
+
+    // Haptics: going to ADS gets the smallest click in the game (rising edge only).
+    const adsHeldNow = this.demo2Director.getAdsState().adsBlend > 0.14;
+    if (adsHeldNow && !this._adsTapWasDown) {
+      this.triggerControllerRumble(0, 0.2, 28, { trigger: 0.3, triggerSide: 'left' });
+    }
+    this._adsTapWasDown = adsHeldNow;
 
     const nearCandidate = cs.active ? null : this.findClosestHideFace(1.65);
     this.coverContextNear = cs.active || nearCandidate !== null;
@@ -2228,31 +2351,43 @@ export class WallRunEngine {
       const maxAlong = Math.max(0, cs.halfSpan - 0.05);
       const clampedAlong = THREE.MathUtils.clamp(rawAlong, -maxAlong, maxAlong);
 
+      // Muse cover pass: the hide point always tracks the player's OWN lateral
+      // position on the rail — ADS never drags it anywhere by itself.
+      cs.hideX = cs.faceCenterX + cs.normalX * standoff + cs.tangentX * clampedAlong;
+      cs.hideZ = cs.faceCenterZ + cs.normalZ * standoff + cs.tangentZ * clampedAlong;
+      // Track the nearer edge passively (lean/roll math only — never a camera turn)
+      if (Math.abs(clampedAlong) > 0.08) {
+        cs.peekEdgeSign = clampedAlong >= 0 ? 1 : -1;
+      }
+
+      // INPUT-DRIVEN PEEK STATE (LT held = adsBlend above threshold):
+      //  - player deliberately slid into an edge zone (<= 0.38 m of an edge) -> SIDE peek
+      //  - mid-face on low cover (cover top <= player height) -> TOP peek over the rim
+      //  - mid-face on tall cover -> stays hidden ('hide'); the player must slide to peek
+      // Sliding back toward the middle on low cover transitions SIDE -> TOP while
+      // LT stays held; releasing LT drops straight back to the neutral hide.
+      const distToEdge = Math.max(0, cs.halfSpan - Math.abs(clampedAlong));
+      const prevPeekMode = cs.peekMode;
       if (!isAdsPeeking) {
-        // Just released ADS? Smoothly turn POV back parallel to the wall!
-        if (cs.wasAdsPeeking) {
-          cs.wasAdsPeeking = false;
-          cs.turnInTimer = 0.55;
-        }
-        cs.hideX = cs.faceCenterX + cs.normalX * standoff + cs.tangentX * clampedAlong;
-        cs.hideZ = cs.faceCenterZ + cs.normalZ * standoff + cs.tangentZ * clampedAlong;
-        // Pick whichever edge the player is closest to (or moving toward)
-        if (Math.abs(clampedAlong) > 0.08) {
-          const nextSign: -1 | 1 = clampedAlong >= 0 ? 1 : -1;
-          if (nextSign !== cs.peekEdgeSign) {
-            cs.peekEdgeSign = nextSign;
-            cs.turnInTimer = Math.max(cs.turnInTimer, 0.38);
-          }
-        }
-        cs.side = cs.peekEdgeSign;
-        // Shorter-than-player barricades allow peeking right OVER the top (unless slid right up to the corner edge!)
-        const distToEdge = Math.max(0, cs.halfSpan - Math.abs(clampedAlong));
-        cs.peekOverTop = cs.isLowCover && distToEdge >= 0.32;
-      } else if (!cs.wasAdsPeeking) {
-        // Just pressed ADS! Begin smooth turn-out around the corner (or over the top) to face past the barricade
+        cs.peekMode = 'hide';
+        cs.wasAdsPeeking = false;
+      } else {
         cs.wasAdsPeeking = true;
+        if (distToEdge <= 0.38) {
+          cs.peekMode = 'side';
+          cs.peekEdgeSign = clampedAlong >= 0 ? 1 : -1;
+        } else if (cs.isLowCover) {
+          cs.peekMode = 'top';
+        } else {
+          cs.peekMode = 'hide';
+        }
+      }
+      if (cs.peekMode === 'side' && prevPeekMode !== 'side') {
+        // Deliberate arrival at the edge: swing the POV out around the corner
         cs.adsTurnTimer = 0.28;
       }
+      cs.peekOverTop = cs.peekMode === 'top';
+      cs.side = cs.peekMode === 'side' ? cs.peekEdgeSign : 0;
 
       // Compute exact locked feet position:
       // - Tucked: hugs tight against the wall at `standoff` and clamped to `[-maxAlong, +maxAlong]`
@@ -2261,49 +2396,35 @@ export class WallRunEngine {
       const cornerTargetX = cs.faceCenterX + cs.normalX * standoff + cs.tangentX * edgeAlong;
       const cornerTargetZ = cs.faceCenterZ + cs.normalZ * standoff + cs.tangentZ * edgeAlong;
 
-      const adsSmooth = THREE.MathUtils.smoothstep(adsBlend, 0.14, 0.88);
+      // Corner assist applies ONLY inside the edge zone the player deliberately
+      // slid into (peekMode 'side') — never an auto-glide from mid-face.
+      // Muse tune: adsSmooth ramp steepened (0.14..0.88 -> 0.14..0.72) and the
+      // ADS rail stiffness raised 14.0 -> 17.5: a bit quick, not too quick.
+      const adsSmooth = THREE.MathUtils.smoothstep(adsBlend, 0.14, 0.72);
       const targetFeetX =
-        isAdsPeeking && !cs.peekOverTop
+        cs.peekMode === 'side'
           ? THREE.MathUtils.lerp(cs.hideX, cornerTargetX, adsSmooth)
           : cs.hideX;
       const targetFeetZ =
-        isAdsPeeking && !cs.peekOverTop
+        cs.peekMode === 'side'
           ? THREE.MathUtils.lerp(cs.hideZ, cornerTargetZ, adsSmooth)
           : cs.hideZ;
 
       // Always keep feet locked tightly to the wall rail (high stiffness perpendicular & at edges)
-      this.player.nudgeFeetToward(targetFeetX, targetFeetZ, isAdsPeeking ? 14.0 : 18.0, dt);
+      this.player.nudgeFeetToward(targetFeetX, targetFeetZ, isAdsPeeking ? 17.5 : 18.0, dt);
       this._playerPos.copy(this.player.getState().position);
 
-      // Turn POV parallel to the wall while hugging cover, and turn around the corner when ADS peeking!
+      // POV guidance exists ONLY for the deliberate side peek: a brief swing out
+      // around the corner when the player slides into the edge zone. In 'hide'
+      // and 'top' the camera is the player's own — no auto-turn, ever.
       const parX = cs.tangentX * cs.peekEdgeSign;
       const parZ = cs.tangentZ * cs.peekEdgeSign;
-      // Angle ~10° away from flat wall so you look cleanly down the wall toward the corner edge
-      const parallelLookX = parX * 0.985 + cs.normalX * 0.17;
-      const parallelLookZ = parZ * 0.985 + cs.normalZ * 0.17;
-      const parallelYaw = Math.atan2(-parallelLookX, -parallelLookZ);
       // Outward look past the wall away from the player's side is (-normalX, -normalZ)
       const outCornerYaw = Math.atan2(cs.normalX, cs.normalZ);
 
-      if (isAdsPeeking) {
-        if (cs.adsTurnTimer > 0) {
-          cs.adsTurnTimer = Math.max(0, cs.adsTurnTimer - dt);
-          this.player.guideYawToward(outCornerYaw, 10.5, dt);
-        }
-      } else {
-        if (cs.turnInTimer > 0) {
-          cs.turnInTimer = Math.max(0, cs.turnInTimer - dt);
-          this.player.guideYawToward(parallelYaw, 10.0, dt);
-        } else {
-          // Gently keep POV from staring directly into the wall brick while allowing free look along/away from wall
-          const curYaw = this.player.getState().yaw;
-          const lookX = -Math.sin(curYaw);
-          const lookZ = -Math.cos(curYaw);
-          const intoWallDot = -(lookX * cs.normalX + lookZ * cs.normalZ);
-          if (intoWallDot > 0.35) {
-            this.player.guideYawToward(parallelYaw, 6.5, dt);
-          }
-        }
+      if (cs.peekMode === 'side' && cs.adsTurnTimer > 0) {
+        cs.adsTurnTimer = Math.max(0, cs.adsTurnTimer - dt);
+        this.player.guideYawToward(outCornerYaw, 10.5, dt);
       }
 
       // Compute tactile shoulder-hug roll (pressing shoulder into the wall while tucked, leaning out on ADS)
@@ -2314,9 +2435,10 @@ export class WallRunEngine {
       const wallRightDot = -(cs.normalX * camRightX + cs.normalZ * camRightZ);
       const hugShoulderRoll = -Math.sign(wallRightDot || cs.peekEdgeSign) * 0.085 * (1 - cs.lean01);
       const peekRightAlign = parX * camRightX + parZ * camRightZ;
-      const adsPeekRoll = cs.peekOverTop
-        ? 0
-        : -Math.sign(peekRightAlign || cs.peekEdgeSign) * 0.085 * cs.lean01;
+      const adsPeekRoll =
+        cs.peekOverTop || cs.peekMode !== 'side'
+          ? 0
+          : -Math.sign(peekRightAlign || cs.peekEdgeSign) * 0.085 * cs.lean01;
       const totalRoll = hugShoulderRoll + adsPeekRoll;
 
       // Drop eye stance low when behind low cover; keep compact combat hunch against tall walls
@@ -2350,16 +2472,388 @@ export class WallRunEngine {
           this.camera.position.y += 0.24 * cs.lean01;
           this.camera.position.x -= cs.normalX * 0.08 * cs.lean01;
           this.camera.position.z -= cs.normalZ * 0.08 * cs.lean01;
-        } else {
+        } else if (cs.peekMode === 'side') {
           // Tight half-head tactical corner peek (don't expose full body past the edge!)
           this.camera.position.x += (cs.leanDirX * 0.30 - cs.normalX * 0.08) * cs.lean01;
           this.camera.position.z += (cs.leanDirZ * 0.30 - cs.normalZ * 0.08) * cs.lean01;
           this.camera.position.y += (cs.isLowCover ? 0.06 : -0.02) * cs.lean01;
         }
+        // peekMode 'hide': no camera offset — aiming from the neutral hide stays tucked.
       }
     }
 
     this.demo2Director?.setCoverHudState(cs.active, this.coverContextNear);
+  }
+
+  // ── CAMERA BLOOD SPLATTER (item 10) ─────────────────────────────────────
+  // Reusable screen-space blood hook: addCameraSplatter(intensity) drops
+  // blood on the lens; it fades/clears over ~1–2 s. Any close-violence event
+  // (head bash beats, point-blank face kills) can call it.
+  public addCameraSplatter(intensity01: number): void {
+    const inten = THREE.MathUtils.clamp(intensity01, 0, 1);
+    if (inten <= 0) return;
+    this.ensureSplatterCanvas();
+    if (!this._splatterCanvas) return;
+    const w = this._splatterCanvas.width;
+    const h = this._splatterCanvas.height;
+    const n = Math.round(10 + inten * 16);
+    for (let i = 0; i < n; i++) {
+      this._splatterDrops.push({
+        x: w * (0.5 + (Math.random() - 0.5) * 0.92),
+        y: h * (0.55 + (Math.random() - 0.5) * 0.82),
+        r: 3 + Math.random() * (10 + inten * 26),
+        a: 0.3 + Math.random() * 0.4 + 0.25 * inten,
+        drip: Math.random() * 30 * inten,
+      });
+    }
+    if (this._splatterDrops.length > 90) {
+      this._splatterDrops.splice(0, this._splatterDrops.length - 90);
+    }
+    this._splatterFade = Math.min(1.7, Math.max(this._splatterFade, 0.35 + 0.95 * inten));
+    this.drawSplatter(THREE.MathUtils.clamp(this._splatterFade / 0.85, 0, 1));
+  }
+
+  private ensureSplatterCanvas(): void {
+    if (this._splatterCanvas) return;
+    const c = document.createElement('canvas');
+    c.style.position = 'absolute';
+    c.style.inset = '0';
+    c.style.width = '100%';
+    c.style.height = '100%';
+    c.style.pointerEvents = 'none';
+    c.style.zIndex = '60';
+    this.container.appendChild(c);
+    this._splatterCanvas = c;
+    this._splatterCtx = c.getContext('2d');
+    this.resizeSplatterCanvas();
+  }
+
+  private resizeSplatterCanvas(): void {
+    if (!this._splatterCanvas) return;
+    this._splatterCanvas.width = Math.max(1, this.container.clientWidth);
+    this._splatterCanvas.height = Math.max(1, this.container.clientHeight);
+  }
+
+  private drawSplatter(env: number): void {
+    const ctx = this._splatterCtx;
+    const c = this._splatterCanvas;
+    if (!ctx || !c) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    if (env <= 0.003) return;
+    for (let i = 0; i < this._splatterDrops.length; i++) {
+      const d = this._splatterDrops[i];
+      const a = Math.min(0.92, d.a * env);
+      if (a <= 0.004) continue;
+      const g = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, d.r);
+      g.addColorStop(0, `rgba(110,6,3,${a})`);
+      g.addColorStop(0.55, `rgba(84,4,2,${a * 0.75})`);
+      g.addColorStop(1, 'rgba(60,2,1,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.fill();
+      if (d.drip > 2) {
+        const dg = ctx.createLinearGradient(d.x, d.y, d.x, d.y + d.drip);
+        dg.addColorStop(0, `rgba(90,5,2,${a * 0.8})`);
+        dg.addColorStop(1, 'rgba(60,2,1,0)');
+        ctx.fillStyle = dg;
+        ctx.fillRect(d.x - Math.max(1, d.r * 0.09), d.y, Math.max(2, d.r * 0.18), d.drip);
+      }
+    }
+  }
+
+  private updateCameraSplatter(dt: number): void {
+    if (!this._splatterCanvas || this._splatterFade <= 0) return;
+    this._splatterFade -= dt;
+    this.drawSplatter(THREE.MathUtils.clamp(this._splatterFade / 0.85, 0, 1));
+    if (this._splatterFade <= 0) {
+      this._splatterDrops.length = 0;
+      this.drawSplatter(0);
+    }
+  }
+
+  // ── MELEE CONTACT HELPERS (items 9/10) ──────────────────────────────────
+
+  /** Live victim lookup shared by face contact, stomp and kill checks.
+   *  Shooter scale reads 1.0 (melee target data carries no bodyScale; the
+   *  rigs spawn at 0.95–1.05, inside the 0.38 m face-contact radius). */
+  private findMeleeVictimPos(
+    key: string,
+    kind: 'zombie' | 'shooter',
+  ): { x: number; feetY: number; z: number; scale: number } | null {
+    if (kind === 'zombie') {
+      if (!this.zombies) return null;
+      for (let i = 0; i < this.zombies.agents.length; i++) {
+        const ag = this.zombies.agents[i];
+        if (`zombie_${ag.id}` === key) {
+          // The engine always runs the procedural system behind the shared
+          // handles type; its agents carry bodyScale (the shared ZombieAgent
+          // type does not declare it) — structural read with a 1.0 fallback.
+          const scale = (ag as unknown as { bodyScale?: number }).bodyScale ?? 1;
+          return { x: ag.x, feetY: ag.y, z: ag.z, scale };
+        }
+      }
+      return null;
+    }
+    if (!this.shooters) return null;
+    this._meleeRawScratch.length = 0;
+    this.shooters.getMeleeTargets(this._meleeRawScratch);
+    for (let i = 0; i < this._meleeRawScratch.length; i++) {
+      const sh = this._meleeRawScratch[i];
+      if (sh.id === key) return { x: sh.x, feetY: sh.y - 1.0, z: sh.z, scale: 1 };
+    }
+    return null;
+  }
+
+  private isButtFamily(mode: MeleeAnimMode): boolean {
+    return (
+      mode === 'pistol_whip' ||
+      mode === 'carbine_butt' ||
+      mode === 'auto_sweep' ||
+      mode === 'shotgun_pump_strike' ||
+      mode === 'vx9_smash' ||
+      mode === 'flashlight_bash'
+    );
+  }
+
+  /** ACTUAL FACE CONTACT (item 9b): the strike point (camera position +
+   *  facing × 1.02 m reach, pitch included) against the victim's real head
+   *  position at the strike moment. Returns the head hit kind for the side
+   *  of the face connected with, or null when the butt misses the head. */
+  private checkFaceContact(
+    key: string,
+    kind: 'zombie' | 'shooter',
+  ): MeleeHitKind | null {
+    const vp = this.findMeleeVictimPos(key, kind);
+    if (!vp) return null;
+    this.camera.getWorldPosition(this._meleeCamPos);
+    this.camera.getWorldDirection(this._meleeCamDir);
+    const reach = 1.02;
+    const sx = this._meleeCamPos.x + this._meleeCamDir.x * reach;
+    const sy = this._meleeCamPos.y + this._meleeCamDir.y * reach;
+    const sz = this._meleeCamPos.z + this._meleeCamDir.z * reach;
+    const hx = vp.x;
+    const hy = vp.feetY + 1.54 * vp.scale;
+    const hz = vp.z;
+    if (Math.hypot(hx - sx, hy - sy, hz - sz) > 0.38) return null;
+    const rx = -this._meleeCamDir.z;
+    const rz = this._meleeCamDir.x;
+    const side = (hx - this._meleeCamPos.x) * rx + (hz - this._meleeCamPos.z) * rz;
+    return side >= 0 ? 'head_right' : 'head_left';
+  }
+
+  /** Free-swing contact resolution (item 9 refinement): at the strike
+   *  moment, whatever living enemy stands in the swing arc (±~72°, 2.3 m)
+   *  takes the hit — off-center enemies included, no center-lock. */
+  private resolveFreeSwingTarget(): {
+    key: string;
+    kind: 'zombie' | 'shooter';
+    dirX: number;
+    dirZ: number;
+  } | null {
+    this.camera.getWorldDirection(this._meleeCamFwd);
+    const fl = Math.hypot(this._meleeCamFwd.x, this._meleeCamFwd.z) || 1;
+    const fx = this._meleeCamFwd.x / fl;
+    const fz = this._meleeCamFwd.z / fl;
+    let best: { key: string; kind: 'zombie' | 'shooter'; dirX: number; dirZ: number } | null =
+      null;
+    let bestScore = Infinity;
+    const consider = (
+      key: string,
+      kind: 'zombie' | 'shooter',
+      x: number,
+      feetY: number,
+      z: number,
+    ) => {
+      const dx = x - this._playerPos.x;
+      const dz = z - this._playerPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 2.3 || Math.abs(feetY - this._playerPos.y) > 1.7) return;
+      const dirX = dist > 0.001 ? dx / dist : fx;
+      const dirZ = dist > 0.001 ? dz / dist : fz;
+      const dot = dirX * fx + dirZ * fz;
+      if (dot < 0.3) return;
+      const score = dist - dot * 0.45;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { key, kind, dirX, dirZ };
+      }
+    };
+    if (this.zombies) {
+      for (let i = 0; i < this.zombies.agents.length; i++) {
+        const ag = this.zombies.agents[i];
+        if (!ag.alive || ag.dying) continue;
+        consider(`zombie_${ag.id}`, 'zombie', ag.x, ag.y, ag.z);
+      }
+    }
+    if (this.shooters) {
+      this._meleeRawScratch.length = 0;
+      this.shooters.getMeleeTargets(this._meleeRawScratch);
+      for (let i = 0; i < this._meleeRawScratch.length; i++) {
+        const sh = this._meleeRawScratch[i];
+        consider(sh.id, 'shooter', sh.x, sh.y - 1.0, sh.z);
+      }
+    }
+    return best;
+  }
+
+  // ── GRAVITY MELEE / HEAD BASH (item 10) ─────────────────────────────────
+
+  /** Arm the head bash: a living enemy whose head top sits in the landing
+   *  window below the falling player (horiz ≤ 0.95 m, head 0.15 m below to
+   *  1.45 m under the feet). Nearest wins. */
+  private tryArmStomp(): boolean {
+    const px = this._playerPos.x;
+    const py = this._playerPos.y;
+    const pz = this._playerPos.z;
+    let bestKey = '';
+    let bestKind: 'zombie' | 'shooter' = 'zombie';
+    let bestD = Infinity;
+    const consider = (
+      key: string,
+      kind: 'zombie' | 'shooter',
+      x: number,
+      feetY: number,
+      z: number,
+      scale: number,
+    ) => {
+      const d = Math.hypot(x - px, z - pz);
+      if (d > 0.95) return;
+      const gap = py - (feetY + 1.62 * scale);
+      if (gap < -0.15 || gap > 1.45) return;
+      if (d < bestD) {
+        bestD = d;
+        bestKey = key;
+        bestKind = kind;
+      }
+    };
+    if (this.zombies) {
+      for (let i = 0; i < this.zombies.agents.length; i++) {
+        const ag = this.zombies.agents[i];
+        if (!ag.alive || ag.dying) continue;
+        const scale = (ag as unknown as { bodyScale?: number }).bodyScale ?? 1;
+        consider(`zombie_${ag.id}`, 'zombie', ag.x, ag.y, ag.z, scale);
+      }
+    }
+    if (this.shooters) {
+      this._meleeRawScratch.length = 0;
+      this.shooters.getMeleeTargets(this._meleeRawScratch);
+      for (let i = 0; i < this._meleeRawScratch.length; i++) {
+        const sh = this._meleeRawScratch[i];
+        consider(sh.id, 'shooter', sh.x, sh.y - 1.0, sh.z, 1);
+      }
+    }
+    if (!bestKey) return false;
+    this._stompArm = { key: bestKey, kind: bestKind };
+    this._stompArmT = 0;
+    return true;
+  }
+
+  private startStompBash(vp: { x: number; feetY: number; z: number; scale: number }): void {
+    const arm = this._stompArm;
+    if (!arm) return;
+    this._stompArm = null;
+    const s = this._stompState;
+    s.active = true;
+    s.key = arm.key;
+    s.kind = arm.kind;
+    s.timer = 0;
+    s.beatsDone = 0;
+    s.x = vp.x;
+    s.z = vp.z;
+    this.demo2Director?.setMeleeAnimState({ mode: 'head_bash', progress01: 0.01 });
+  }
+
+  private doStompBeat(beat: number): void {
+    const s = this._stompState;
+    const vp = this.findMeleeVictimPos(s.key, s.kind);
+    if (vp) {
+      // The head is driven into the floor THROUGH the hit-location system:
+      // damage lands at the head point. Beat 1 (999) qualifies for the rare
+      // head-blown rule (head zone, damage ≥ 45, ~0 m range) — the one place
+      // a head comes apart, and the stomp earned it. Later beats keep
+      // hitting the head (350) so even a juggernaut goes down by beat 3.
+      // applyDamage already fires the biggest proximity-blood call in the
+      // game here: shooter distance ~0 m = full 1.9× count / 1.45× size.
+      const headPt = new THREE.Vector3(vp.x, vp.feetY + 1.54 * vp.scale, vp.z);
+      const dmg = beat === 0 ? 999 : 350;
+      if (s.kind === 'shooter') {
+        this.shooters?.applyDamage(s.key, dmg, this._playerPos, headPt);
+      } else {
+        this.zombies?.applyDamage(s.key, dmg, this._playerPos, headPt);
+      }
+    }
+    // LOUD + WET + CRACKING (item 10 priority): layered head_bash voice,
+    // crack dulling per beat; camera rides every slam through the existing
+    // jolt/spring systems (no camera takeover); splatter + glove blood spike.
+    arenaAudio.play('head_bash', 0, beat);
+    this.player.addCameraJolt(0.06, 0, 0.42, 0.38);
+    this._hitJoltPitch = THREE.MathUtils.clamp(this._hitJoltPitch - 0.065, -0.14, 0.06);
+    this.addCameraSplatter(0.5);
+    this.fpsWeaponView?.addHandBlood(0.45);
+    this.triggerControllerRumble(0.85, 0.3, 110);
+  }
+
+  private updateStomp(dt: number): void {
+    if (this._stompArm) {
+      this._stompArmT += dt;
+      const arm = this._stompArm;
+      const vp = this.findMeleeVictimPos(arm.key, arm.kind);
+      const pst = this.player.getState();
+      if (!vp || this._stompArmT > 1.6) {
+        this._stompArm = null;
+      } else {
+        const headTopY = vp.feetY + 1.62 * vp.scale;
+        const dx = vp.x - this._playerPos.x;
+        const dz = vp.z - this._playerPos.z;
+        const distXZ = Math.hypot(dx, dz);
+        if (!pst.isGrounded && this._parkourState.verticalVel < -0.4) {
+          // A LITTLE MAGNET (item 10 refinement): drift toward the head at
+          // most 1.7 m/s with a 0.10 m deadzone — forgiveness, not a rail;
+          // the player still aims the fall.
+          if (distXZ > 0.1) {
+            const step = Math.min(distXZ - 0.05, 1.7 * dt);
+            const nx = this._playerPos.x + (dx / distXZ) * step;
+            const nz = this._playerPos.z + (dz / distXZ) * step;
+            this.player.teleportPose(nx, this._playerPos.y, nz, pst.yaw, pst.pitch);
+            this._playerPos.set(nx, this._playerPos.y, nz);
+          }
+          if (this._playerPos.y <= headTopY + 0.1) {
+            this.startStompBash(vp);
+          }
+        } else if (pst.isGrounded) {
+          // Landed right beside the victim inside the window: bash anyway;
+          // landed away from him: the moment is gone, release cleanly.
+          if (distXZ <= 0.55) this.startStompBash(vp);
+          else this._stompArm = null;
+        } else {
+          this._stompArm = null;
+        }
+      }
+    }
+
+    const s = this._stompState;
+    if (s.active) {
+      s.timer += dt;
+      const DUR = 1.05;
+      const BEATS = [0.02, 0.37, 0.72];
+      while (s.beatsDone < 3 && s.timer >= BEATS[s.beatsDone]) {
+        this.doStompBeat(s.beatsDone);
+        s.beatsDone++;
+      }
+      const moved = Math.hypot(this._playerPos.x - s.x, this._playerPos.z - s.z);
+      if (s.timer >= DUR || moved > 1.3) {
+        s.active = false;
+        this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+      } else {
+        this.demo2Director?.setMeleeAnimState({
+          mode: 'head_bash',
+          progress01: s.timer / DUR,
+        });
+      }
+    }
+
+    this.updateCameraSplatter(dt);
   }
 
   private tryTriggerContextualMelee(): boolean {
@@ -2371,11 +2865,23 @@ export class WallRunEngine {
     ) {
       return false;
     }
-    if (this._meleeState.active || this._hijackState.active || this.vehicles?.getActiveVehicle()) {
+    if (
+      this._meleeState.active ||
+      this._stompState.active ||
+      this._hijackState.active ||
+      this.vehicles?.getActiveVehicle()
+    ) {
       return false;
     }
     if (this.demo2Director.getSmokeRenderState().active01 > 0.08) {
       return false;
+    }
+
+    // GRAVITY MELEE (item 10): falling fast with an enemy's head in the
+    // landing window below — RS arms the head bash instead of a swing.
+    const pState0 = this.player.getState();
+    if (!pState0.isGrounded && this._parkourState.verticalVel < -1.2 && this.tryArmStomp()) {
+      return true;
     }
 
     this.camera.getWorldDirection(this._meleeCamFwd);
@@ -2500,9 +3006,16 @@ export class WallRunEngine {
       }
     }
 
-    // RANGE LAW: no enemy within close commit step range -> RS click does NOTHING (no air whiff!)
-    if (!bestKey) {
-      return false;
+    // FREE MELEE LAW (Lotty, item 9 refinement — supersedes the old RANGE
+    // LAW): the swing ALWAYS plays on input; it is never gated on a target.
+    // With no enemy in the commit arc this is an air swing, and contact
+    // resolves fresh at the strike moment against whatever stands in the
+    // arc then (see resolveFreeSwingTarget in the hit-application block).
+    const freeSwing = !bestKey;
+    if (freeSwing) {
+      bestDist = 1.3;
+      bestDirX = fwdX;
+      bestDirZ = fwdZ;
     }
 
     // FACING LAW: enemy with back turned to player -> quiet, final stealth choke from behind
@@ -2521,7 +3034,7 @@ export class WallRunEngine {
     let damage: number;
     let kbSpeed: number;
 
-    if (toPlayerDot < -0.25) {
+    if (!freeSwing && toPlayerDot < -0.25) {
       mode = 'stealth_choke';
       hitKind = 'stealth_choke';
       dur = 0.54;
@@ -2625,6 +3138,15 @@ export class WallRunEngine {
       }
     }
 
+    // INTENSITY (item 9a): the gun-butt family swings a bit faster and hits
+    // a bit harder — duration ×0.88, damage ×1.08, knockback ×1.15. Knife,
+    // choke and thrust keep their tuned values (fast / quiet / braced).
+    if (this.isButtFamily(mode)) {
+      dur *= 0.88;
+      damage = Math.round(damage * 1.08);
+      kbSpeed *= 1.15;
+    }
+
     // BASH UPGRADE (Nov 30, 2026): blunt loadout hits on shooters land
     // harder and throw harder — lethal or near-lethal at point blank, and
     // the knockback feeds the ragdoll's heavy bash impulse.
@@ -2638,7 +3160,7 @@ export class WallRunEngine {
     // Committed short step forward to meet enemy cleanly at contact range (no clipping past!)
     const contactDist = mode === 'stealth_choke' ? 0.65 : 0.78;
     const stepGap = Math.max(0, bestDist - contactDist);
-    if (stepGap > 0.05) {
+    if (!freeSwing && stepGap > 0.05) {
       this.player.triggerMeleeCommitStep(bestDirX, bestDirZ, Math.min(7.2, stepGap / 0.14), 0.14);
     }
 
@@ -2780,6 +3302,7 @@ export class WallRunEngine {
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
     this.postBlur?.setSize(width, height, dpr);
+    this.resizeSplatterCanvas();
   };
 
   private syncParkourStateFromPlayer(dt: number) {
@@ -3127,8 +3650,10 @@ export class WallRunEngine {
             const curStance = this.player.getStance();
             this.demo2Director.setStance(curStance);
 
-            // RS click (gamepad button 11): contextual melee when an enemy is in range,
-            // otherwise toggles persistent sprint latch so player stays sprinting without holding!
+            // RS click (gamepad button 11): FREE melee — the swing always
+            // plays (item 9 refinement); the sprint-latch fallback now only
+            // fires when a swing genuinely cannot start (one already active,
+            // smoking, or a head-bash sequence running).
             const padMeleeDown = pad ? (pad.buttons[11]?.pressed ?? false) : false;
             if (padMeleeDown && !this._padMeleeWas && fightStarted) {
               const didMelee = this.tryTriggerContextualMelee();
@@ -3147,37 +3672,94 @@ export class WallRunEngine {
 
               if (!m.hitDone && u >= 0.44) {
                 m.hitDone = true;
-                const kbx = m.dirX * m.kbSpeed;
-                const kbz = m.dirZ * m.kbSpeed;
+                let kbx = m.dirX * m.kbSpeed;
+                let kbz = m.dirZ * m.kbSpeed;
+                let connected = false;
+                let faceHit = false;
+                let killedTarget = false;
                 if (m.targetKind === 'snatch') {
                   this.vehicles?.damageSnatchStruggle(m.damage);
-                } else if (m.targetKind === 'shooter') {
-                  this.shooters?.applyMeleeHit(
-                    m.targetKey,
-                    m.damage,
-                    m.hitKind,
-                    kbx,
-                    kbz,
-                    this._playerPos,
-                  );
+                  connected = true;
                 } else {
-                  this.zombies?.applyMeleeHit?.(
-                    m.targetKey,
-                    m.damage,
-                    m.hitKind,
-                    kbx,
-                    kbz,
-                    this._playerPos,
-                  );
+                  // CONTACT RESOLUTION AT THE STRIKE MOMENT (item 9): a free
+                  // swing resolves against whatever is in the arc right now;
+                  // a targeted swing keeps its victim, but a gun-butt strike
+                  // re-checks the FACE — head at the strike point upgrades
+                  // the hit to a head hit (face blood + head-channel ragdoll
+                  // come from applyMeleeHit's kind mapping).
+                  let effKey = m.targetKey;
+                  let effKind = m.targetKind;
+                  if (!effKey) {
+                    const found = this.resolveFreeSwingTarget();
+                    if (found) {
+                      effKey = found.key;
+                      effKind = found.kind;
+                      kbx = found.dirX * m.kbSpeed;
+                      kbz = found.dirZ * m.kbSpeed;
+                    }
+                  }
+                  if (effKey) {
+                    let kind = m.hitKind;
+                    if (this.isButtFamily(m.mode)) {
+                      const face = this.checkFaceContact(effKey, effKind);
+                      if (face) {
+                        kind = face;
+                        faceHit = true;
+                      }
+                    }
+                    if (effKind === 'shooter') {
+                      connected =
+                        this.shooters?.applyMeleeHit(
+                          effKey,
+                          m.damage,
+                          kind,
+                          kbx,
+                          kbz,
+                          this._playerPos,
+                        ) ?? false;
+                    } else {
+                      connected =
+                        this.zombies?.applyMeleeHit?.(
+                          effKey,
+                          m.damage,
+                          kind,
+                          kbx,
+                          kbz,
+                          this._playerPos,
+                        ) ?? false;
+                    }
+                    if (connected && !this.findMeleeVictimPos(effKey, effKind)) {
+                      killedTarget = true;
+                    }
+                  }
                 }
 
-                if (m.mode === 'stealth_choke') {
+                if (faceHit && connected) {
+                  // FACE CONNECT (item 9d): the hardest feedback in the melee
+                  // language — bigger camera punch + pitch dip + the heaviest
+                  // rumble "tap" (strong-motor thump, 0.90 / 110 ms).
+                  arenaAudio.play('butt_strike');
+                  this.player.addCameraJolt(0.095, 0.05, 0.5, 0.45);
+                  this._hitJoltPitch = THREE.MathUtils.clamp(
+                    this._hitJoltPitch - 0.075,
+                    -0.14,
+                    0.06,
+                  );
+                  this.postBlur?.triggerRecoilMicroSmear(0.42);
+                  this.triggerControllerRumble(0.9, 0.35, 110);
+                  if (killedTarget) {
+                    this.addCameraSplatter(0.3);
+                    this.fpsWeaponView?.addHandBlood(0.3);
+                  }
+                } else if (m.mode === 'stealth_choke') {
                   arenaAudio.play('stealth_choke');
                   this.player.addCameraJolt(-0.015, 0.01, 0.08, 0.12);
+                  this.triggerControllerRumble(0.15, 0.1, 60);
                 } else if (m.mode === 'knife_slash') {
                   arenaAudio.play('knife_slash');
                   this.player.addCameraJolt(0.025, 0.03, 0.25, 0.22);
                   this.postBlur?.triggerRecoilMicroSmear(0.20);
+                  if (connected) this.triggerControllerRumble(0.25, 0.4, 45);
                 } else if (
                   m.mode === 'knife_chest' ||
                   m.mode === 'knife_overhead' ||
@@ -3186,7 +3768,8 @@ export class WallRunEngine {
                   arenaAudio.play('knife_stab');
                   this.player.addCameraJolt(0.032, -0.02, -0.22, 0.24);
                   this.postBlur?.triggerRecoilMicroSmear(0.22);
-                } else {
+                  if (connected) this.triggerControllerRumble(0.25, 0.4, 45);
+                } else if (connected) {
                   // BASH CONNECT (Nov 30, 2026): hard impact jolt + dip +
                   // smear — the camera sells the severity the ragdoll shows
                   arenaAudio.play('butt_strike');
@@ -3197,6 +3780,11 @@ export class WallRunEngine {
                     0.06,
                   );
                   this.postBlur?.triggerRecoilMicroSmear(0.38);
+                  this.triggerControllerRumble(0.6, 0.3, 80);
+                } else {
+                  // WHIFF: the free swing connected with air — only a whisper
+                  // of weak-motor feedback so the swing still reads in-hand.
+                  this.triggerControllerRumble(0, 0.1, 30);
                 }
               }
 
@@ -3206,6 +3794,9 @@ export class WallRunEngine {
                 this.demo2Director.setMeleeAnimState({ mode: 'none', progress01: 0 });
               }
             }
+
+            // Gravity melee: stomp magnet/contact, bash beats, splatter fade
+            this.updateStomp(dt);
 
             this._hitJoltPitch = THREE.MathUtils.damp(this._hitJoltPitch, 0, 14, dt);
             this._hitJoltRoll = THREE.MathUtils.damp(this._hitJoltRoll, 0, 13, dt);

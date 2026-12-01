@@ -1459,7 +1459,12 @@ export function buildZombieSystem(
     const d = shooterPos ? Math.hypot(ag.x - shooterPos.x, ag.z - shooterPos.z) : 12;
     const dirX = shooterPos ? (ag.x - shooterPos.x) / Math.max(0.1, d) : 0;
     const dirZ = shooterPos ? (ag.z - shooterPos.z) / Math.max(0.1, d) : 0;
-    spawnBloodBurst(ag.x, ag.y + (ag.isCrawler ? 0.45 : 1.2), ag.z, 10, dirX, dirZ);
+    // Proximity blood (item 5): same taper law as the other two systems —
+    // full boost <= 1.5 m, none past 7.5 m. This system's burst API is
+    // count-only (droplet scale is slot-derived), so count carries it here.
+    const prox01 = THREE.MathUtils.clamp(1 - (d - 1.5) / 6, 0, 1);
+    const bloodCount = Math.round(10 * (1 + 0.9 * prox01));
+    spawnBloodBurst(ag.x, ag.y + (ag.isCrawler ? 0.45 : 1.2), ag.z, bloodCount, dirX, dirZ);
 
     if (ag.hp <= 0) {
       ag.hp = 0;
