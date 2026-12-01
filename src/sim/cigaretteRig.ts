@@ -17,18 +17,86 @@ export interface CigaretteSmokeRig {
     maxPuffs: number,
     cigBurn01?: number,
     swapDip01?: number,
+    toss01?: number,
   ) => void;
   dispose: () => void;
 }
 
 interface SmokeWisp {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
   age: number;
   maxAge: number;
   vx: number;
   vy: number;
   vz: number;
+  seed: number;
+  spin: number;
+}
+
+/** Procedural soft smoke puff: layered radial blobs under a radial falloff —
+ *  irregular enough to read as smoke, no texture asset needed. */
+function makeSmokeTexture(): THREE.Texture {
+  const S = 128;
+  const cv = document.createElement('canvas');
+  cv.width = S;
+  cv.height = S;
+  const ctx = cv.getContext('2d')!;
+  ctx.clearRect(0, 0, S, S);
+  let seed = 7;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  for (let i = 0; i < 46; i++) {
+    const a = rnd() * Math.PI * 2;
+    const rr = Math.pow(rnd(), 0.6) * S * 0.30;
+    const x = S / 2 + Math.cos(a) * rr;
+    const y = S / 2 + Math.sin(a) * rr;
+    const rad = S * (0.10 + rnd() * 0.20);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+    const al = 0.05 + rnd() * 0.09;
+    g.addColorStop(0, `rgba(255,255,255,${al})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Radial falloff mask so the puff never shows a square edge
+  const img = ctx.getImageData(0, 0, S, S);
+  const d = img.data;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const dx = (x - S / 2) / (S / 2);
+      const dy = (y - S / 2) / (S / 2);
+      const r2 = dx * dx + dy * dy;
+      const fall = Math.max(0, 1 - r2 * r2);
+      d[(y * S + x) * 4 + 3] = Math.round(d[(y * S + x) * 4 + 3] * fall);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Small additive radial glow for the ember halo. */
+function makeGlowTexture(): THREE.Texture {
+  const S = 64;
+  const cv = document.createElement('canvas');
+  cv.width = S;
+  cv.height = S;
+  const ctx = cv.getContext('2d')!;
+  const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  g.addColorStop(0, 'rgba(255,190,120,1)');
+  g.addColorStop(0.35, 'rgba(255,110,30,0.55)');
+  g.addColorStop(1, 'rgba(255,60,5,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function createCigaretteSmokeRig(
@@ -121,34 +189,121 @@ export function createCigaretteSmokeRig(
   emberLight.position.set(0, 0.006, PAPER_FULL_LEN + 0.016);
   cigGroup.add(emberLight);
 
+  // EMBER GLOW (presentation pass): an additive halo sprite at the tip so the
+  // cherry reads as a live coal in a dark room, not just an orange dot. The
+  // enemy-perception half of the ember was wired in the F2 pass; this is the
+  // visual half. Scale/opacity ride the same glow value as the emissive.
+  const glowTex = makeGlowTexture();
+  const emberHaloMat = new THREE.SpriteMaterial({
+    map: glowTex,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const emberHalo = new THREE.Sprite(emberHaloMat);
+  emberHalo.position.set(0, 0, PAPER_FULL_LEN + 0.010);
+  emberHalo.scale.setScalar(0.02);
+  cigGroup.add(emberHalo);
+
   // Pin cigarette cleanly between right index & middle fingers on rightIndex.mcp,
   // with cork filter pointing BACK to the mouth (middle of bottom third) and lit tip outward!
-  const idxSign = hands.rightIndex.mcp.position.x < 0 ? 1 : -1;
-  cigGroup.position.set(idxSign * 0.012, 0.012, 0.036);
-  cigGroup.rotation.set(0.14, idxSign * -0.46, -0.06);
+  // ORIENTATION — MEASURED, not tuned (Muse presentation pass, Nov 30, 2026):
+  // the posed rig was dumped headless (harness stills in .proof_tmp/cig_*).
+  // The old constants (pos idxSign×0.012/+0.012/0.036, yaw idxSign×−0.46 from a
+  // guessed sign flip) put the shaft 26.4° off the index finger's own axis and
+  // ~19 mm off the pinch groove — it speared across the fingers. Measured in
+  // the drag pose: the two finger axes converge 11.3° (pinch yaw), the groove
+  // midpoint at the pinch station sits at mcp-local (−0.0064, +0.0066, 0.0344),
+  // and the axis that lies along BOTH fingers is mcp-local pitch ≈ +0.155 with
+  // yaw/roll ≈ 0. Constants below are the drag/rest average of that dump.
+  cigGroup.position.set(-0.0067, 0.0071, 0.0348);
+  cigGroup.rotation.set(0.14, 0, 0);
   hands.rightIndex.mcp.add(cigGroup);
 
-  // Pooled soft smoke wisps (zero per-frame allocations)
-  const wispGeo = new THREE.SphereGeometry(0.014, 8, 6);
+  // THROW-AWAY BUTT (presentation pass): a stub prop (filter + band + burnt
+  // tip) that lives in CAMERA space. When the toss fires it spawns at the
+  // held cigarette's exact transform and flies ballistically — a quick fast
+  // toss, arcing off, landing, ember dying. No fade-out disappearance.
+  const buttGroup = new THREE.Group();
+  buttGroup.name = 'CigaretteButt';
+  const buttFilterGeo = new THREE.CylinderGeometry(0.0052, 0.0052, 0.020, 10);
+  buttFilterGeo.rotateX(Math.PI / 2);
+  const buttFilter = new THREE.Mesh(buttFilterGeo, filterMat);
+  buttFilter.position.set(0, 0, -0.010);
+  buttGroup.add(buttFilter);
+  const buttBandGeo = new THREE.CylinderGeometry(0.0054, 0.0054, 0.003, 10);
+  buttBandGeo.rotateX(Math.PI / 2);
+  const buttBand = new THREE.Mesh(buttBandGeo, bandMat);
+  buttBand.position.set(0, 0, 0.001);
+  buttGroup.add(buttBand);
+  const buttStubGeo = new THREE.CylinderGeometry(0.0049, 0.0051, 0.007, 10);
+  buttStubGeo.rotateX(Math.PI / 2);
+  const buttStub = new THREE.Mesh(buttStubGeo, ashMat);
+  buttStub.position.set(0, 0, 0.006);
+  buttGroup.add(buttStub);
+  const buttEmberGeo = new THREE.SphereGeometry(0.0048, 10, 8);
+  const buttEmberMat = new THREE.MeshStandardMaterial({
+    color: 0xff6a1f,
+    emissive: 0xff4206,
+    emissiveIntensity: 2.6,
+    roughness: 0.4,
+    metalness: 0.0,
+  });
+  const buttEmber = new THREE.Mesh(buttEmberGeo, buttEmberMat);
+  buttEmber.position.set(0, 0, 0.010);
+  buttGroup.add(buttEmber);
+  buttGroup.visible = false;
+  camera.add(buttGroup);
+  const toss = {
+    active: false,
+    t: 0,
+    landed: false,
+    pos: new THREE.Vector3(),
+    vel: new THREE.Vector3(),
+    quat: new THREE.Quaternion(),
+    spinAxis: new THREE.Vector3(1, 0, 0),
+    spinRate: 0,
+  };
+  const _tossScratchQ = new THREE.Quaternion();
+  const _tossScratchV = new THREE.Vector3();
+
+  // Pooled smoke wisps (zero per-frame allocations): soft procedural sprites
+  // that curl, linger and thin as they rise — replaced the old faceted sphere
+  // blobs in the presentation pass. Sprites auto-billboard; per-wisp material
+  // clones carry individual opacity/rotation.
+  const smokeTex = makeSmokeTexture();
   const wisps: SmokeWisp[] = [];
   const wispContainer = new THREE.Group();
   wispContainer.name = 'CigaretteSmokeWisps';
   pivot.add(wispContainer);
 
-  for (let i = 0; i < 12; i++) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xd8e0ea,
+  for (let i = 0; i < 14; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: smokeTex,
+      color: 0xd6dde6,
       transparent: true,
       opacity: 0,
       depthWrite: false,
     });
-    const mesh = new THREE.Mesh(wispGeo, mat);
-    mesh.visible = false;
-    wispContainer.add(mesh);
-    wisps.push({ mesh, mat, age: 99, maxAge: 1.0, vx: 0, vy: 0, vz: 0 });
+    const sprite = new THREE.Sprite(mat);
+    sprite.visible = false;
+    wispContainer.add(sprite);
+    wisps.push({
+      sprite,
+      mat,
+      age: 99,
+      maxAge: 1.0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      seed: (i * 0.61803) % 1,
+      spin: 0,
+    });
   }
   let wispCursor = 0;
   let wispSpawnAccum = 0;
+  let prevToss01 = 0;
   const _emberLocal = new THREE.Vector3();
 
   // Calibrated in camera space (accounting for RIGHT_STANCE_POSES.unarmed at +0.115, -0.175, -0.045):
@@ -170,6 +325,7 @@ export function createCigaretteSmokeRig(
     maxPuffs: number,
     cigBurn01 = 0,
     swapDip01 = 0,
+    toss01 = 0,
   ) => {
     const blend = THREE.MathUtils.clamp(active01, 0, 1);
     const lift = THREE.MathUtils.clamp(smokeLift01, 0, 1);
@@ -177,28 +333,80 @@ export function createCigaretteSmokeRig(
     const tap = THREE.MathUtils.clamp(ashTap01, 0, 1);
     const burn = THREE.MathUtils.clamp(cigBurn01, 0, 1);
     const swapDip = THREE.MathUtils.clamp(swapDip01, 0, 1);
+    const tossV = THREE.MathUtils.clamp(toss01, 0, 1);
 
-    // Keep wisps updating briefly as they fade out even as hand drops away
+    // THROW-AWAY: on the toss edge, the butt leaves the fingers at the held
+    // cigarette's exact camera-space transform and flies ballistically.
+    if (tossV > 0.02 && prevToss01 <= 0.02 && !toss.active) {
+      toss.active = true;
+      toss.t = 0;
+      toss.landed = false;
+      cigGroup.getWorldPosition(_tossScratchV);
+      camera.worldToLocal(_tossScratchV);
+      toss.pos.copy(_tossScratchV);
+      cigGroup.getWorldQuaternion(_tossScratchQ);
+      camera.getWorldQuaternion(toss.quat).invert().multiply(_tossScratchQ);
+      // Quick fast toss: forward, a little up, a little across — then gravity.
+      toss.vel.set(-0.22, 0.62, -1.25);
+      toss.spinAxis.set(0.9, 0.25, 0.2).normalize();
+      toss.spinRate = 10.5;
+      buttGroup.visible = true;
+      buttEmberMat.emissiveIntensity = 2.6;
+    }
+    prevToss01 = tossV;
+    cigGroup.visible = tossV <= 0.02;
+    if (toss.active) {
+      toss.t += dt;
+      if (!toss.landed) {
+        toss.vel.y -= 3.4 * dt;
+        toss.pos.addScaledVector(toss.vel, dt);
+        _tossScratchQ.setFromAxisAngle(toss.spinAxis, toss.spinRate * dt);
+        toss.quat.multiply(_tossScratchQ);
+        if (toss.pos.y < -0.52 || toss.t > 1.05) {
+          toss.landed = true;
+          toss.pos.y = Math.max(toss.pos.y, -0.56);
+        }
+      } else {
+        // Ember dies where it landed; the butt itself stays a beat, then gone.
+        buttEmberMat.emissiveIntensity = Math.max(0, 2.6 - (toss.t - 0.6) * 3.4);
+        if (toss.t > 1.5) {
+          toss.active = false;
+          buttGroup.visible = false;
+        }
+      }
+      if (toss.active) {
+        buttGroup.position.copy(toss.pos);
+        buttGroup.quaternion.copy(toss.quat);
+      }
+    }
+
+    // Keep wisps updating briefly as they fade out even as hand drops away.
+    // Curl: each wisp wanders on its own seeded sine while buoyancy lifts it;
+    // it grows ~8x and thins out over a 1.6–2.7 s life.
     let anyWispVisible = false;
     for (let i = 0; i < wisps.length; i++) {
       const w = wisps[i];
       if (w.age >= w.maxAge) continue;
       w.age += dt;
       if (w.age >= w.maxAge) {
-        w.mesh.visible = false;
+        w.sprite.visible = false;
         continue;
       }
       anyWispVisible = true;
       const u = w.age / w.maxAge;
-      w.mesh.position.x += w.vx * dt;
-      w.mesh.position.y += w.vy * dt;
-      w.mesh.position.z += w.vz * dt;
-      const sc = 0.55 + u * 2.9;
-      w.mesh.scale.setScalar(sc);
-      w.mat.opacity = Math.sin(u * Math.PI) * 0.30;
+      w.vx += Math.sin(w.age * 2.4 + w.seed * 6.283) * 0.030 * dt;
+      w.vz += Math.cos(w.age * 1.9 + w.seed * 4.71) * 0.022 * dt;
+      w.vy += 0.010 * dt;
+      w.sprite.position.x += w.vx * dt;
+      w.sprite.position.y += w.vy * dt;
+      w.sprite.position.z += w.vz * dt;
+      const sc = 0.016 * (0.5 + u * 4.4);
+      w.sprite.scale.set(sc, sc, 1);
+      w.mat.rotation += w.spin * dt;
+      w.mat.opacity = Math.pow(Math.sin(Math.PI * Math.min(1, u * 1.12)), 1.4) * 0.19;
     }
 
-    if (blend <= 0.005 && !anyWispVisible) {
+    if (blend <= 0.005 && !anyWispVisible && !toss.active) {
       pivot.visible = false;
       emberLight.intensity = 0;
       return;
@@ -207,12 +415,20 @@ export function createCigaretteSmokeRig(
     hands.root.visible = blend > 0.005;
 
     if (blend > 0.005) {
-      // Drive the kit's existing intro-scene smoke channel directly
-      hands.setCarCigaretteFingers(lift * (1 - swapDip), lit, elapsed, tap);
+      // Drive the kit's existing intro-scene smoke channel directly. The toss
+      // rides the tap channel so the fingers flick as the butt leaves.
+      hands.setCarCigaretteFingers(
+        lift * (1 - swapDip) * (1 - tossV),
+        lit,
+        elapsed,
+        Math.min(1, tap + tossV * 0.9),
+      );
       hands.updateSleeveWindOnly(dt, elapsed, 0.4);
 
       const easeIn = blend * blend * (3 - 2 * blend);
       const liftEase = lift * lift * (3 - 2 * lift);
+      // Toss flick: one fast downward snap of the whole hand as the butt goes.
+      const flick = Math.sin(Math.PI * Math.min(1, tossV * 1.12));
 
       // Pull hand down & bring cigarette filter right to the mouth at the middle of the bottom third;
       // dip cleanly down & inward when grabbing a fresh cigarette from the pack!
@@ -222,17 +438,19 @@ export function createCigaretteSmokeRig(
           Math.sin(elapsed * 1.7) * 0.0018,
         THREE.MathUtils.lerp(_basePos.y, _liftPos.y, liftEase) +
           _hiddenOffsetY * (1 - easeIn) -
-          swapDip * 0.24 +
+          swapDip * 0.24 -
+          flick * 0.038 +
           Math.cos(elapsed * 2.1) * 0.0016,
         THREE.MathUtils.lerp(_basePos.z, _liftPos.z, liftEase) + swapDip * 0.04,
       );
       pivot.rotation.set(
-        THREE.MathUtils.lerp(-0.12, 0.06, liftEase) - (1 - easeIn) * 0.34 - swapDip * 0.52,
+        THREE.MathUtils.lerp(-0.12, 0.06, liftEase) - (1 - easeIn) * 0.34 - swapDip * 0.52 - flick * 0.30,
         THREE.MathUtils.lerp(0.14, 0.22, liftEase) - swapDip * 0.26,
-        THREE.MathUtils.lerp(0.05, 0.14, liftEase) - tap * 0.16 + swapDip * 0.22,
+        THREE.MathUtils.lerp(0.05, 0.14, liftEase) - tap * 0.16 + swapDip * 0.22 - flick * 0.12,
       );
 
-      // Visibly burn cigarette paper down fast from full stick to filter stub!
+      // Burn the paper down in proportion to the draw (demo2 feeds cigBurn01
+      // from accumulated draw-seconds: 10 s of draw = one whole cigarette).
       void puffsLeft;
       void maxPuffs;
       const fracLeft = THREE.MathUtils.clamp(1 - burn * 0.90, 0.10, 1.0);
@@ -242,30 +460,40 @@ export function createCigaretteSmokeRig(
       ashMesh.position.set(0, 0, paperLen + 0.004);
       emberMesh.position.set(0, 0, paperLen + 0.009);
       emberLight.position.set(0, 0.006, paperLen + 0.016);
+      emberHalo.position.set(0, 0, paperLen + 0.010);
 
       // Ember flares hot bright orange-red during inhale lift & lighting
       const glow = (2.6 + liftEase * 5.4 + lit * 3.2 + Math.sin(elapsed * 11) * 0.35) * (1 - swapDip * 0.7);
       emberMat.emissiveIntensity = glow;
       emberLight.intensity = (0.38 + liftEase * 0.95 + lit * 0.55) * easeIn * (1 - swapDip * 0.65);
+      // Halo: a live coal bloom — present at rest, flaring hard on the draw.
+      emberHaloMat.opacity =
+        (0.30 + liftEase * 0.42 + lit * 0.25) * easeIn * (1 - swapDip * 0.7) * (tossV > 0.02 ? 0 : 1);
+      emberHalo.scale.setScalar(0.020 + liftEase * 0.016 + lit * 0.008);
 
-      // Spawn drifting smoke wisps from the ember tip
-      wispSpawnAccum += dt * (4.2 + liftEase * 6.5);
+      // Spawn smoke wisps from the ember tip: a thin idle thread at rest,
+      // a full exhale stream while drawing (lift high) and just after.
+      const drawing = liftEase > 0.55 ? 1 : 0;
+      wispSpawnAccum += dt * (1.7 + drawing * 9.5 + lit * 2.0);
       if (wispSpawnAccum >= 1) {
         wispSpawnAccum = 0;
         const w = wisps[wispCursor++ % wisps.length];
         emberMesh.getWorldPosition(_emberLocal);
         pivot.worldToLocal(_emberLocal);
-        w.mesh.position.copy(_emberLocal);
-        w.mesh.scale.setScalar(0.52);
-        w.mesh.visible = true;
+        w.sprite.position.copy(_emberLocal);
+        w.sprite.scale.set(0.008, 0.008, 1);
+        w.sprite.visible = true;
         w.age = 0;
-        w.maxAge = 0.9 + (wispCursor % 4) * 0.14;
-        w.vx = ((wispCursor % 5) - 2) * 0.014;
-        w.vy = 0.088 + (wispCursor % 3) * 0.022;
-        w.vz = -0.025 - liftEase * 0.045;
+        w.maxAge = 1.6 + w.seed * 1.1;
+        w.spin = (w.seed - 0.5) * 1.5;
+        w.mat.rotation = w.seed * 6.283;
+        w.vx = (w.seed - 0.5) * 0.016;
+        w.vy = 0.052 + w.seed * 0.026 + drawing * 0.012;
+        w.vz = -0.016 - liftEase * 0.038;
       }
     } else {
       emberLight.intensity = 0;
+      emberHaloMat.opacity = 0;
     }
   };
 
@@ -273,6 +501,7 @@ export function createCigaretteSmokeRig(
     update,
     dispose() {
       camera.remove(pivot);
+      camera.remove(buttGroup);
       filterGeo.dispose();
       filterMat.dispose();
       bandGeo.dispose();
@@ -283,7 +512,14 @@ export function createCigaretteSmokeRig(
       ashMat.dispose();
       emberGeo.dispose();
       emberMat.dispose();
-      wispGeo.dispose();
+      smokeTex.dispose();
+      glowTex.dispose();
+      emberHaloMat.dispose();
+      buttFilterGeo.dispose();
+      buttBandGeo.dispose();
+      buttStubGeo.dispose();
+      buttEmberGeo.dispose();
+      buttEmberMat.dispose();
       for (const w of wisps) w.mat.dispose();
       hands.dispose();
     },

@@ -61,7 +61,8 @@ export type MeleeAnimMode =
   | 'knife_slash'
   | 'unarmed_shove'
   | 'stealth_choke'
-  | 'head_bash';
+  | 'head_bash'
+  | 'lens_wipe';
 
 export interface MeleeHandsAnimState {
   mode: MeleeAnimMode;
@@ -1275,6 +1276,16 @@ export function createFpsWeaponView(
           meleePosZ = 0.15 * env;
           meleeRotX = -0.4 * env;
           meleeRotZ = 0.24 * env;
+        } else if (meleeAnimMode === 'lens_wipe') {
+          // LENS WIPE (presentation pass): the gun dips low-right, one-handed,
+          // while the free LEFT hand comes up to the lens (hands block below).
+          // A shallower dip than the head-bash — the gun never leaves frame.
+          const env = Math.sin(Math.PI * Math.min(1, u * 1.05));
+          meleePosX = 0.10 * env;
+          meleePosY = -0.30 * env;
+          meleePosZ = 0.10 * env;
+          meleeRotX = -0.30 * env;
+          meleeRotZ = 0.18 * env;
         }
       }
 
@@ -1545,6 +1556,27 @@ export function createFpsWeaponView(
           );
           kitHands.setRightElbowPose(-0.58 * reach, -0.16 * reach, 0.32 * reach);
           kitHands.setPickupHandPose(0.12 * reach, 0.94 * reach);
+        } else if (meleeAnimMode === 'lens_wipe') {
+          // THE WIPE: free LEFT hand rises to the lens, palm open to the
+          // camera, and sweeps left→right across the frame in ONE swipe —
+          // at the swipe's midpoint the engine clears all heavy blood.
+          // Right hand keeps the gun (dipped by the pivot branch above).
+          const reach = Math.sin(Math.PI * Math.min(1, u * 1.08));
+          const sweepT = u * u * (3 - 2 * u); // easeInOut across the lens
+          const sweepX = THREE.MathUtils.lerp(-0.30, 0.30, sweepT) * reach;
+          kitHands.leftHandGroup.position
+            .copy(_kitLeftRestPos)
+            .add(_tmpOffset.set(sweepX, 0.17 * reach, 0.13 * reach));
+          _leftHandRotEuler.set(-1.32 * reach, 0.15 * reach, (-0.48 + 0.34 * sweepT) * reach);
+          _leftHandShiftQuat.setFromEuler(_leftHandRotEuler);
+          kitHands.leftHandGroup.quaternion.multiplyQuaternions(
+            _kitLeftRestQuat,
+            _leftHandShiftQuat,
+          );
+          kitHands.setLeftElbowPose(-0.52 * reach, 0.30 * reach, -0.30 * reach);
+          // Palm presented flat and open (low grab = fingers spread, not curled)
+          kitHands.setPickupHandPose(0.55 * reach, 0.05);
+          lockRightHandOnGrip(kitHands);
         } else {
           // TWO-HANDED long-gun strikes (carbine_butt, auto_sweep, shotgun_pump_strike, weapon_thrust):
           // Lock BOTH hands firmly to weapon grip & forend throughout the whole swing!

@@ -334,8 +334,21 @@ export class WallRunEngine {
   private _meleeCamDir = new THREE.Vector3();
   private _splatterCanvas: HTMLCanvasElement | null = null;
   private _splatterCtx: CanvasRenderingContext2D | null = null;
-  private _splatterDrops: Array<{ x: number; y: number; r: number; a: number; drip: number }> = [];
-  private _splatterFade = 0;
+  // Per-drop tiered state (presentation pass): tier 0 = LIGHT (fades over
+  // minutes), tier 1 = HEAVY (persists, streaks, only the wipe removes it).
+  private _splatterDrops: Array<{
+    x: number;
+    y: number;
+    r: number;
+    a: number;
+    drip: number;
+    tier: 0 | 1;
+    age: number;
+    seed: number;
+  }> = [];
+  private _splatterRedrawAccum = 99;
+  // Lens wipe (presentation pass): the free hand swipes ALL heavy blood off.
+  private _wipe = { active: false, timer: 0, cleared: false, beat: 0 };
 
   private _meleeState: {
     active: boolean;
@@ -2553,10 +2566,11 @@ export class WallRunEngine {
     this.demo2Director?.setCoverHudState(cs.active, this.coverContextNear);
   }
 
-  // ── CAMERA BLOOD SPLATTER (item 10) ─────────────────────────────────────
+  // ── CAMERA BLOOD SPLATTER (item 10, presentation pass) ─────────────────
   // Reusable screen-space blood hook: addCameraSplatter(intensity) drops
-  // blood on the lens; it fades/clears over ~1–2 s. Any close-violence event
-  // (head bash beats, point-blank face kills) can call it.
+  // blood on the lens. TWO TIERS (Lotty's law): LIGHT splatter (small hits)
+  // fades over MINUTES; HEAVY splatter (intensity ≥ 0.45 — head-bash beats
+  // push 0.5) persists and streaks until the WIPE clears it (updateLensWipe).
   public addCameraSplatter(intensity01: number): void {
     const inten = THREE.MathUtils.clamp(intensity01, 0, 1);
     if (inten <= 0) return;
@@ -2564,21 +2578,44 @@ export class WallRunEngine {
     if (!this._splatterCanvas) return;
     const w = this._splatterCanvas.width;
     const h = this._splatterCanvas.height;
+    const heavyEvent = inten >= 0.45;
     const n = Math.round(10 + inten * 16);
     for (let i = 0; i < n; i++) {
+      const r = 3 + Math.random() * (10 + inten * 26);
+      // A heavy event lays down mostly heavy drops; the biggest drops are
+      // heavy at any intensity.
+      const tier: 0 | 1 = heavyEvent && i % 5 !== 4 ? 1 : r > 16 ? 1 : 0;
       this._splatterDrops.push({
         x: w * (0.5 + (Math.random() - 0.5) * 0.92),
         y: h * (0.55 + (Math.random() - 0.5) * 0.82),
-        r: 3 + Math.random() * (10 + inten * 26),
+        r,
         a: 0.3 + Math.random() * 0.4 + 0.25 * inten,
         drip: Math.random() * 30 * inten,
+        tier,
+        age: 0,
+        seed: Math.random(),
       });
     }
-    if (this._splatterDrops.length > 90) {
-      this._splatterDrops.splice(0, this._splatterDrops.length - 90);
+    // Cap 90: evict oldest LIGHT first; heavy is only evicted by age order
+    // when the lens is saturated with it.
+    while (this._splatterDrops.length > 90) {
+      const li = this._splatterDrops.findIndex((d) => d.tier === 0);
+      this._splatterDrops.splice(li >= 0 ? li : 0, 1);
     }
-    this._splatterFade = Math.min(1.7, Math.max(this._splatterFade, 0.35 + 0.95 * inten));
-    this.drawSplatter(THREE.MathUtils.clamp(this._splatterFade / 0.85, 0, 1));
+    this._splatterRedrawAccum = 99; // force an immediate redraw
+    this.updateCameraSplatter(0);
+  }
+
+  public hasHeavySplatter(): boolean {
+    for (const d of this._splatterDrops) if (d.tier === 1) return true;
+    return false;
+  }
+
+  /** The wipe: every heavy drop is gone in the one swipe. Light stays. */
+  public clearHeavySplatter(): void {
+    this._splatterDrops = this._splatterDrops.filter((d) => d.tier === 0);
+    this._splatterRedrawAccum = 99;
+    this.updateCameraSplatter(0);
   }
 
   private ensureSplatterCanvas(): void {
@@ -2602,41 +2639,157 @@ export class WallRunEngine {
     this._splatterCanvas.height = Math.max(1, this.container.clientHeight);
   }
 
-  private drawSplatter(env: number): void {
+  /** Photoreal lens blood: irregular seeded blobs (never perfect circles),
+   *  a dark wet core with a soft edge, a small specular kiss, satellite
+   *  micro-droplets, and tapered drip streaks with an end bead. Per-drop
+   *  envelope: LIGHT = exp(−age/75 s) — minutes to vanish; HEAVY = 1 until
+   *  wiped. */
+  private drawSplatter(): void {
     const ctx = this._splatterCtx;
     const c = this._splatterCanvas;
     if (!ctx || !c) return;
     ctx.clearRect(0, 0, c.width, c.height);
-    if (env <= 0.003) return;
     for (let i = 0; i < this._splatterDrops.length; i++) {
       const d = this._splatterDrops[i];
-      const a = Math.min(0.92, d.a * env);
+      const env = d.tier === 1 ? 1 : Math.exp(-d.age / 75);
+      const a = Math.min(0.94, d.a * env);
       if (a <= 0.004) continue;
-      const g = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, d.r);
-      g.addColorStop(0, `rgba(110,6,3,${a})`);
-      g.addColorStop(0.55, `rgba(84,4,2,${a * 0.75})`);
-      g.addColorStop(1, 'rgba(60,2,1,0)');
+      const r = d.r;
+      // Irregular blob outline from the drop's seed (7 lobes, smoothed).
+      const pts: Array<[number, number]> = [];
+      for (let k = 0; k < 7; k++) {
+        const ang = (k / 7) * Math.PI * 2 + d.seed * 2.4;
+        const f = 0.74 + 0.38 * ((d.seed * (k + 3) * 7.13) % 1);
+        pts.push([d.x + Math.cos(ang) * r * f, d.y + Math.sin(ang) * r * f * 0.92]);
+      }
+      const g = ctx.createRadialGradient(d.x - r * 0.15, d.y - r * 0.2, r * 0.1, d.x, d.y, r * 1.25);
+      g.addColorStop(0, `rgba(122,8,4,${a})`);
+      g.addColorStop(0.5, `rgba(96,5,3,${a * 0.88})`);
+      g.addColorStop(0.82, `rgba(70,3,2,${a * 0.55})`);
+      g.addColorStop(1, 'rgba(56,2,1,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.moveTo((pts[6][0] + pts[0][0]) / 2, (pts[6][1] + pts[0][1]) / 2);
+      for (let k = 0; k < 7; k++) {
+        const p = pts[k];
+        const q = pts[(k + 1) % 7];
+        ctx.quadraticCurveTo(p[0], p[1], (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+      }
+      ctx.closePath();
       ctx.fill();
-      if (d.drip > 2) {
-        const dg = ctx.createLinearGradient(d.x, d.y, d.x, d.y + d.drip);
-        dg.addColorStop(0, `rgba(90,5,2,${a * 0.8})`);
-        dg.addColorStop(1, 'rgba(60,2,1,0)');
+      // Wet specular kiss, upper-left of the drop.
+      ctx.fillStyle = `rgba(255,235,225,${0.10 * a})`;
+      ctx.beginPath();
+      ctx.ellipse(d.x - r * 0.34, d.y - r * 0.38, r * 0.30, r * 0.17, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+      // Satellite micro-droplets thrown off the main drop.
+      for (let sIdx = 0; sIdx < 2; sIdx++) {
+        const sa = d.seed * 9.4 + sIdx * 2.35;
+        const sd = r * (1.25 + sIdx * 0.55);
+        const sx = d.x + Math.cos(sa) * sd;
+        const sy = d.y + Math.sin(sa) * sd * 0.9;
+        const sr = Math.max(0.8, r * (0.16 - sIdx * 0.06));
+        ctx.fillStyle = `rgba(100,6,3,${a * 0.85})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Drip streak: heavy blood runs — the streak lengthens as it ages and
+      // the body itself slides (updateCameraSplatter); light keeps a short
+      // static drip that fades with the drop.
+      const dripLen = d.tier === 1 ? d.drip + Math.min(110, d.age * 7) : d.drip;
+      if (dripLen > 2) {
+        const w0 = Math.max(1.1, r * 0.10);
+        const w1 = w0 * 0.45;
+        const dg = ctx.createLinearGradient(d.x, d.y, d.x, d.y + dripLen);
+        dg.addColorStop(0, `rgba(96,5,3,${a * 0.85})`);
+        dg.addColorStop(1, `rgba(70,3,2,${a * 0.35})`);
         ctx.fillStyle = dg;
-        ctx.fillRect(d.x - Math.max(1, d.r * 0.09), d.y, Math.max(2, d.r * 0.18), d.drip);
+        ctx.beginPath();
+        ctx.moveTo(d.x - w0, d.y);
+        ctx.lineTo(d.x + w0, d.y);
+        ctx.lineTo(d.x + w1, d.y + dripLen);
+        ctx.lineTo(d.x - w1, d.y + dripLen);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = `rgba(104,6,3,${a * 0.9})`;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y + dripLen, w0 * 1.2, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
   }
 
   private updateCameraSplatter(dt: number): void {
-    if (!this._splatterCanvas || this._splatterFade <= 0) return;
-    this._splatterFade -= dt;
-    this.drawSplatter(THREE.MathUtils.clamp(this._splatterFade / 0.85, 0, 1));
-    if (this._splatterFade <= 0) {
-      this._splatterDrops.length = 0;
-      this.drawSplatter(0);
+    if (!this._splatterCanvas) return;
+    if (this._splatterDrops.length === 0) return;
+    let anyHeavy = false;
+    for (let i = this._splatterDrops.length - 1; i >= 0; i--) {
+      const d = this._splatterDrops[i];
+      d.age += dt;
+      if (d.tier === 1) {
+        anyHeavy = true;
+        // Heavy blood creeps down the lens, very slowly.
+        d.y += (0.5 + d.seed * 1.6) * dt;
+        if (d.y - d.r > (this._splatterCanvas?.height ?? 0)) this._splatterDrops.splice(i, 1);
+      } else if (Math.exp(-d.age / 75) * d.a <= 0.012) {
+        this._splatterDrops.splice(i, 1);
+      }
+    }
+    if (this._splatterDrops.length === 0) {
+      this.drawSplatter();
+      return;
+    }
+    // Redraw every frame while heavy blood is moving; light-only blood
+    // fades so slowly that ~4 Hz is indistinguishable and much cheaper.
+    this._splatterRedrawAccum += dt;
+    const interval = anyHeavy ? 0 : 0.25;
+    if (this._splatterRedrawAccum >= interval) {
+      this._splatterRedrawAccum = 0;
+      this.drawSplatter();
+    }
+  }
+
+  // ── LENS WIPE (presentation pass, item 8) ───────────────────────────────
+  // Once a heavy-splatter sequence ends (the gravity-melee bash finishing is
+  // the canonical case), the player's free hand comes up and wipes the lens:
+  // ONE fast swipe (~0.55 s) and ALL heavy blood is gone. The hand pose lives
+  // in fpsWeaponView ('lens_wipe'); this is the driver + trigger.
+  private updateLensWipe(dt: number): void {
+    const w = this._wipe;
+    const meleeBusy = this._stompState.active || this._meleeState.active;
+    if (w.active) {
+      if (meleeBusy) {
+        // A real melee takes the channel back — the wipe yields.
+        w.active = false;
+        this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+        return;
+      }
+      w.timer += dt;
+      const WIPE_SEC = 0.55;
+      const u = Math.min(1, w.timer / WIPE_SEC);
+      if (!w.cleared && u >= 0.5) {
+        w.cleared = true;
+        this.clearHeavySplatter();
+      }
+      this.demo2Director?.setMeleeAnimState({ mode: 'lens_wipe', progress01: u });
+      if (u >= 1) {
+        w.active = false;
+        this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+      }
+      return;
+    }
+    if (!this.hasHeavySplatter() || meleeBusy) {
+      w.beat = 0;
+      return;
+    }
+    // A short beat after the violence ends, then the hand comes up.
+    w.beat += dt;
+    if (w.beat >= 0.3) {
+      w.beat = 0;
+      w.active = true;
+      w.timer = 0;
+      w.cleared = false;
     }
   }
 
@@ -2922,6 +3075,7 @@ export class WallRunEngine {
     }
 
     this.updateCameraSplatter(dt);
+    this.updateLensWipe(dt);
   }
 
   private tryTriggerContextualMelee(): boolean {
@@ -4792,6 +4946,7 @@ export class WallRunEngine {
         sm.maxPuffs,
         sm.cigBurn01,
         sm.swapDip01,
+        sm.toss01,
       );
       this.weaponFxPool?.update(dt);
       this.course.update(dt, this.elapsedSec);

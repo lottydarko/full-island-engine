@@ -1220,6 +1220,13 @@ export class DemoWeapons {
         meleePosY = (isUnarmed ? 0.06 : -0.22) * meleeDrive;
         meleePosZ = (isUnarmed ? -0.16 : 0.06) * meleeDrive;
         meleeRotX = isUnarmed ? 0 : -0.52 * meleeDrive;
+      } else if (this.meleeAnimMode === 'lens_wipe') {
+        // LENS WIPE (presentation pass): dip the extra-slot weapon low while
+        // the kit view's free hand wipes the lens (fpsWeaponView owns the hand)
+        meleePosX = isUnarmed ? 0 : 0.10 * meleeDrive;
+        meleePosY = (isUnarmed ? 0.02 : -0.26) * meleeDrive;
+        meleePosZ = (isUnarmed ? -0.05 : 0.08) * meleeDrive;
+        meleeRotX = isUnarmed ? 0 : -0.34 * meleeDrive;
       }
     }
 
