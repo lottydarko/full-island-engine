@@ -233,6 +233,9 @@ export interface ZombieSystemHandles {
   collectFlyingCorpses?: (out: ForeignCorpseProjectile[]) => void;
   /** Cross-system corpse bowling: one of this system's corpses bowled a foreign victim down. */
   registerCorpseChainHit?: (corpseKey: string) => void;
+  /** Bomber blast reaction: knockback away from the blast + (power > 0.55)
+   *  a knockdown, else a face-clutch flinch through the pose channels. */
+  applyBlastReaction?: (agentKey: string, dirX: number, dirZ: number, power01: number) => void;
   /** Clear all living & dead agents (e.g. during elevator floor transitions). */
   clearAll?: () => void;
   applyMeleeHit?: (
@@ -1568,6 +1571,10 @@ export function buildZombieSystem(
     // never slide-fly, so there is nothing to publish and no hits to register.
     collectFlyingCorpses: () => {},
     registerCorpseChainHit: () => {},
+    // Blast reaction: clip-driven rigs have no procedural flinch/knockdown
+    // pose channels to drive — documented no-op (the procedural system
+    // implements it for real; warehouse war always runs that system).
+    applyBlastReaction: () => {},
     dispose: () => {
       disposed = true;
       unsubWorldBus();

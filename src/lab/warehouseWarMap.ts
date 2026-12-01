@@ -55,6 +55,37 @@ export const WAREHOUSE_WAR_BOUNDS = {
   ceilingY: WAREHOUSE_WAR.ceilingY,
 } as const;
 
+/**
+ * DARK ZONES (Lotty, Nov 30, 2026): parts of the warehouse are genuinely
+ * DARK — the side rooms' lights are out (dead tubes, room light cut to a
+ * spill) while the main hall stays lit. A lit cigarette's EMBER is a tell
+ * inside these zones only: careful / high-accuracy shooters can perceive
+ * the glow and gain target knowledge on a smoking player (see
+ * enemyShooters' ember hook). In lit zones the ember means nothing.
+ * One side room per floor is dark, alternating so no floor plays the same:
+ * F1 west packing room, F2 east dispatch room, F3 west packing room.
+ */
+export interface WarehouseDarkZone {
+  floor: WarehouseWarFloorNumber;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export const WAREHOUSE_DARK_ZONES: readonly WarehouseDarkZone[] = [
+  { floor: 1, minX: -27.2, maxX: -15.0, minZ: -17.0, maxZ: 15.0 },
+  { floor: 2, minX: 15.0, maxX: 27.2, minZ: -17.0, maxZ: 15.0 },
+  { floor: 3, minX: -27.2, maxX: -15.0, minZ: -17.0, maxZ: 15.0 },
+];
+
+export function warehouseDarkZoneAt(floor: WarehouseWarFloorNumber, x: number, z: number): boolean {
+  for (const zn of WAREHOUSE_DARK_ZONES) {
+    if (zn.floor === floor && x >= zn.minX && x <= zn.maxX && z >= zn.minZ && z <= zn.maxZ) return true;
+  }
+  return false;
+}
+
 export interface WarehouseWarShooterSpawn {
   x: number;
   y: number;
@@ -1235,6 +1266,19 @@ export function buildWarehouseWarMap(
     }),
   );
 
+  // DARK ZONE side for this floor (see WAREHOUSE_DARK_ZONES): that side
+  // room's tube is DEAD (no emissive) and its room light below is cut to a
+  // spill — the pocket reads dark against the lit hall.
+  const darkSideSign = floorNumber === 2 ? 1 : -1;
+  const deadTubeMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x2e3438,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 0,
+      roughness: 0.6,
+    }),
+  );
+
   const fixtures: Array<[number, number, number, boolean]> = [
     [0, ceilingY - 0.9, 10, false],
     [0, ceilingY - 0.9, -2, false],
@@ -1248,7 +1292,11 @@ export function buildWarehouseWarMap(
     const housing = new THREE.Mesh(lampHousingGeo, steelDarkMat);
     housing.position.set(lx, ly, lz);
     group.add(housing);
-    const tube = new THREE.Mesh(lampTubeGeo, flick ? flickerTubeMat : coldTubeMat);
+    const inDarkZone = Math.sign(lx) === darkSideSign && Math.abs(lx) >= 19;
+    const tube = new THREE.Mesh(
+      lampTubeGeo,
+      inDarkZone ? deadTubeMat : flick ? flickerTubeMat : coldTubeMat,
+    );
     tube.position.set(lx, ly - 0.09, lz);
     group.add(tube);
   }
@@ -1267,11 +1315,15 @@ export function buildWarehouseWarMap(
   balconyWashLight.position.set(0, 7.6, -15.2);
   group.add(balconyWashLight);
 
-  const westRoomLight = new THREE.PointLight(0xb2cbe0, 48, 32, 1.55);
+  // Dark-zone floors: the dark side's room light drops to a faint spill
+  // (48/46 → 6) so the pocket is genuinely low light; the lit side keeps
+  // its full motivated light. eastBaseIntensity feeds the flicker update.
+  const eastBaseIntensity = floorNumber === 2 ? 6 : 46;
+  const westRoomLight = new THREE.PointLight(0xb2cbe0, floorNumber === 2 ? 48 : 6, 32, 1.55);
   westRoomLight.position.set(-20.5, 7.4, -4.0);
   group.add(westRoomLight);
 
-  const eastFlickerLight = new THREE.PointLight(0xb4cde2, 46, 32, 1.55);
+  const eastFlickerLight = new THREE.PointLight(0xb4cde2, eastBaseIntensity, 32, 1.55);
   eastFlickerLight.position.set(20.5, 7.4, -4.0);
   group.add(eastFlickerLight);
 
@@ -1372,7 +1424,7 @@ export function buildWarehouseWarMap(
       const wave = Math.sin(elapsed * 21.0) * Math.sin(elapsed * 6.7) * Math.sin(elapsed * 1.4);
       const dip = wave > 0.72 ? 0.25 : 1.0;
       flickerTubeMat.emissiveIntensity = 1.9 * dip;
-      eastFlickerLight.intensity = 46 * dip;
+      eastFlickerLight.intensity = eastBaseIntensity * dip;
     },
     dispose: () => {
       for (const g of disposableGeos) g.dispose();

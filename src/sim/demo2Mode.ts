@@ -341,6 +341,13 @@ const MAX_HEALTH = 100;
 const START_CIGARETTES = CIGARETTES_PER_PACK; // 7 (1 full green pack)
 const CIG_BURN_SEC = 1.9; // Burns out fast (~1.9s per cigarette while dragging)
 const SMOKE_DURATION_SEC = 3.0; // Full smoke gesture (lower → light → drag → ash tap) the render phases are normalized against
+// CIGARETTE = THE HEALTH MECHANIC (Lotty, Nov 30, 2026): health comes back
+// in proportion to the DRAW. The lift envelope (in 0.18–0.44, hold to 0.66,
+// out by 0.84 of the 3 s gesture) integrates to ≈1.32 s at full lift per
+// cigarette, so this rate returns ≈45 HP for one full cigarette — and a
+// cut-short drag returns cut-short health. Passive regen stays slow on
+// purpose: cover + a smoke break is how you heal on the floor.
+const SMOKE_HEAL_PER_SEC_AT_FULL_DRAW = 34;
 const CIG_MIN_PUFF_SEC = 0.65; // Minimum quick-tap puff duration
 const CIG_SWAP_SEC = 0.54; // Animated dip down to grab & light next cigarette from pack
 const START_DOPAMINE = 78;
@@ -1417,6 +1424,15 @@ export class Demo2Director {
           source: 'kbm',
           intensity: 0.35,
         });
+      }
+
+      // SMOKE HEAL: restore health in proportion to the draw, integrated off
+      // the same lift envelope that poses the rig (≈45 HP per full cigarette)
+      const liftNow = liftIn * liftOut;
+      if (liftNow > 0 && this.health > 0 && this.health < MAX_HEALTH) {
+        this.health = Math.min(MAX_HEALTH, this.health + SMOKE_HEAL_PER_SEC_AT_FULL_DRAW * liftNow * dt);
+        this.lastHealth = this.health;
+        if (this.health >= 50) this.lowHealthQuipped = false;
       }
 
       this.smokeLower01 = lowerIn * lowerOut;

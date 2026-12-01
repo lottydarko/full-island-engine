@@ -25,7 +25,33 @@ export type ShooterFaction = 'rival' | 'voronov' | 'korsakov' | 'sokolov' | 'fri
  * 'holder' keeps range, 'flanker' works the sides, 'rusher' charges with a
  * knife (no gun). Only the warehouse/summit waves pass non-standard roles.
  */
-export type ShooterBehavior = 'standard' | 'holder' | 'flanker' | 'rusher';
+export type ShooterBehavior = 'standard' | 'holder' | 'flanker' | 'rusher' | 'bomber';
+
+/**
+ * FLOOR 2 SPECTRUM (Lotty, Nov 30, 2026): every Sorting Deck shooter is
+ * rolled individually on these axes — no two alike. All values 0..1.
+ * bravery: closes distance / holds nerve · aggression: fire pace & advance
+ * pressure · carefulness: cover discipline, short bursts, long pauses ·
+ * accuracy: spread & target lead · ammo: magazine depth & reload speed ·
+ * style: 0 = sprayer (long climbing bursts) → 1 = disciplined marksman.
+ */
+export interface ShooterSpectrum {
+  bravery: number;
+  aggression: number;
+  carefulness: number;
+  accuracy: number;
+  ammo: number;
+  style: number;
+}
+
+/**
+ * TERRORIST CLASS (Lotty, Nov 30, 2026) — a rare minority inside the waves:
+ * 'sprayer' = the spectrum's extreme end as a named class (postal: bravery /
+ * aggression pinned max, carefulness zero, no cover instinct, no nerve-break
+ * ever, deep ammo). 'bomber' = C4 vest, runs straight at the player, pulls
+ * the cord in reach — and detonates wherever he dies.
+ */
+export type ShooterTerrorClass = 'none' | 'sprayer' | 'bomber';
 
 export interface EnemyShooterZombieTarget {
   key: string;
@@ -74,6 +100,24 @@ export interface EnemyShooterUpdateCtx {
   foreignCorpses?: readonly ForeignCorpseProjectile[];
   /** Fired once per foreign corpse that bowls a living shooter down. */
   onForeignCorpseHit?: (corpseKey: string) => void;
+  /** Bomber blast vs a zombie: damage routed through the zombie system, plus
+   *  a blast reaction strength (0 = none · ~0.35 = face-clutch flinch ·
+   *  >0.55 = knockdown strength) applied if the zombie survives. */
+  onBlastZombie?: (
+    zombieKey: string,
+    damage: number,
+    blastPos: THREE.Vector3,
+    hitPoint?: THREE.Vector3,
+    reaction01?: number,
+  ) => void;
+  /** Bomber blast presentation for the player: biggest camera punch + rumble
+   *  the host has. power01 is the distance falloff at the player's position. */
+  onExplosionFx?: (x: number, y: number, z: number, power01: number) => void;
+  /** EMBER TELL: true while the player is smoking inside a warehouse DARK
+   *  ZONE (host computes it: smoke state + dark-zone test). Careful /
+   *  high-accuracy spectrum shooters perceive the ember glow — see the
+   *  perception hook in the update loop. Lit zones never set this. */
+  playerEmberVisible?: boolean;
 }
 
 export interface EnemyShooterAgent {
@@ -118,6 +162,31 @@ export interface EnemyShooterAgent {
   // --- Mini-game expansion (Nov 30, 2026): roles, skill, cover AI, ragdoll ---
   behavior: ShooterBehavior;
   skilled: boolean;
+  // --- Floor 2 spectrum + terrorist class (Nov 30, 2026) ---
+  /** Rolled per-agent spectrum; null = legacy shooter (all spectrum wiring off). */
+  spec: ShooterSpectrum | null;
+  /** Wave this agent belongs to (-1 = not a wave agent). Drives ace nerve. */
+  waveId: number;
+  /** The wave's ace: near-max spectrum; his life/death moves his mates' nerve. */
+  isAce: boolean;
+  terrorClass: ShooterTerrorClass;
+  /** Magazine system (spectrum agents only; magSize 0 = endless legacy mag). */
+  magSize: number;
+  magLeft: number;
+  reloadT: number;
+  shotsInBurst: number;
+  /** Face-protect reflex envelope (blast survivors): timer + 0..1 blend. */
+  shieldT: number;
+  shield01: number;
+  /** Seconds of ember contact remaining (dark-zone cigarette tell). */
+  emberContactT: number;
+  /** Bomber cord-pull state: countdown while pulling + pose blend. */
+  cordPullT: number;
+  cordPull01: number;
+  detonated: boolean;
+  pendingDetonate: boolean;
+  /** Per-agent cloned jacket material (graphics punch-up) — disposed with the agent. */
+  jacketMatOwned: THREE.Material | null;
   /** 0 none · 1 moving to cover · 2 ducked at cover · 3 peeking/firing */
   coverState: 0 | 1 | 2 | 3;
   coverPointIdx: number;
@@ -207,6 +276,11 @@ export interface EnemyShooterSpawnOpts {
   /** Wave role variety + skill tuning (warehouse/summit waves only). */
   behavior?: ShooterBehavior;
   skilled?: boolean;
+  /** Floor 2 spectrum roll (warehouse Sorting Deck waves only). */
+  spectrum?: ShooterSpectrum;
+  waveId?: number;
+  isAce?: boolean;
+  terrorClass?: ShooterTerrorClass;
 }
 
 export interface EnemyShooterSystemHandles {
@@ -320,6 +394,9 @@ export function buildEnemyShooterSystem(
   const gogglesGeo = new THREE.CapsuleGeometry(0.026, 0.105, 4, 8);
   gogglesGeo.rotateZ(Math.PI * 0.5);
 
+  // GRAPHICS PUNCH-UP (Lotty, Nov 30, 2026): lathe radial segments raised
+  // (10→14, head 12→16) so silhouettes shade round under the warehouse
+  // lights instead of reading faceted/flat. Shared geos — one-time cost.
   const geos = {
     pelvis: makeAnatLathe(
       [
@@ -327,7 +404,7 @@ export function buildEnemyShooterSystem(
         [0.162, 0.0],
         [0.148, 0.08],
       ],
-      10,
+      14,
       1.0,
       0.68,
     ),
@@ -339,7 +416,7 @@ export function buildEnemyShooterSystem(
         [0.175, 0.21],
         [0.082, 0.23],
       ],
-      10,
+      14,
       1.0,
       0.64,
     ),
@@ -349,15 +426,15 @@ export function buildEnemyShooterSystem(
         [0.192, 0.02],
         [0.188, 0.15],
       ],
-      10,
+      14,
       1.0,
       0.68,
     ),
-    thigh: new THREE.CylinderGeometry(0.082, 0.068, THIGH_L, 9),
-    shin: new THREE.CylinderGeometry(0.066, 0.054, SHIN_L, 9),
+    thigh: new THREE.CylinderGeometry(0.082, 0.068, THIGH_L, 10),
+    shin: new THREE.CylinderGeometry(0.066, 0.054, SHIN_L, 10),
     boot: bootGeo,
-    upperArm: new THREE.CylinderGeometry(0.055, 0.048, 0.28, 9),
-    forearm: new THREE.CylinderGeometry(0.046, 0.038, 0.25, 9),
+    upperArm: new THREE.CylinderGeometry(0.055, 0.048, 0.28, 10),
+    forearm: new THREE.CylinderGeometry(0.046, 0.038, 0.25, 10),
     head: makeAnatLathe(
       [
         [0.022, -0.11],
@@ -367,7 +444,7 @@ export function buildEnemyShooterSystem(
         [0.058, 0.105],
         [0.012, 0.115],
       ],
-      12,
+      16,
       0.95,
       1.04,
     ),
@@ -458,11 +535,11 @@ export function buildEnemyShooterSystem(
       color: hex,
       roughness: 0.84,
       metalness: 0.06,
-      sheen: 0.58,
+      sheen: 0.72,
       sheenRoughness: 0.74,
       sheenColor: new THREE.Color(hex).lerp(new THREE.Color(0xffffff), 0.34),
       bumpMap: fabricNoise,
-      bumpScale: 0.007,
+      bumpScale: 0.011,
       roughnessMap: fabricNoise,
       side: THREE.DoubleSide,
     });
@@ -475,13 +552,32 @@ export function buildEnemyShooterSystem(
     friendly: makeCoatMat(FACTION_JACKET_HEX.friendly),
   };
 
+  // Per-agent variation pool (graphics punch-up): three skin tones, two
+  // helmet finishes, two vest wears — picked per spawn so a wave never reads
+  // as clones of one man. All shared materials; zero extra draw calls.
+  const skinMats = [0xd1a78c, 0xb98a68, 0x8a5f43].map(
+    (hex) =>
+      new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.66,
+        metalness: 0.02,
+        bumpMap: fabricNoise,
+        bumpScale: 0.003,
+      }),
+  );
+  const helmetMats = [
+    new THREE.MeshStandardMaterial({ color: 0x283038, roughness: 0.52, metalness: 0.32 }),
+    new THREE.MeshStandardMaterial({ color: 0x3a4149, roughness: 0.36, metalness: 0.52 }),
+  ];
+
   const mats = {
-    vest: new THREE.MeshPhysicalMaterial({ color: 0x181d23, roughness: 0.72, metalness: 0.18, sheen: 0.35, bumpMap: fabricNoise, bumpScale: 0.005, roughnessMap: fabricNoise }),
+    vest: new THREE.MeshPhysicalMaterial({ color: 0x181d23, roughness: 0.72, metalness: 0.18, sheen: 0.35, bumpMap: fabricNoise, bumpScale: 0.008, roughnessMap: fabricNoise }),
+    vestWorn: new THREE.MeshPhysicalMaterial({ color: 0x272d33, roughness: 0.8, metalness: 0.12, sheen: 0.3, bumpMap: fabricNoise, bumpScale: 0.008, roughnessMap: fabricNoise }),
     sniperCloak: makeCoatMat(0x161b22),
     pants: makeCoatMat(0x1e232a),
-    boot: new THREE.MeshStandardMaterial({ color: 0x0e1013, roughness: 0.52, metalness: 0.18, bumpMap: fabricNoise, bumpScale: 0.003 }),
-    skin: new THREE.MeshStandardMaterial({ color: 0xd1a78c, roughness: 0.72, metalness: 0.02, bumpMap: fabricNoise, bumpScale: 0.002 }),
-    helmet: new THREE.MeshStandardMaterial({ color: 0x283038, roughness: 0.52, metalness: 0.32 }),
+    boot: new THREE.MeshStandardMaterial({ color: 0x0e1013, roughness: 0.46, metalness: 0.2, bumpMap: fabricNoise, bumpScale: 0.003 }),
+    skin: skinMats[0],
+    helmet: helmetMats[0],
     goggles: new THREE.MeshStandardMaterial({
       color: 0x101318,
       emissive: new THREE.Color(0x2a0808),
@@ -546,6 +642,228 @@ export function buildEnemyShooterSystem(
     g.add(grip);
     return g;
   };
+
+  // ==================== C4 VEST DETAIL (bomber class) ====================
+  // The vest must READ at distance: three tan charge blocks strapped across
+  // the chest, webbing straps over the shoulders, red wiring running to a
+  // waist detonator box, a hanging pull cord with a grip ring, and a
+  // blinking armed LED. Built once, shared by every bomber (rare class).
+  const c4BlockGeo = new THREE.BoxGeometry(0.098, 0.15, 0.052);
+  const c4StrapGeo = new THREE.BoxGeometry(0.05, 0.34, 0.014);
+  const c4WaistStrapGeo = new THREE.BoxGeometry(0.35, 0.045, 0.016);
+  const c4DetBoxGeo = new THREE.BoxGeometry(0.075, 0.095, 0.042);
+  const c4WireGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.21, 5);
+  const c4CordGeo = new THREE.CylinderGeometry(0.005, 0.005, 0.15, 5);
+  const c4RingGeo = new THREE.TorusGeometry(0.021, 0.006, 6, 12);
+  const c4LedGeo = new THREE.SphereGeometry(0.013, 8, 6);
+  const c4Mats = {
+    block: new THREE.MeshStandardMaterial({ color: 0x77694a, roughness: 0.82, metalness: 0.04, bumpMap: fabricNoise, bumpScale: 0.004 }),
+    blockAlt: new THREE.MeshStandardMaterial({ color: 0x6b5b3e, roughness: 0.86, metalness: 0.04, bumpMap: fabricNoise, bumpScale: 0.004 }),
+    strap: new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.9, metalness: 0.02 }),
+    wire: new THREE.MeshStandardMaterial({ color: 0x7d1414, emissive: new THREE.Color(0x2a0303), roughness: 0.55, metalness: 0.1 }),
+    detBox: new THREE.MeshStandardMaterial({ color: 0x1d2126, roughness: 0.5, metalness: 0.35 }),
+    led: new THREE.MeshStandardMaterial({
+      color: 0xff2a20,
+      emissive: new THREE.Color(0xff1a10),
+      emissiveIntensity: 2.4,
+      roughness: 0.3,
+    }),
+  };
+  const makeC4VestVisual = (): THREE.Group => {
+    const g = new THREE.Group();
+    // Charge blocks across the chest
+    for (let i = -1; i <= 1; i++) {
+      const block = new THREE.Mesh(c4BlockGeo, i === 0 ? c4Mats.blockAlt : c4Mats.block);
+      block.position.set(i * 0.108, 0.02, 0.028);
+      g.add(block);
+    }
+    // Shoulder straps
+    for (const side of [-1, 1]) {
+      const strap = new THREE.Mesh(c4StrapGeo, c4Mats.strap);
+      strap.position.set(side * 0.115, 0.13, 0.012);
+      strap.rotation.x = 0.38;
+      g.add(strap);
+    }
+    // Waist strap + detonator box (his right hip)
+    const waist = new THREE.Mesh(c4WaistStrapGeo, c4Mats.strap);
+    waist.position.set(0, -0.13, 0.02);
+    g.add(waist);
+    const det = new THREE.Mesh(c4DetBoxGeo, c4Mats.detBox);
+    det.position.set(0.145, -0.1, 0.03);
+    g.add(det);
+    // Wiring: center block down to the detonator box
+    const wire = new THREE.Mesh(c4WireGeo, c4Mats.wire);
+    wire.position.set(0.075, -0.045, 0.045);
+    wire.rotation.z = 0.62;
+    g.add(wire);
+    const wire2 = new THREE.Mesh(c4WireGeo, c4Mats.wire);
+    wire2.position.set(-0.06, -0.05, 0.045);
+    wire2.rotation.z = -0.35;
+    wire2.scale.y = 0.7;
+    g.add(wire2);
+    // Pull cord hanging off the detonator, grip ring at the end — this is
+    // the cord his hand goes to in the pull animation.
+    const cord = new THREE.Mesh(c4CordGeo, c4Mats.wire);
+    cord.position.set(0.175, -0.19, 0.035);
+    cord.rotation.z = 0.12;
+    g.add(cord);
+    const ring = new THREE.Mesh(c4RingGeo, c4Mats.detBox);
+    ring.position.set(0.185, -0.275, 0.035);
+    g.add(ring);
+    // Armed LED on the center block
+    const led = new THREE.Mesh(c4LedGeo, c4Mats.led);
+    led.position.set(0.045, 0.085, 0.06);
+    g.add(led);
+    return g;
+  };
+
+  // ==================== DETAILED EXPLOSION (pooled) ====================
+  // CORE BLAST LAW (Lotty, Nov 30, 2026): everything scales off DISTANCE
+  // from the blast and the POWER of the C4 — a chest charge is a
+  // room-clearing event at its core, not a firecracker. One falloff curve
+  // drives damage, knockback, debris, near-head passes, camera and rumble.
+  const BLAST = {
+    coreR: 3.2, // lethal core: agents take 240, player takes 120
+    heavyR: 7.5, // damage falls 240→25 (agents) / 120→30 (player) across core→heavy
+    shieldR: 11.0, // survivors inside this flinch + face-protect (no damage)
+    agentCoreDmg: 240,
+    agentEdgeDmg: 25,
+    playerCoreDmg: 120,
+    playerEdgeDmg: 30,
+    knockdownR: 5.4, // surviving agents inside this get bowled down
+  } as const;
+  const blastFalloff = (d: number, core: number, edge: number): number => {
+    if (d <= BLAST.coreR) return core;
+    if (d >= BLAST.heavyR) return 0;
+    const t = (d - BLAST.coreR) / (BLAST.heavyR - BLAST.coreR);
+    return core + (edge - core) * t;
+  };
+  /** Face-protect reflex total duration: ~0.18 s snap up, hold, drop. */
+  const SHIELD_DUR_SEC = 0.62;
+  /** Debris gravity — a touch hot vs 9.8 so chunks arc snappily. */
+  const DEBRIS_GRAVITY = 12.5;
+
+  interface DebrisChunk {
+    mesh: THREE.Mesh;
+    vx: number;
+    vy: number;
+    vz: number;
+    rx: number;
+    rz: number;
+    active: boolean;
+    settleT: number;
+    floorY: number;
+    nearHead: boolean;
+    whooshed: boolean;
+    hitDone: boolean;
+  }
+
+  const explosionRoot = new THREE.Group();
+  explosionRoot.name = 'ExplosionFxPool';
+  root.add(explosionRoot);
+
+  const fireballMat = new THREE.MeshBasicMaterial({
+    color: 0xff9a3d,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const fireballCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xffe9b0,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const fireball = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 12), fireballMat);
+  const fireballCore = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), fireballCoreMat);
+  fireball.visible = false;
+  fireballCore.visible = false;
+  explosionRoot.add(fireball, fireballCore);
+
+  const shockMat = new THREE.MeshBasicMaterial({
+    color: 0xffd9a0,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const shockRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.0, 40), shockMat);
+  shockRing.rotation.x = -Math.PI * 0.5;
+  shockRing.visible = false;
+  explosionRoot.add(shockRing);
+
+  const blastLight = new THREE.PointLight(0xff8a3c, 0, 20, 1.7);
+  explosionRoot.add(blastLight);
+
+  const smokeMat = new THREE.MeshStandardMaterial({
+    color: 0x23262a,
+    roughness: 1,
+    metalness: 0,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const smokePuffs: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; seed: number }> = [];
+  for (let i = 0; i < 5; i++) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), smokeMat.clone());
+    m.visible = false;
+    explosionRoot.add(m);
+    smokePuffs.push({ mesh: m, vx: 0, vy: 0, vz: 0, seed: i * 1.37 });
+  }
+
+  const scorchMat = new THREE.MeshBasicMaterial({
+    color: 0x060505,
+    transparent: true,
+    opacity: 0.6,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const scorchGeo = new THREE.CircleGeometry(1, 20);
+  scorchGeo.rotateX(-Math.PI * 0.5);
+  const scorchPool: Array<{ mesh: THREE.Mesh; t: number }> = [];
+  for (let i = 0; i < 4; i++) {
+    const m = new THREE.Mesh(scorchGeo, scorchMat);
+    m.visible = false;
+    explosionRoot.add(m);
+    scorchPool.push({ mesh: m, t: 0 });
+  }
+  let scorchCursor = 0;
+
+  // Debris: real flying chunks (concrete / wood / metal) with trajectories,
+  // floor & wall bounces, settling as rubble. Small pool, Chromebook-safe.
+  const debrisMats = [
+    new THREE.MeshStandardMaterial({ color: 0x5a5e63, roughness: 0.9, metalness: 0.05 }),
+    new THREE.MeshStandardMaterial({ color: 0x6f5839, roughness: 0.85, metalness: 0.02 }),
+    new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.5, metalness: 0.55 }),
+  ];
+  const debrisGeos = [
+    new THREE.BoxGeometry(0.13, 0.09, 0.11),
+    new THREE.TetrahedronGeometry(0.11),
+    new THREE.BoxGeometry(0.2, 0.05, 0.08),
+  ];
+  const debrisPool: DebrisChunk[] = [];
+  for (let i = 0; i < 16; i++) {
+    const mesh = new THREE.Mesh(debrisGeos[i % 3], debrisMats[i % 3]);
+    mesh.castShadow = false;
+    mesh.visible = false;
+    explosionRoot.add(mesh);
+    debrisPool.push({
+      mesh,
+      vx: 0, vy: 0, vz: 0, rx: 0, rz: 0,
+      active: false, settleT: 0, floorY: 0,
+      nearHead: false, whooshed: false, hitDone: false,
+    });
+  }
+  let debrisCursor = 0;
+
+  // Active blast presentation state (bombers are rare — one visual at a
+  // time; a chained second blast simply restarts the envelope).
+  const blastFx = { t: -1, x: 0, y: 0, z: 0, floorY: 0, smokeT: -1 };
+  let whooshesThisBlast = 0;
 
   // Cover claims for the skilled cover AI: coverPointIdx -> agent id.
   const coverClaims = new Map<number, number>();
@@ -697,6 +1015,15 @@ export function buildEnemyShooterSystem(
     };
   }
 
+  /** Release everything an agent owns beyond the shared kit. */
+  function disposeAgentVisuals(ag: EnemyShooterAgent) {
+    disposeEnemyCarbineVisual(ag.gunVisual);
+    if (ag.jacketMatOwned) {
+      ag.jacketMatOwned.dispose();
+      ag.jacketMatOwned = null;
+    }
+  }
+
   function pruneCorpses() {
     let deadCount = 0;
     let firstDead = -1;
@@ -711,7 +1038,7 @@ export function buildEnemyShooterSystem(
       root.remove(dead.root);
       if (dead.headDetached) root.remove(dead.headPivot);
       if (dead.sniperLaser) root.remove(dead.sniperLaser);
-      disposeEnemyCarbineVisual(dead.gunVisual);
+      disposeAgentVisuals(dead);
       agentsByKey.delete(dead.key);
       agents.splice(firstDead, 1);
       deadCount--;
@@ -821,6 +1148,50 @@ export function buildEnemyShooterSystem(
     // Keep elbows folded naturally into rifle / knife grip while alive
     ag.leftElbowPivot.rotation.set(-0.85, 0, 0);
     ag.rightElbowPivot.rotation.set(ag.behavior === 'rusher' ? -0.45 : -0.85, 0, 0);
+
+    // FACE-PROTECT REFLEX (blast survivors): the shield arm flies up in
+    // ~0.18 s (ag.shield01 envelope), holds a beat, drops. The pose depends
+    // on the weapon in his hands: a one-handed fighter (knife) shields
+    // with his free hand beside his face, weapon hand untouched; a
+    // two-handed long gun is tucked down by the gun hand while the support
+    // forearm crosses the face.
+    if (ag.shield01 > 0.01) {
+      const s = ag.shield01;
+      const mix = (cur: number, target: number) => cur + (target - cur) * s;
+      if (ag.behavior === 'rusher') {
+        ag.leftShoulderPivot.rotation.set(
+          mix(ag.leftShoulderPivot.rotation.x, -2.02),
+          mix(ag.leftShoulderPivot.rotation.y, 0.28),
+          mix(ag.leftShoulderPivot.rotation.z, -0.32),
+        );
+        ag.leftElbowPivot.rotation.x = mix(ag.leftElbowPivot.rotation.x, -0.38);
+      } else {
+        ag.leftShoulderPivot.rotation.set(
+          mix(ag.leftShoulderPivot.rotation.x, -1.52),
+          mix(ag.leftShoulderPivot.rotation.y, 0.62),
+          mix(ag.leftShoulderPivot.rotation.z, -0.52),
+        );
+        ag.leftElbowPivot.rotation.x = mix(ag.leftElbowPivot.rotation.x, -2.28);
+        ag.rightShoulderPivot.rotation.x = mix(ag.rightShoulderPivot.rotation.x, -0.6);
+        ag.rightShoulderPivot.rotation.z = mix(ag.rightShoulderPivot.rotation.z, 0.3);
+      }
+      ag.headPivot.rotation.x -= 0.14 * s;
+    }
+
+    // BOMBER CORD PULL: gun hand comes off the (absent) weapon to the
+    // center of his chest and yanks down — the readable tell.
+    if (ag.cordPull01 > 0.01) {
+      const s = ag.cordPull01;
+      const mix = (cur: number, target: number) => cur + (target - cur) * s;
+      ag.rightShoulderPivot.rotation.set(
+        mix(ag.rightShoulderPivot.rotation.x, -0.88),
+        mix(ag.rightShoulderPivot.rotation.y, -0.5),
+        mix(ag.rightShoulderPivot.rotation.z, 0.32),
+      );
+      ag.rightElbowPivot.rotation.x = mix(ag.rightElbowPivot.rotation.x, -1.95);
+      ag.spinePivot.rotation.x += 0.16 * s;
+      ag.headPivot.rotation.x += 0.2 * s;
+    }
 
     // Flowing trenchcoat tails & scarf — billow behind stride/charge, flare on hit stagger & muzzle kick
     const spd01 = THREE.MathUtils.clamp(moveSpeed / 4.2, 0, 1.35);
@@ -1086,21 +1457,37 @@ export function buildEnemyShooterSystem(
     spinePivot.position.set(0, 0.07, 0);
     pelvisPivot.add(spinePivot);
 
-    const jacketMat = role === 'sniper' ? mats.sniperCloak : jacketMats[faction];
+    // GRAPHICS PUNCH-UP: per-agent variation — cloned jacket with jittered
+    // tone/roughness (ground shooters), random skin tone, helmet finish and
+    // vest wear, so no two men in a wave shade identically.
+    let jacketMatOwned: THREE.Material | null = null;
+    let jacketMat: THREE.Material;
+    if (role === 'sniper') {
+      jacketMat = mats.sniperCloak;
+    } else {
+      const clone = jacketMats[faction].clone();
+      clone.color.offsetHSL(0, (rand() - 0.5) * 0.04, (rand() - 0.5) * 0.07);
+      clone.roughness = THREE.MathUtils.clamp(clone.roughness + (rand() - 0.5) * 0.14, 0.6, 0.95);
+      jacketMatOwned = clone;
+      jacketMat = clone;
+    }
+    const skinMat = skinMats[Math.floor(rand() * skinMats.length)];
+    const helmetMat = helmetMats[Math.floor(rand() * helmetMats.length)];
+    const vestMat = rand() < 0.5 ? mats.vest : mats.vestWorn;
     const torso = mkMesh(geos.torso, jacketMat);
     torso.position.set(0, 0.24, 0);
     spinePivot.add(torso);
-    const vest = mkMesh(geos.rigVest, mats.vest);
+    const vest = mkMesh(geos.rigVest, vestMat);
     vest.position.set(0, 0.26, 0.01);
     spinePivot.add(vest);
 
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 0.50, 0.02);
     spinePivot.add(headPivot);
-    const head = mkMesh(geos.head, mats.skin);
+    const head = mkMesh(geos.head, skinMat);
     head.position.set(0, 0.11, 0);
     headPivot.add(head);
-    const helmet = mkMesh(geos.helmet, mats.helmet);
+    const helmet = mkMesh(geos.helmet, helmetMat);
     helmet.position.set(0, 0.15, -0.01);
     headPivot.add(helmet);
     const goggles = mkMesh(geos.goggles, mats.goggles, false);
@@ -1177,6 +1564,15 @@ export function buildEnemyShooterSystem(
       rightElbowPivot.add(knifeVisual);
     }
 
+    // BOMBER: no gun either — the C4 vest IS the weapon, worn over the rig
+    // vest on the chest where it reads at distance.
+    if (behavior === 'bomber') {
+      gunVisual.root.visible = false;
+      const c4Vest = makeC4VestVisual();
+      c4Vest.position.set(0, 0.26, 0.135);
+      spinePivot.add(c4Vest);
+    }
+
     let sniperLaser: THREE.Mesh | null = null;
     let sniperGlint: THREE.Mesh | null = null;
     if (role === 'sniper') {
@@ -1204,6 +1600,25 @@ export function buildEnemyShooterSystem(
       kind: 'npc',
       bounds: rayBox,
     };
+
+    // Spectrum magazine: depth rolled off the AMMO axis (deep carriers
+    // reload rarely; light carriers run dry fast). Legacy shooters keep
+    // magSize 0 = no magazine system at all.
+    const specOpt = opts?.spectrum ?? null;
+    const terrorOpt: ShooterTerrorClass = opts?.terrorClass ?? 'none';
+    let magSize = 0;
+    if (specOpt && behavior !== 'bomber') {
+      magSize =
+        terrorOpt === 'sprayer'
+          ? 48
+          : Math.round(
+              THREE.MathUtils.lerp(
+                weaponId === 'full_auto_carbine' ? 14 : 10,
+                weaponId === 'full_auto_carbine' ? 44 : 30,
+                specOpt.ammo,
+              ),
+            );
+    }
 
     const ag: EnemyShooterAgent = {
       id,
@@ -1246,6 +1661,22 @@ export function buildEnemyShooterSystem(
       gaitPhase: rand() * Math.PI * 2,
       behavior,
       skilled,
+      spec: specOpt,
+      waveId: opts?.waveId ?? -1,
+      isAce: opts?.isAce ?? false,
+      terrorClass: terrorOpt,
+      magSize,
+      magLeft: magSize,
+      reloadT: 0,
+      shotsInBurst: 0,
+      shieldT: 0,
+      shield01: 0,
+      emberContactT: 0,
+      cordPullT: 0,
+      cordPull01: 0,
+      detonated: false,
+      pendingDetonate: false,
+      jacketMatOwned,
       coverState: 0,
       coverPointIdx: -1,
       coverTimer: 0,
@@ -1359,6 +1790,409 @@ export function buildEnemyShooterSystem(
   // to the floor below when they slide off an edge (gravity, not snapping).
   let floorSamplerCache: ((x: number, curY: number, z: number) => number) | null = null;
 
+  // ==================== SPECTRUM NERVE (ace life/death) ====================
+  // Per-frame wave tables, rebuilt at the top of update(). While his wave's
+  // ace lives, a shooter fights bolder; when the ace drops, the survivors'
+  // nerve breaks — bravery/aggression scale down through the SAME rolled
+  // parameters (no separate behavior mode). Aces and terrorist classes are
+  // exempt: the ace has no one to rally to, and the terrorist has no nerve.
+  const waveAliveCount = new Map<number, number>();
+  const waveAceAlive = new Map<number, boolean>();
+  const waveHasAce = new Set<number>();
+
+  const nerveMul = (ag: EnemyShooterAgent, kind: 'bravery' | 'aggression'): number => {
+    if (!ag.spec || ag.isAce || ag.terrorClass !== 'none' || ag.waveId < 0) return 1;
+    if (!waveHasAce.has(ag.waveId)) return 1;
+    const aceUp = waveAceAlive.get(ag.waveId) === true;
+    return kind === 'bravery' ? (aceUp ? 1.22 : 0.52) : aceUp ? 1.15 : 0.68;
+  };
+  const effBravery = (ag: EnemyShooterAgent): number =>
+    THREE.MathUtils.clamp((ag.spec?.bravery ?? 0.5) * nerveMul(ag, 'bravery'), 0, 1);
+  const effAggression = (ag: EnemyShooterAgent): number =>
+    THREE.MathUtils.clamp((ag.spec?.aggression ?? 0.5) * nerveMul(ag, 'aggression'), 0, 1);
+
+  /** Begin a magazine reload: duration off the AMMO axis (+ sprayer tax),
+   *  audible mag-rip inside 22 m, and careful / shaken shooters dive for
+   *  cover to do it. */
+  const startReload = (ag: EnemyShooterAgent, ctx: EnemyShooterUpdateCtx) => {
+    if (ag.magSize <= 0 || ag.reloadT > 0 || !ag.spec) return;
+    ag.reloadT =
+      THREE.MathUtils.lerp(2.7, 1.6, ag.spec.ammo) + (ag.spec.style < 0.35 ? 0.55 : 0);
+    ag.burstLeft = 0;
+    const dP = Math.hypot(ctx.playerPos.x - ag.x, ctx.playerPos.z - ag.z);
+    if (dP < 22) arenaAudio.play('mag_rip', dP);
+    if (
+      ag.terrorClass !== 'sprayer' &&
+      (ag.spec.carefulness > 0.55 || effBravery(ag) < 0.4) &&
+      ctx.coverPoints &&
+      ag.coverState === 0
+    ) {
+      tryClaimCover(ag, ctx.coverPoints, ctx.playerPos.x, ctx.playerPos.z, effBravery(ag) < 0.35);
+    }
+  };
+
+  const _blastPos = new THREE.Vector3();
+  const _blastHit = new THREE.Vector3();
+  const _blastFrom = new THREE.Vector3();
+
+  /** Ignite the pooled explosion presentation at a point. */
+  const spawnExplosionFx = (x: number, y: number, z: number, floorY: number) => {
+    blastFx.t = 0;
+    blastFx.smokeT = 0;
+    blastFx.x = x;
+    blastFx.y = y;
+    blastFx.z = z;
+    blastFx.floorY = floorY;
+    whooshesThisBlast = 0;
+    fireball.position.set(x, y, z);
+    fireballCore.position.set(x, y, z);
+    fireball.visible = true;
+    fireballCore.visible = true;
+    shockRing.position.set(x, floorY + 0.06, z);
+    shockRing.visible = true;
+    blastLight.position.set(x, y + 0.4, z);
+    blastLight.intensity = 110;
+    for (let i = 0; i < smokePuffs.length; i++) {
+      const p = smokePuffs[i];
+      const a = p.seed * 2.4;
+      p.mesh.position.set(x + Math.cos(a) * 0.5, y + 0.2 + (i % 3) * 0.3, z + Math.sin(a) * 0.5);
+      p.vx = Math.cos(a) * (0.5 + (i % 3) * 0.3);
+      p.vy = 1.1 + (i % 4) * 0.35;
+      p.vz = Math.sin(a) * (0.5 + (i % 3) * 0.3);
+      p.mesh.visible = true;
+    }
+    const sc = scorchPool[scorchCursor];
+    scorchCursor = (scorchCursor + 1) % scorchPool.length;
+    sc.mesh.position.set(x, floorY + 0.025, z);
+    sc.mesh.scale.setScalar(BLAST.coreR * 0.85);
+    sc.t = 25;
+    sc.mesh.visible = true;
+  };
+
+  /** Launch one pooled debris chunk. */
+  const launchDebris = (
+    x: number, y: number, z: number,
+    vx: number, vy: number, vz: number,
+    floorY: number, nearHead: boolean,
+  ) => {
+    const c = debrisPool[debrisCursor];
+    debrisCursor = (debrisCursor + 1) % debrisPool.length;
+    c.mesh.position.set(x, y, z);
+    c.vx = vx;
+    c.vy = vy;
+    c.vz = vz;
+    c.rx = (rand() - 0.5) * 9;
+    c.rz = (rand() - 0.5) * 9;
+    c.floorY = floorY;
+    c.nearHead = nearHead;
+    c.whooshed = false;
+    c.hitDone = false;
+    c.settleT = 0;
+    c.active = true;
+    c.mesh.visible = true;
+  };
+
+  /**
+   * DETONATION — the bomber's C4 goes off where he stands. One distance
+   * falloff from a genuinely powerful core drives everything: agent damage
+   * (his own side included), zombie damage, player damage, knockdowns,
+   * face-protect flinches, debris and the player's camera/rumble.
+   */
+  const detonateBomber = (ag: EnemyShooterAgent, ctx: EnemyShooterUpdateCtx) => {
+    if (ag.detonated) return;
+    ag.detonated = true;
+    ag.pendingDetonate = false;
+    const bx = ag.x;
+    const bz = ag.z;
+    const by = ag.y + 1.05;
+    const floorY = ctx.getFloorY ? ctx.getFloorY(bx, ag.y, bz) : ag.y;
+    _blastPos.set(bx, by, bz);
+
+    // The bomber himself: if still alive (cord-pull detonation), the charge
+    // kills him and throws the body forward off the blast center.
+    if (ag.alive && !ag.dying) {
+      _blastFrom.set(bx - Math.sin(ag.yaw) * 1.2, by, bz - Math.cos(ag.yaw) * 1.2);
+      applyDamage(ag.key, 9999, _blastFrom, _blastPos);
+    }
+
+    // ---- PLAYER: damage + the biggest presentation the host has ----
+    const pdx = ctx.playerPos.x - bx;
+    const pdz = ctx.playerPos.z - bz;
+    const pd = Math.hypot(pdx, pdz);
+    arenaAudio.play('bomb_explode', pd);
+    spawnExplosionFx(bx, by, bz, floorY);
+    const pEyeY = ctx.playerEyeY ?? ctx.playerPos.y + 1.56;
+    const losPlayer = collisionWorld.hasLineOfSight3D(bx, by, bz, ctx.playerPos.x, pEyeY, ctx.playerPos.z);
+    if (pd <= BLAST.heavyR) {
+      let dmg = blastFalloff(pd, BLAST.playerCoreDmg, BLAST.playerEdgeDmg);
+      if (!losPlayer) dmg *= 0.3;
+      if (dmg >= 1) ctx.onPlayerHit?.(Math.round(dmg), ag.faction, ag.role);
+    }
+    if (pd <= 15) {
+      const power01 = THREE.MathUtils.clamp(1.12 - pd / 13, 0, 1) * (losPlayer ? 1 : 0.55);
+      if (power01 > 0.02) ctx.onExplosionFx?.(bx, by, bz, power01);
+    }
+
+    // ---- SHOOTERS (every side — the blast does not check faction) ----
+    const snapshot = agents.slice();
+    for (let i = 0; i < snapshot.length; i++) {
+      const o = snapshot[i];
+      if (o === ag || !o.alive || o.dying) continue;
+      const dx = o.x - bx;
+      const dz = o.z - bz;
+      const d = Math.hypot(dx, dz);
+      if (d > BLAST.shieldR) continue;
+      const chestY = o.y + 1.1 * o.bodyScale;
+      const los = d <= BLAST.coreR * 0.7 || collisionWorld.hasLineOfSight3D(bx, by, bz, o.x, chestY, o.z);
+      if (!los && d > BLAST.heavyR) continue;
+      if (d <= BLAST.heavyR) {
+        let dmg = blastFalloff(d, BLAST.agentCoreDmg, BLAST.agentEdgeDmg);
+        if (!los) dmg *= 0.25;
+        _blastHit.set(o.x, chestY, o.z);
+        const wasAlive = o.alive && !o.dying;
+        applyDamage(o.key, Math.round(dmg), _blastPos, _blastHit);
+        if (wasAlive && o.alive && !o.dying) {
+          // Survivor of the edge: thrown + bowled or braced, and his hands
+          // come up to his face (sprayer class never flinches — no nerve).
+          const dl = d || 1;
+          const kb = THREE.MathUtils.lerp(8.5, 2.2, Math.min(1, d / BLAST.heavyR));
+          o.knockbackVx += (dx / dl) * kb;
+          o.knockbackVz += (dz / dl) * kb;
+          if (d <= BLAST.knockdownR && los) {
+            o.knockdownT = o.knockdownMax = 1.15 + rand() * 0.6;
+            const fwdDot = (dx / dl) * Math.sin(o.yaw) + (dz / dl) * Math.cos(o.yaw);
+            o.knockdownDir = fwdDot >= 0 ? 1 : -1;
+            o.knockdownRoll = (rand() - 0.5) * 0.9;
+          }
+          if (o.terrorClass !== 'sprayer') {
+            o.shieldT = SHIELD_DUR_SEC;
+            o.staggerTimer = Math.max(o.staggerTimer, 0.3);
+            o.burstLeft = 0;
+          }
+        }
+      } else if (o.terrorClass !== 'sprayer') {
+        // Shield band: no damage — the flinch alone (reflex face-protect).
+        o.shieldT = SHIELD_DUR_SEC;
+        o.staggerTimer = Math.max(o.staggerTimer, 0.35);
+        o.burstLeft = 0;
+      }
+    }
+
+    // ---- ZOMBIES (routed through the engine into the zombie system) ----
+    if (ctx.zombieTargets && ctx.onBlastZombie) {
+      for (let i = 0; i < ctx.zombieTargets.length; i++) {
+        const zt = ctx.zombieTargets[i];
+        const dx = zt.x - bx;
+        const dz = zt.z - bz;
+        const d = Math.hypot(dx, dz);
+        if (d > BLAST.shieldR) continue;
+        const los =
+          d <= BLAST.coreR * 0.7 ||
+          collisionWorld.hasLineOfSight3D(bx, by, bz, zt.x, zt.y + 1.0, zt.z);
+        if (!los && d > BLAST.heavyR) continue;
+        let dmg = 0;
+        if (d <= BLAST.heavyR) {
+          dmg = blastFalloff(d, BLAST.agentCoreDmg, BLAST.agentEdgeDmg);
+          if (!los) dmg *= 0.25;
+        }
+        const reaction01 =
+          dmg > 0 && d <= BLAST.knockdownR && los
+            ? THREE.MathUtils.clamp(1.15 - d / BLAST.knockdownR, 0.35, 1)
+            : 0.35;
+        _blastHit.set(zt.x, zt.y + 1.0, zt.z);
+        ctx.onBlastZombie(zt.key, Math.round(dmg), _blastPos, _blastHit, reaction01);
+      }
+    }
+
+    // ---- DEBRIS: general chunks + near-head routed passes ----
+    const generalCount = 11;
+    for (let i = 0; i < generalCount; i++) {
+      const a = rand() * Math.PI * 2;
+      const spd = 3.5 + rand() * 7.5;
+      launchDebris(
+        bx, by, bz,
+        Math.cos(a) * spd,
+        2.5 + rand() * 5.5,
+        Math.sin(a) * spd,
+        floorY,
+        false,
+      );
+    }
+    // Near-head passes scale with proximity (Lotty's calibration): close =
+    // often and plentiful, mid = occasional, far = essentially none.
+    let nearCount = 0;
+    if (pd <= 6) nearCount = 4;
+    else if (pd <= 11 && rand() < 0.55) nearCount = 2;
+    if (nearCount > 0) {
+      const headY = pEyeY + 0.08;
+      for (let i = 0; i < nearCount; i++) {
+        // Aim at a point BESIDE the head (0.3–0.6 m off) — a near miss,
+        // not a hit: the chunk streaks past the camera with a whoosh.
+        const side = rand() < 0.5 ? -1 : 1;
+        const perpX = (-pdz / (pd || 1)) * side;
+        const perpZ = (pdx / (pd || 1)) * side;
+        const off = 0.3 + rand() * 0.3;
+        const tx = ctx.playerPos.x + perpX * off;
+        const tz = ctx.playerPos.z + perpZ * off;
+        const ty = headY + (rand() - 0.5) * 0.25;
+        const flightT = THREE.MathUtils.clamp(pd / 15, 0.3, 0.7);
+        launchDebris(
+          bx, by, bz,
+          (tx - bx) / flightT,
+          (ty - by) / flightT + 0.5 * DEBRIS_GRAVITY * flightT,
+          (tz - bz) / flightT,
+          floorY,
+          true,
+        );
+      }
+    }
+  };
+
+  /** Advance the pooled explosion presentation + debris physics. */
+  const updateExplosionFx = (dt: number, ctx: EnemyShooterUpdateCtx) => {
+    // Fireball + shockwave envelope (~0.5 s)
+    if (blastFx.t >= 0) {
+      blastFx.t += dt;
+      const t = blastFx.t;
+      if (t >= 0.55) {
+        blastFx.t = -1;
+        fireball.visible = false;
+        fireballCore.visible = false;
+        shockRing.visible = false;
+        blastLight.intensity = 0;
+      } else {
+        const grow = Math.min(1, t / 0.3);
+        const fade = 1 - Math.max(0, (t - 0.18) / 0.37);
+        fireball.scale.setScalar(0.5 + grow * BLAST.coreR * 1.05);
+        fireballMat.opacity = 0.85 * fade;
+        fireballCore.scale.setScalar(0.3 + grow * BLAST.coreR * 0.55);
+        fireballCoreMat.opacity = 0.95 * fade;
+        shockRing.scale.setScalar(0.5 + (t / 0.5) * BLAST.heavyR);
+        shockMat.opacity = 0.5 * (1 - t / 0.55);
+        blastLight.intensity = 110 * Math.max(0, 1 - t / 0.42);
+      }
+    }
+    // Lingering smoke (2.5–4 s)
+    if (blastFx.smokeT >= 0) {
+      blastFx.smokeT += dt;
+      const t = blastFx.smokeT;
+      if (t >= 3.6) {
+        blastFx.smokeT = -1;
+        for (const p of smokePuffs) p.mesh.visible = false;
+      } else {
+        const fadeIn = Math.min(1, t / 0.3);
+        const fadeOut = 1 - Math.max(0, (t - 2.2) / 1.4);
+        for (const p of smokePuffs) {
+          p.mesh.position.x += p.vx * dt;
+          p.mesh.position.y += p.vy * dt;
+          p.mesh.position.z += p.vz * dt;
+          p.vy *= 1 - dt * 0.25;
+          p.mesh.scale.setScalar(0.8 + t * 0.85);
+          (p.mesh.material as THREE.MeshStandardMaterial).opacity = 0.42 * fadeIn * fadeOut;
+        }
+      }
+    }
+    // Scorch marks persist, then recycle
+    for (const sc of scorchPool) {
+      if (!sc.mesh.visible) continue;
+      sc.t -= dt;
+      if (sc.t <= 0) sc.mesh.visible = false;
+    }
+    // Debris physics: gravity, floor bounce, wall push-out, settle as rubble
+    const headX = ctx.playerPos.x;
+    const headZ = ctx.playerPos.z;
+    const headY = (ctx.playerEyeY ?? ctx.playerPos.y + 1.56) + 0.08;
+    for (let i = 0; i < debrisPool.length; i++) {
+      const c = debrisPool[i];
+      if (!c.active) continue;
+      const p = c.mesh.position;
+      const speed2 = c.vx * c.vx + c.vy * c.vy + c.vz * c.vz;
+      if (speed2 < 0.5 && p.y <= c.floorY + 0.09) {
+        // Settled rubble: rest a while, then recycle
+        c.settleT += dt;
+        if (c.settleT > 6) {
+          c.active = false;
+          c.mesh.visible = false;
+        }
+        continue;
+      }
+      c.vy -= DEBRIS_GRAVITY * dt;
+      p.x += c.vx * dt;
+      p.y += c.vy * dt;
+      p.z += c.vz * dt;
+      if (p.y < c.floorY + 0.05) {
+        p.y = c.floorY + 0.05;
+        c.vy = Math.abs(c.vy) > 1.2 ? -c.vy * 0.38 : 0;
+        c.vx *= 0.68;
+        c.vz *= 0.68;
+        c.rx *= 0.55;
+        c.rz *= 0.55;
+      }
+      const res = collisionWorld.resolveCircleAtY(p.x, c.floorY, p.z, 0.12, 1.1);
+      if (res.x !== p.x || res.z !== p.z) {
+        p.x = res.x;
+        p.z = res.z;
+        c.vx *= -0.32;
+        c.vz *= -0.32;
+      }
+      c.mesh.rotation.x += c.rx * dt;
+      c.mesh.rotation.z += c.rz * dt;
+      // Near-head whoosh: once per routed chunk as it streaks past
+      if (c.nearHead && !c.whooshed && whooshesThisBlast < 3) {
+        const dx = p.x - headX;
+        const dy = p.y - headY;
+        const dz = p.z - headZ;
+        if (dx * dx + dy * dy + dz * dz < 0.81) {
+          c.whooshed = true;
+          whooshesThisBlast++;
+          arenaAudio.playGunshot('sword_swing', 1);
+        }
+      }
+      // Light debris hits (fast chunks only): stagger-grade, not lethal
+      if (!c.hitDone && speed2 > 11) {
+        const dx = p.x - headX;
+        const dz = p.z - headZ;
+        if (dx * dx + dz * dz < 0.3 && Math.abs(p.y - (headY - 0.55)) < 0.95) {
+          c.hitDone = true;
+          ctx.onPlayerHit?.(5, 'rival', 'ground');
+          c.vx *= 0.3;
+          c.vz *= 0.3;
+        } else {
+          for (let j = 0; j < agents.length; j++) {
+            const o = agents[j];
+            if (!o.alive || o.dying) continue;
+            const ax = p.x - o.x;
+            const az = p.z - o.z;
+            if (ax * ax + az * az < 0.2 && Math.abs(p.y - (o.y + 1.05)) < 0.85) {
+              c.hitDone = true;
+              _blastHit.set(p.x, p.y, p.z);
+              _blastPos.set(p.x - c.vx, p.y, p.z - c.vz);
+              applyDamage(o.key, 6, _blastPos, _blastHit);
+              c.vx *= 0.3;
+              c.vz *= 0.3;
+              break;
+            }
+          }
+          if (!c.hitDone && ctx.zombieTargets && ctx.onZombieHit) {
+            for (let j = 0; j < ctx.zombieTargets.length; j++) {
+              const zt = ctx.zombieTargets[j];
+              const ax = p.x - zt.x;
+              const az = p.z - zt.z;
+              if (ax * ax + az * az < 0.2 && Math.abs(p.y - (zt.y + 1.0)) < 0.85) {
+                c.hitDone = true;
+                _blastPos.set(p.x, p.y, p.z);
+                ctx.onZombieHit(zt.key, 6, _blastPos);
+                c.vx *= 0.3;
+                c.vz *= 0.3;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  };
+
   const update = (dt: number, elapsed: number, ctx: EnemyShooterUpdateCtx) => {
     if (ctx.getFloorY) floorSamplerCache = ctx.getFloorY;
     lightPool.update(dt);
@@ -1417,6 +2251,28 @@ export function buildEnemyShooterSystem(
       for (let i = 0; i < ctx.zombieTargets.length; i++) {
         shotRayTargets.push(ctx.zombieTargets[i].rayTarget);
       }
+    }
+
+    // FLOOR 2 SPECTRUM: rebuild the per-wave nerve tables (ace life/death +
+    // living strength) once per frame; bomber LEDs blink while any exist.
+    waveAliveCount.clear();
+    waveAceAlive.clear();
+    waveHasAce.clear();
+    let anyBomber = false;
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      if (a.behavior === 'bomber' && a.alive) anyBomber = true;
+      if (a.waveId < 0) continue;
+      if (a.isAce) {
+        waveHasAce.add(a.waveId);
+        if (a.alive && !a.dying) waveAceAlive.set(a.waveId, true);
+      }
+      if (a.alive && !a.dying) {
+        waveAliveCount.set(a.waveId, (waveAliveCount.get(a.waveId) ?? 0) + 1);
+      }
+    }
+    if (anyBomber) {
+      c4Mats.led.emissiveIntensity = elapsed % 1.15 < 0.6 ? 2.4 : 0.2;
     }
 
     // CROSS-SYSTEM BODY COLLISION CHAIN: flying ZOMBIE corpses fed in by the
@@ -1610,6 +2466,28 @@ export function buildEnemyShooterSystem(
         ag.knockbackVz = 0;
       }
 
+      // SPECTRUM TICKS: face-protect reflex envelope (fast snap up ~0.18 s —
+      // a reflex, not a pose), magazine reload countdown, cord-pose decay.
+      if (ag.shieldT > 0) {
+        ag.shieldT = Math.max(0, ag.shieldT - dt);
+        const e = SHIELD_DUR_SEC - ag.shieldT;
+        ag.shield01 = e < 0.18 ? e / 0.18 : ag.shieldT < 0.26 ? ag.shieldT / 0.26 : 1;
+      } else {
+        ag.shield01 = 0;
+      }
+      if (ag.reloadT > 0) {
+        ag.reloadT -= dt;
+        if (ag.reloadT <= 0) {
+          ag.reloadT = 0;
+          ag.magLeft = ag.magSize;
+          const dP = Math.hypot(px - ag.x, pz - ag.z);
+          if (dP < 22) arenaAudio.play('bolt_slam', dP);
+        }
+      }
+      if (ag.behavior !== 'bomber' && ag.cordPull01 > 0) {
+        ag.cordPull01 = Math.max(0, ag.cordPull01 - dt / 0.2);
+      }
+
       if (ag.stunTimer > 0) {
         ag.stunTimer = Math.max(0, ag.stunTimer - dt);
         poseLivingShooter(ag, 0, elapsed);
@@ -1656,6 +2534,24 @@ export function buildEnemyShooterSystem(
           dist3DP,
           ctx.extraRayTargets,
         );
+
+      // EMBER TELL (Lotty, Nov 30, 2026): the host flags a smoking player
+      // standing in a dark zone. Only spectrum shooters with the eyes for
+      // it — carefulness > 0.55 or accuracy > 0.65 — perceive the ember,
+      // inside ~17 m and a floor band. Contact holds their noLosT at zero
+      // (they never lose you while you smoke in the dark) and pre-aims
+      // them on the glow (aim-ramp bonus below). It grants NO wall-piercing
+      // shots: firing still needs true LOS. Everyone else notices nothing.
+      if (
+        ctx.playerEmberVisible &&
+        hostile &&
+        ag.spec &&
+        (ag.spec.carefulness > 0.55 || ag.spec.accuracy > 0.65) &&
+        distXZP < 17 &&
+        Math.abs(py - ag.y) < 3.6
+      ) {
+        ag.emberContactT = 1.2;
+      }
 
       // UNIQUE WAR MECHANICS: During three_way_war, ground/balcony shooters evaluate
       // nearby visible zombies as live hostile targets alongside the player.
@@ -1903,6 +2799,8 @@ export function buildEnemyShooterSystem(
 
       if (has3DLOS) ag.noLosT = 0;
       else ag.noLosT += dt;
+      ag.emberContactT = Math.max(0, ag.emberContactT - dt);
+      if (ag.emberContactT > 0) ag.noLosT = 0;
       ag.coverDuck +=
         ((ag.coverState === 2 ? 1 : ag.coverState === 3 ? 0.15 : 0) - ag.coverDuck) *
         Math.min(1, dt * 10);
@@ -1927,6 +2825,37 @@ export function buildEnemyShooterSystem(
           moveX = -toPlayerZ * ag.strafeSign;
           moveZ = toPlayerX * ag.strafeSign;
           moveSpeed = 0.85;
+        }
+      } else if (ag.behavior === 'bomber') {
+        // BOMBER: runs straight at the PLAYER — never zombies, never cover,
+        // never a gun. In reach he pulls the cord: a visible 0.55 s beat
+        // (hand to chest) that is the player's window — break 3.4 m and the
+        // pull aborts; he resumes the chase and tries again.
+        behaviorDrove = true;
+        const distPlayer = Math.hypot(px - ag.x, pz - ag.z);
+        const vertPlayer = Math.abs(py - ag.y);
+        if (ag.cordPullT > 0) {
+          ag.cordPull01 = Math.min(1, ag.cordPull01 + dt / 0.12);
+          ag.cordPullT -= dt;
+          if (distPlayer > 3.4) {
+            ag.cordPullT = 0;
+            ag.cordPull01 = 0;
+          } else if (ag.cordPullT <= 0) {
+            ag.pendingDetonate = true;
+            ag.cordPullT = 0;
+          }
+        } else if (
+          hostile &&
+          distPlayer <= 2.3 &&
+          vertPlayer < 2.2 &&
+          ag.staggerTimer <= 0.02
+        ) {
+          ag.cordPullT = 0.55;
+          ag.cordPull01 = 0;
+        } else if (hostile && distPlayer < 42 && vertPlayer < 3.6) {
+          moveX = px - ag.x;
+          moveZ = pz - ag.z;
+          moveSpeed = 4.6;
         }
       } else if (ag.behavior === 'rusher') {
         behaviorDrove = true;
@@ -1970,7 +2899,9 @@ export function buildEnemyShooterSystem(
               ag.coverBaseX = cp.x;
               ag.coverBaseZ = cp.z;
               ag.coverState = 2;
-              ag.coverTimer = 0.5 + rand() * 0.55;
+              // SPECTRUM: careful shooters stay ducked longer between peeks
+              ag.coverTimer =
+                (0.5 + rand() * 0.55) * (ag.spec ? 0.7 + ag.spec.carefulness * 1.15 : 1);
               ag.peeksLeft = 2 + Math.floor(rand() * 2);
             } else {
               moveX = dxC / (dC || 1);
@@ -1995,7 +2926,9 @@ export function buildEnemyShooterSystem(
             ag.x = cl.x;
             ag.z = cl.z;
             ag.coverState = 3;
-            ag.coverTimer = 2.4;
+            // SPECTRUM: careful shooters expose themselves for less time —
+            // head/gun over the box, fire the short burst, gone.
+            ag.coverTimer = 2.4 * (ag.spec ? 1.18 - ag.spec.carefulness * 0.6 : 1);
             ag.burstCooldown = Math.min(ag.burstCooldown, 0.12);
           }
         } else if (ag.coverState === 3) {
@@ -2041,11 +2974,24 @@ export function buildEnemyShooterSystem(
       }
 
       if (!behaviorDrove && engaged && ag.staggerTimer <= 0.02) {
-        if (!has3DLOS || distXZ > 16.5) {
+        // SPECTRUM movement: bravery sets how close he'll work (brave men
+        // advance across open ground and fight at 4 m; shaken men keep
+        // 10 m+ and stop pushing entirely when their wave has thinned out).
+        const specMove = ag.spec !== null;
+        const eBrave = specMove ? effBravery(ag) : 0.5;
+        const advanceDist = specMove ? THREE.MathUtils.lerp(19.0, 14.0, eBrave) : 16.5;
+        const retreatDist = specMove ? THREE.MathUtils.lerp(10.5, 4.2, eBrave) : 7.2;
+        const waveThinned =
+          specMove &&
+          ag.waveId >= 0 &&
+          (waveAliveCount.get(ag.waveId) ?? 99) <= 3 &&
+          eBrave < 0.45;
+        const pushAllowed = !waveThinned || ag.noLosT > 2.5;
+        if ((!has3DLOS || distXZ > advanceDist) && pushAllowed) {
           moveX = toPlayerX;
           moveZ = toPlayerZ;
-          moveSpeed = 3.2;
-        } else if (distXZ < 7.2) {
+          moveSpeed = specMove ? 3.2 * (0.88 + effAggression(ag) * 0.4) : 3.2;
+        } else if (distXZ < retreatDist) {
           moveX = -toPlayerX * 0.7 + -toPlayerZ * ag.strafeSign * 0.7;
           moveZ = -toPlayerZ * 0.7 + toPlayerX * ag.strafeSign * 0.7;
           moveSpeed = 2.5;
@@ -2104,11 +3050,23 @@ export function buildEnemyShooterSystem(
         dist3D < 32 &&
         ag.staggerTimer <= 0.04 &&
         ag.behavior !== 'rusher' &&
+        ag.behavior !== 'bomber' &&
+        ag.reloadT <= 0 &&
+        ag.shield01 < 0.6 &&
         ag.coverState !== 1 &&
         ag.coverState !== 2;
       if (canShoot) {
-        // Skilled shooters acquire fast — reaction time is the pace lever
-        ag.aimRamp = Math.min(1, ag.aimRamp + dt * (ag.skilled ? 4.0 : 2.2));
+        // Skilled shooters acquire fast — reaction time is the pace lever.
+        // SPECTRUM: accuracy + aggression quicken acquisition further.
+        // EMBER: a shooter holding ember contact is already looking at the
+        // glow — his aim ramps 60% faster the moment true LOS opens.
+        const aimRateBase = ag.spec
+          ? (ag.skilled ? 4.0 : 2.2) * (0.75 + ag.spec.accuracy * 0.5 + effAggression(ag) * 0.25)
+          : ag.skilled
+            ? 4.0
+            : 2.2;
+        const aimRate = aimRateBase * (ag.emberContactT > 0 ? 1.6 : 1);
+        ag.aimRamp = Math.min(1, ag.aimRamp + dt * aimRate);
       } else {
         ag.aimRamp = Math.max(0.15, ag.aimRamp - dt * 1.8);
         ag.burstLeft = 0;
@@ -2118,15 +3076,21 @@ export function buildEnemyShooterSystem(
         ag.fireCooldown -= dt;
         if (ag.fireCooldown <= 0) {
           ag.burstLeft--;
-          ag.fireCooldown = ag.weaponId === 'full_auto_carbine' ? 0.11 : 0.16;
+          ag.magLeft = Math.max(0, ag.magLeft - 1);
+          ag.shotsInBurst++;
+          // SPECTRUM: aggression tightens the intra-burst cadence
+          const cadenceMul = ag.spec ? 1.12 - effAggression(ag) * 0.3 : 1;
+          ag.fireCooldown = (ag.weaponId === 'full_auto_carbine' ? 0.11 : 0.16) * cadenceMul;
 
           ag.root.updateMatrixWorld(true);
           ag.gunVisual.muzzleAnchor.getWorldPosition(_muzzleWorld);
           _aimTarget.set(tgtX, targetY, tgtZ);
           if (ag.skilled && !tgtIsZombie) {
             // Lead the player's movement a little — skilled, not aimbot:
-            // honest LOS still gates every shot above.
-            const leadT = Math.min(0.5, dist3D / 55) * 0.75;
+            // honest LOS still gates every shot above. SPECTRUM: the lead
+            // is only as good as the man's accuracy.
+            const leadT =
+              Math.min(0.5, dist3D / 55) * 0.75 * (ag.spec ? 0.4 + ag.spec.accuracy * 0.8 : 1);
             _aimTarget.x += pvx * leadT;
             _aimTarget.z += pvz * leadT;
           }
@@ -2138,13 +3102,23 @@ export function buildEnemyShooterSystem(
             dist3D,
           );
 
+          // SPECTRUM SPREAD LAW: accuracy sets the base cone; a sprayer's
+          // muzzle CLIMBS visibly as the burst runs; firing on the move
+          // costs accuracy (the brave pay for advancing under fire).
+          let spreadRad = ag.skilled ? 0.021 : 0.052;
+          if (ag.spec) {
+            spreadRad = THREE.MathUtils.lerp(0.058, 0.0135, ag.spec.accuracy);
+            spreadRad *= 1 + (1 - ag.spec.style) * ag.shotsInBurst * 0.16;
+            spreadRad *= 1 + Math.min(5, moveSpeed) * 0.09;
+          }
+
           const res = fireSharedWeapon({
             origin: _muzzleWorld,
             muzzleWorld: _muzzleWorld,
             dir: _shotDir,
             shooterKind: 'shooter',
             shooterId: ag.key,
-            spreadRad: ag.skilled ? 0.021 : 0.052,
+            spreadRad,
             rayTargets: shotRayTargets,
             collisionWorld,
             fxPool,
@@ -2166,8 +3140,23 @@ export function buildEnemyShooterSystem(
           }
 
           if (ag.burstLeft === 0) {
-            // Disciplined bursts for skilled shooters: shorter reset
-            ag.burstCooldown = ag.skilled ? 0.55 + rand() * 0.4 : 1.25 + rand() * 0.95;
+            ag.shotsInBurst = 0;
+            if (ag.spec) {
+              // SPECTRUM PAUSE LAW: carefulness stretches the pause AND
+              // makes it metronomic (a countable rhythm you can time);
+              // aggression shortens it. Running dry ends the burst in a
+              // reload instead of a pause.
+              const mean = ag.skilled ? 0.75 : 1.7;
+              const jitter = rand() * 0.35 * (1 - ag.spec.carefulness * 0.7);
+              ag.burstCooldown =
+                mean * (1 + ag.spec.carefulness * 0.85) * (1 - effAggression(ag) * 0.22) + jitter;
+            } else {
+              // Disciplined bursts for skilled shooters: shorter reset
+              ag.burstCooldown = ag.skilled ? 0.55 + rand() * 0.4 : 1.25 + rand() * 0.95;
+            }
+            if (ag.magSize > 0 && ag.magLeft <= 0) {
+              startReload(ag, ctx);
+            }
             if (ag.coverState === 3) {
               endPeek(ag);
             } else if (
@@ -2175,25 +3164,53 @@ export function buildEnemyShooterSystem(
               ag.skilled &&
               ag.coverState === 0 &&
               ctx.coverPoints &&
-              ctx.coverPoints.length > 0 &&
-              rand() < 0.7
+              ctx.coverPoints.length > 0
             ) {
-              // Fight from cover: break off and snap to a box end
-              tryClaimCover(ag, ctx.coverPoints, tgtX, tgtZ, false);
+              // Fight from cover: break off and snap to a box end.
+              // SPECTRUM: the urge to relocate is carefulness itself —
+              // the sprayer class NEVER does this (no cover instinct),
+              // and shaken men relocate AWAY from the player.
+              const coverProb = ag.spec
+                ? ag.terrorClass === 'sprayer'
+                  ? 0
+                  : 0.15 + ag.spec.carefulness * 0.7
+                : 0.7;
+              if (rand() < coverProb) {
+                tryClaimCover(ag, ctx.coverPoints, tgtX, tgtZ, ag.spec ? effBravery(ag) < 0.35 : false);
+              }
             }
           }
         }
       } else if (canShoot && ag.aimRamp >= 0.95) {
         ag.burstCooldown -= dt;
         if (ag.burstCooldown <= 0) {
-          ag.burstLeft = ag.skilled
-            ? ag.weaponId === 'full_auto_carbine'
-              ? 5
-              : 4
-            : ag.weaponId === 'full_auto_carbine'
-              ? 4
-              : 3;
-          ag.fireCooldown = 0;
+          if (ag.magSize > 0 && ag.magLeft <= 0) {
+            startReload(ag, ctx);
+          } else {
+            // SPECTRUM BURST LAW: style stretches the burst (sprayer =
+            // long climbing rips), carefulness trims it to short aimed
+            // pops; a magazine in its last quarter audibly shortens
+            // bursts as the man runs dry.
+            let burstLen = ag.skilled
+              ? ag.weaponId === 'full_auto_carbine'
+                ? 5
+                : 4
+              : ag.weaponId === 'full_auto_carbine'
+                ? 4
+                : 3;
+            if (ag.spec) {
+              const styleAdj = ag.spec.style < 0.35 ? 3 : ag.spec.style < 0.6 ? 1 : ag.spec.style > 0.8 ? -1 : 0;
+              const careAdj = ag.spec.carefulness > 0.7 ? -1 : 0;
+              burstLen = THREE.MathUtils.clamp(burstLen + styleAdj + careAdj, 2, 11);
+              if (ag.magSize > 0 && ag.magLeft <= Math.ceil(ag.magSize * 0.25)) {
+                burstLen = Math.min(burstLen, Math.max(1, ag.magLeft));
+              }
+              if (ag.magSize > 0) burstLen = Math.min(burstLen, ag.magLeft);
+            }
+            ag.burstLeft = burstLen;
+            ag.shotsInBurst = 0;
+            ag.fireCooldown = 0;
+          }
         }
       }
 
@@ -2208,6 +3225,19 @@ export function buildEnemyShooterSystem(
       ag.rayBox.min.set(ag.x - 0.38, ag.y, ag.z - 0.38);
       ag.rayBox.max.set(ag.x + 0.38, ag.y + 1.78 * ag.bodyScale, ag.z + 0.38);
     }
+
+    // BOMBER DETONATIONS — deferred to after the agent loop so blast
+    // damage (which can prune corpses) never mutates the array mid-loop.
+    // A blast that kills another bomber queues HIS charge for this same
+    // pass: chain detonations, one frame apart at most.
+    for (let i = 0; i < agents.length; i++) {
+      const b = agents[i];
+      if (!b) break; // corpse pruning inside a detonation may shrink the array
+      if (b.pendingDetonate && !b.detonated) {
+        detonateBomber(b, ctx);
+      }
+    }
+    updateExplosionFx(dt, ctx);
   };
 
   const getRayTargets = (origin: THREE.Vector3, radiusM: number): FpsRayTarget[] => {
@@ -2287,6 +3317,8 @@ export function buildEnemyShooterSystem(
       ag.deathProgress = 0;
       ag.fallDir = hitFromFront ? -1 : 1;
       releaseCoverClaim(ag);
+      // BOMBER LAW: however he dies, the charge goes off where he stands.
+      if (ag.behavior === 'bomber' && !ag.detonated) ag.pendingDetonate = true;
       // Ragdoll impulse: the body is thrown along the shot's travel.
       // Strength = gun power (damage/48, same law as zombies) — was a flat
       // 1.0 for every gun; now a shotgun blast throws harder than a carbine.
@@ -2352,6 +3384,8 @@ export function buildEnemyShooterSystem(
       ag.knockbackVx = 0;
       ag.knockbackVz = 0;
       releaseCoverClaim(ag);
+      // Even a quiet kill sets a bomber's charge off (BOMBER LAW).
+      if (ag.behavior === 'bomber' && !ag.detonated) ag.pendingDetonate = true;
       ag.ragImpX = -Math.sin(ag.yaw);
       ag.ragImpZ = -Math.cos(ag.yaw);
       ag.ragImpStr = 0.15; // quiet slump — barely any throw
@@ -2449,6 +3483,7 @@ export function buildEnemyShooterSystem(
       ag.deathProgress = 0;
       ag.fallDir = kind === 'chest_stab' || kind === 'overhead' ? 1 : -1;
       releaseCoverClaim(ag);
+      if (ag.behavior === 'bomber' && !ag.detonated) ag.pendingDetonate = true;
       // Ragdoll impulse from the blow: a bash throws the body MUCH harder
       // than a bullet — that's the severity Lotty asked to see.
       const kbLen = Math.hypot(knockbackVelX, knockbackVelZ);
@@ -2480,7 +3515,7 @@ export function buildEnemyShooterSystem(
     root.remove(ag.root);
     if (ag.headDetached) root.remove(ag.headPivot);
     if (ag.sniperLaser) root.remove(ag.sniperLaser);
-    disposeEnemyCarbineVisual(ag.gunVisual);
+    disposeAgentVisuals(ag);
     return true;
   };
 
@@ -2536,7 +3571,7 @@ export function buildEnemyShooterSystem(
       root.remove(agents[i].root);
       if (agents[i].headDetached) root.remove(agents[i].headPivot);
       if (agents[i].sniperLaser) root.remove(agents[i].sniperLaser!);
-      disposeEnemyCarbineVisual(agents[i].gunVisual);
+      disposeAgentVisuals(agents[i]);
     }
     agents.length = 0;
     agentsByKey.clear();
@@ -2553,10 +3588,38 @@ export function buildEnemyShooterSystem(
     Object.values(geos).forEach((g) => g.dispose());
     Object.values(mats).forEach((m) => m.dispose());
     Object.values(jacketMats).forEach((m) => m.dispose());
+    skinMats.forEach((m) => m.dispose());
+    helmetMats.forEach((m) => m.dispose());
     knifeBladeGeo.dispose();
     knifeGripGeo.dispose();
     knifeBladeMat.dispose();
     knifeGripMat.dispose();
+    // C4 vest kit + explosion pool
+    c4BlockGeo.dispose();
+    c4StrapGeo.dispose();
+    c4WaistStrapGeo.dispose();
+    c4DetBoxGeo.dispose();
+    c4WireGeo.dispose();
+    c4CordGeo.dispose();
+    c4RingGeo.dispose();
+    c4LedGeo.dispose();
+    Object.values(c4Mats).forEach((m) => m.dispose());
+    fireball.geometry.dispose();
+    fireballCore.geometry.dispose();
+    shockRing.geometry.dispose();
+    scorchGeo.dispose();
+    debrisGeos.forEach((g) => g.dispose());
+    debrisMats.forEach((m) => m.dispose());
+    smokePuffs.forEach((p) => {
+      p.mesh.geometry.dispose();
+      (p.mesh.material as THREE.Material).dispose();
+    });
+    fireballMat.dispose();
+    fireballCoreMat.dispose();
+    shockMat.dispose();
+    scorchMat.dispose();
+    smokeMat.dispose();
+    if (fabricNoise) fabricNoise.dispose();
     root.clear();
   };
 

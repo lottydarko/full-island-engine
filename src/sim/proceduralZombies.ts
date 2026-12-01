@@ -1831,6 +1831,39 @@ export function buildProceduralZombieSystem(
     });
   };
 
+  /**
+   * BOMBER BLAST REACTION: a surviving zombie is thrown by the wave and —
+   * through the rig's EXISTING flinch channels (the same arm-clutch pose a
+   * head hit produces) — clutches an arm up across its face. Strong blasts
+   * knock it down outright (same values as the corpse chain). The
+   * juggernaut does not react: too big to flinch, never knocked down.
+   */
+  const applyBlastReaction = (agentKey: string, dirX: number, dirZ: number, power01: number) => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying || ag.isJuggernaut) return;
+    const p = THREE.MathUtils.clamp(power01, 0, 1);
+    const kb = 2.5 + 5.5 * p;
+    ag.knockbackVx += dirX * kb;
+    ag.knockbackVz += dirZ * kb;
+    if (p > 0.55) {
+      ag.knockdownT = ag.knockdownMax = 1.15 + rand() * 0.6;
+      const fwdDot = dirX * Math.sin(ag.yaw) + dirZ * Math.cos(ag.yaw);
+      ag.knockdownDir = fwdDot >= 0 ? 1 : -1;
+      ag.knockdownRoll = (rand() - 0.5) * 0.9;
+      ag.staggerTimer = Math.max(ag.staggerTimer, 0.3);
+    } else {
+      // Face clutch: stagger + head-reaction arm lift, blast side leading
+      ag.staggerTimer = Math.max(ag.staggerTimer, 0.5);
+      ag.staggerDuration = 0.5;
+      const sideX = dirX * Math.cos(ag.yaw) - dirZ * Math.sin(ag.yaw);
+      ag.flinchArmSide = sideX >= 0 ? 1 : -1;
+      ag.reactionKind = ag.flinchArmSide < 0 ? 'head_left' : 'head_right';
+      ag.flinchPitch = 0.34;
+      ag.flinchYaw = 0.18 * ag.flinchArmSide;
+      ag.pelvisDip = Math.max(ag.pelvisDip, 0.2);
+    }
+  };
+
   const registerCorpseChainHit = (corpseKey: string) => {
     const ag = agentsByKey.get(corpseKey);
     if (!ag) return;
@@ -1873,6 +1906,7 @@ export function buildProceduralZombieSystem(
     clearAll,
     collectFlyingCorpses,
     registerCorpseChainHit,
+    applyBlastReaction,
     getSummary,
     dispose,
   };

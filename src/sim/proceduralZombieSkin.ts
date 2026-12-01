@@ -173,6 +173,10 @@ function toSrgbTex(canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1): THREE.C
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
+  // GRAPHICS PUNCH-UP (Nov 30, 2026): anisotropy keeps the painted cloth /
+  // skin detail readable at the raking angles warehouse fights happen at —
+  // without it the 512² canvases smear flat at distance.
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
 }
@@ -183,6 +187,7 @@ function toLinearTex(canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1): THREE
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
 }
@@ -1341,10 +1346,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: skinTex,
       roughnessMap: skinRoughTex,
       bumpMap: skinBumpTex,
-      bumpScale: 0.014,
-      roughness: 0.68,
+      bumpScale: 0.018,
+      roughness: 0.6,
       metalness: 0.03,
-      envMapIntensity: 0.34,
+      envMapIntensity: 0.45,
       vertexColors: true,
     });
 
@@ -1352,8 +1357,8 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: faceTex,
       roughnessMap: faceRoughTex,
       bumpMap: faceBumpTex,
-      bumpScale: 0.022,
-      roughness: 0.64,
+      bumpScale: 0.03,
+      roughness: 0.58,
       metalness: 0.03,
       envMapIntensity: 0.32,
       polygonOffset: true,
@@ -1365,10 +1370,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: jacketTex,
       roughnessMap: jacketRoughTex,
       bumpMap: jacketBumpTex,
-      bumpScale: 0.018,
-      roughness: 0.92,
+      bumpScale: 0.024,
+      roughness: 0.85,
       metalness: 0.02,
-      envMapIntensity: 0.26,
+      envMapIntensity: 0.38,
       vertexColors: true,
     });
 
@@ -1376,10 +1381,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: jacketTex,
       roughnessMap: jacketRoughTex,
       bumpMap: jacketBumpTex,
-      bumpScale: 0.014,
-      roughness: 0.94,
+      bumpScale: 0.019,
+      roughness: 0.85,
       metalness: 0.01,
-      envMapIntensity: 0.24,
+      envMapIntensity: 0.38,
       side: THREE.DoubleSide,
     });
 
@@ -1387,10 +1392,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: shirtTex,
       roughnessMap: shirtRoughTex,
       bumpMap: shirtBumpTex,
-      bumpScale: 0.016,
-      roughness: 0.93,
+      bumpScale: 0.021,
+      roughness: 0.85,
       metalness: 0.01,
-      envMapIntensity: 0.24,
+      envMapIntensity: 0.38,
       vertexColors: true,
     });
 
@@ -1398,10 +1403,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       map: pantsTex,
       roughnessMap: pantsRoughTex,
       bumpMap: pantsBumpTex,
-      bumpScale: 0.018,
-      roughness: 0.93,
+      bumpScale: 0.024,
+      roughness: 0.85,
       metalness: 0.02,
-      envMapIntensity: 0.24,
+      envMapIntensity: 0.38,
       vertexColors: true,
     });
 
@@ -1409,9 +1414,9 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       color: v.bootColor,
       bumpMap: pantsBumpTex,
       bumpScale: 0.012,
-      roughness: 0.68,
+      roughness: 0.55,
       metalness: 0.08,
-      envMapIntensity: 0.34,
+      envMapIntensity: 0.45,
       vertexColors: true,
     });
 

@@ -3,7 +3,12 @@ import type {
   WarehouseWarFloorNumber,
   WarehouseWarMapResult,
 } from '../lab/warehouseWarMap';
-import type { EnemyShooterSystemHandles } from './enemyShooters';
+import type {
+  EnemyShooterSystemHandles,
+  ShooterBehavior,
+  ShooterSpectrum,
+  ShooterTerrorClass,
+} from './enemyShooters';
 import type { ZombieSystemHandles } from './zombieSystem';
 
 export type WarehouseWarMode = 'three_way_war' | 'team_up_player';
@@ -46,6 +51,18 @@ export interface WarehouseWarDirectorHost {
   onBanner?: (text: string) => void;
 }
 
+// FLOOR 2 SPECTRUM WAVES (Lotty, Nov 30, 2026): the Sorting Deck no longer
+// spawns its roster at once — 5 waves x 10 = 50 shooters, short breathers
+// between waves, and the elevator gate counts the WHOLE 50 (spawned-alive
+// + not-yet-spawned). Every shooter is rolled individually on the spectrum;
+// one ACE per wave; the floor gets COLDER by wave (early = wild / brave /
+// sloppy, late = careful / accurate / deep-ammo professionals). Terrorist
+// minority: 5 bombers + 4 sprayers across the 50 (see spawnWave slotting).
+const F2_WAVE_COUNT = 5;
+const F2_WAVE_SIZE = 10;
+const F2_TOTAL = F2_WAVE_COUNT * F2_WAVE_SIZE;
+const F2_BREATHER_SEC = 4.0;
+
 const THREE_WAY_WAR_DURATION_SEC = 18.0;
 const TEAM_UP_DURATION_SEC = 10.0;
 const ELEVATOR_RIDE_DURATION_SEC = 2.4;
@@ -77,6 +94,12 @@ export class WarehouseWarDirector {
 
   private factionHits = 0;
   private factionKills = 0;
+
+  // Floor 2 wave state (inactive unless floor === 2)
+  private f2Wave = 0;
+  private f2Spawned = 0;
+  private f2BreatherT = -1;
+  private f2RngState = 1;
   private bannerText: string | null = null;
   private bannerTimer = 0;
 
@@ -161,6 +184,112 @@ export class WarehouseWarDirector {
     this.factionKills = 0;
     this.bannerText = null;
     this.bannerTimer = 0;
+    this.f2Wave = 0;
+    this.f2Spawned = 0;
+    this.f2BreatherT = -1;
+  }
+
+  /** Director-local seeded LCG so wave rolls are deterministic per run of the floor. */
+  private f2Rand(): number {
+    this.f2RngState = (this.f2RngState * 1664525 + 1013904223) >>> 0;
+    return this.f2RngState / 4294967296;
+  }
+
+  /**
+   * Roll one shooter's spectrum around the wave's cold-shifted centers.
+   * cold01: 0 = first wave (wild/brave/sloppy) -> 1 = last wave
+   * (careful/accurate/deep-ammo professionals). The ace pins near the top
+   * of the WHOLE spectrum regardless of the wave's temperature.
+   */
+  private rollSpectrum(cold01: number, isAce: boolean): ShooterSpectrum {
+    const r = () => this.f2Rand();
+    const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+    const around = (center: number, spread: number) => clamp01(center + (r() * 2 - 1) * spread);
+    if (isAce) {
+      return {
+        bravery: 0.86 + r() * 0.11,
+        aggression: 0.86 + r() * 0.11,
+        carefulness: 0.86 + r() * 0.11,
+        accuracy: 0.88 + r() * 0.1,
+        ammo: 0.86 + r() * 0.11,
+        style: 0.72 + r() * 0.2,
+      };
+    }
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+    return {
+      bravery: around(lerp(0.74, 0.52, cold01), 0.24),
+      aggression: around(lerp(0.72, 0.5, cold01), 0.24),
+      carefulness: around(lerp(0.24, 0.78, cold01), 0.22),
+      accuracy: around(lerp(0.3, 0.8, cold01), 0.23),
+      ammo: around(lerp(0.42, 0.85, cold01), 0.24),
+      style: around(lerp(0.22, 0.72, cold01), 0.26),
+    };
+  }
+
+  /** Behavior archetype derived from the roll (the spectrum drives the rest). */
+  private behaviorForSpectrum(spec: ShooterSpectrum): ShooterBehavior {
+    if (spec.carefulness >= 0.62) return 'holder';
+    if (spec.bravery >= 0.68 && spec.aggression >= 0.6) return 'flanker';
+    return 'standard';
+  }
+
+  /**
+   * Spawn one Floor 2 wave (10 shooters). Terrorist slotting is a RARE
+   * minority by design: bombers — none in wave 1, one in waves 2-4, two in
+   * the final wave (5 of 50); sprayers — one per wave from wave 2 on
+   * (4 of 50). The ace takes a random non-terrorist slot.
+   */
+  private spawnWave(map: WarehouseWarMapResult, wave: number, announce: boolean) {
+    const shooters = this.host.getShooters();
+    if (!shooters || map.shooterSpawns.length === 0) return;
+    const cold01 = (wave - 1) / (F2_WAVE_COUNT - 1);
+    const bomberSlots = new Set<number>(wave === 5 ? [4, 7] : wave >= 2 ? [6] : []);
+    const sprayerSlots = new Set<number>(wave >= 2 ? [2] : []);
+    let aceSlot = Math.floor(this.f2Rand() * F2_WAVE_SIZE);
+    while (bomberSlots.has(aceSlot) || sprayerSlots.has(aceSlot)) {
+      aceSlot = (aceSlot + 1) % F2_WAVE_SIZE;
+    }
+    for (let i = 0; i < F2_WAVE_SIZE; i++) {
+      const sp = map.shooterSpawns[((wave - 1) * 4 + i) % map.shooterSpawns.length];
+      const isAce = i === aceSlot;
+      const terrorClass: ShooterTerrorClass = bomberSlots.has(i)
+        ? 'bomber'
+        : sprayerSlots.has(i)
+          ? 'sprayer'
+          : 'none';
+      let spec = this.rollSpectrum(cold01, isAce);
+      let behavior: ShooterBehavior = this.behaviorForSpectrum(spec);
+      if (terrorClass === 'sprayer') {
+        // POSTAL: pinned at the spectrum's extreme end — nothing to lose.
+        spec = { bravery: 1, aggression: 1, carefulness: 0, accuracy: 0.28 + this.f2Rand() * 0.12, ammo: 1, style: 0 };
+        behavior = 'standard';
+      } else if (terrorClass === 'bomber') {
+        behavior = 'bomber';
+      }
+      const hpMul = (1 + (wave - 1) * 0.05) * (isAce ? 1.35 : 1);
+      shooters.spawnShooterAt(sp.x, sp.z, {
+        y: sp.y,
+        hp: Math.round(sp.hp * hpMul),
+        weaponId: terrorClass === 'sprayer' ? 'full_auto_carbine' : sp.weaponId,
+        facingYaw: sp.yaw,
+        role: 'ground',
+        faction: sp.faction,
+        behavior,
+        skilled: true,
+        spectrum: spec,
+        waveId: wave,
+        isAce,
+        terrorClass,
+      });
+      this.f2Spawned++;
+    }
+    this.f2Wave = wave;
+    if (announce) {
+      this.showBanner(
+        wave >= F2_WAVE_COUNT ? `FINAL WAVE — ${wave} / ${F2_WAVE_COUNT}` : `WAVE ${wave} / ${F2_WAVE_COUNT}`,
+        3.0,
+      );
+    }
   }
 
   /** Spawn the full enemy roster for the current Warehouse War floor. */
@@ -170,19 +299,33 @@ export class WarehouseWarDirector {
     zombies?.clearAll?.();
     shooters?.clearAll();
 
-    if (shooters) {
-      for (let i = 0; i < map.shooterSpawns.length; i++) {
-        const sp = map.shooterSpawns[i];
-        shooters.spawnShooterAt(sp.x, sp.z, {
-          y: sp.y,
-          hp: sp.hp,
-          weaponId: sp.weaponId,
-          facingYaw: sp.yaw,
-          role: 'ground',
-          faction: sp.faction,
-          behavior: sp.behavior,
-          skilled: true,
-        });
+    if (map.floorNumber === 2) {
+      // FLOOR 2: wave state resets and wave 1 rolls in; waves 2-5 are
+      // spawned by update() as each wave dies. The floor banner below
+      // stands in for the wave-1 announcement.
+      this.f2Wave = 0;
+      this.f2Spawned = 0;
+      this.f2BreatherT = -1;
+      this.f2RngState = (0x2f6e2b1 + map.shooterSpawns.length * 7919) >>> 0;
+      this.spawnWave(map, 1, false);
+    } else {
+      this.f2Wave = 0;
+      this.f2Spawned = 0;
+      this.f2BreatherT = -1;
+      if (shooters) {
+        for (let i = 0; i < map.shooterSpawns.length; i++) {
+          const sp = map.shooterSpawns[i];
+          shooters.spawnShooterAt(sp.x, sp.z, {
+            y: sp.y,
+            hp: sp.hp,
+            weaponId: sp.weaponId,
+            facingYaw: sp.yaw,
+            role: 'ground',
+            faction: sp.faction,
+            behavior: sp.behavior,
+            skilled: true,
+          });
+        }
       }
     }
 
@@ -275,6 +418,9 @@ export class WarehouseWarDirector {
 
   /** Debug / verification helper: eliminate all enemies on current floor to unlock elevator cleanly. */
   clearFloorEnemies() {
+    // Cancel any unspawned Floor 2 waves so the debug clear truly clears.
+    this.f2Spawned = F2_TOTAL;
+    this.f2BreatherT = -1;
     const zombies = this.host.getZombies();
     const shooters = this.host.getShooters();
     if (zombies) {
@@ -338,7 +484,27 @@ export class WarehouseWarDirector {
     this.juggernautActive = jugAlive;
     this.juggernautHp = jugHp;
     this.juggernautMaxHp = jugMax;
-    const remaining = zAlive + sAlive;
+
+    // FLOOR 2 WAVES: the gate counts the whole 50 — living + not yet
+    // spawned. When a wave dies out, a short breather runs, then the next
+    // wave rolls in colder than the last.
+    let f2Pending = 0;
+    if (this.floor === 2 && this.floorPopulated) {
+      f2Pending = Math.max(0, F2_TOTAL - this.f2Spawned);
+      if (f2Pending > 0 && sAlive === 0 && zAlive === 0 && this.elevatorState === 'locked') {
+        if (this.f2BreatherT < 0) {
+          this.f2BreatherT = F2_BREATHER_SEC;
+          this.showBanner('WAVE CLEARED', 2.2);
+        } else {
+          this.f2BreatherT -= dt;
+          if (this.f2BreatherT <= 0) {
+            this.f2BreatherT = -1;
+            this.spawnWave(map, this.f2Wave + 1, true);
+          }
+        }
+      }
+    }
+    const remaining = zAlive + sAlive + f2Pending;
 
     // UNIQUE WAR MECHANICS: Shifting three-way war <-> team-up against player
     const warActive = this.floor === 1 && zAlive > 0 && sAlive > 0;

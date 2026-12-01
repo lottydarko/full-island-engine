@@ -70,6 +70,7 @@ import { buildSkyscraperMap, type SkyscraperMapResult } from './skyscraperMap';
 import { buildWarehouseMap, type WarehouseMapResult } from './warehouseMap';
 import {
   buildWarehouseWarMap,
+  warehouseDarkZoneAt,
   WAREHOUSE_WAR,
   type WarehouseWarFloorNumber,
   type WarehouseWarMapResult,
@@ -4476,6 +4477,52 @@ export class WallRunEngine {
                   this.zombies?.applyDamage(zKey, dmg, shooterPos, hitPt);
                   const killed = Boolean(wasAlive && target && (!target.alive || target.dying));
                   this.warehouseWarDirector?.recordFactionHit(killed);
+                },
+                // EMBER TELL: smoking (demo2 smoke state) inside this
+                // floor's dark zone — the glow betrays the player to
+                // careful / accurate shooters (hook in enemyShooters).
+                playerEmberVisible: (() => {
+                  const smoke = this.demo2Director?.getSmokeRenderState();
+                  if (!smoke || smoke.active01 <= 0.08) return false;
+                  const fl = this.warehouseWarDirector?.getFloor() ?? 1;
+                  return warehouseDarkZoneAt(fl, this._playerPos.x, this._playerPos.z);
+                })(),
+                // BOMBER BLAST vs zombies: damage through the zombie
+                // system; survivors get the blast reaction (face-clutch
+                // flinch or knockdown by strength).
+                onBlastZombie: (zKey, dmg, blastPos, hitPt, reaction01) => {
+                  const target = this.zombies?.agents.find(
+                    (z) => (z.key ?? `zombie_${z.id}`) === zKey,
+                  );
+                  if (!target) return;
+                  const wasAlive = Boolean(target.alive && !target.dying);
+                  if (dmg > 0) {
+                    this.zombies?.applyDamage(zKey, dmg, blastPos, hitPt);
+                    const killed = Boolean(wasAlive && (!target.alive || target.dying));
+                    if (wasAlive) this.warehouseWarDirector?.recordFactionHit(killed);
+                  }
+                  if (wasAlive && target.alive && !target.dying && reaction01 && reaction01 > 0) {
+                    const dx = target.x - blastPos.x;
+                    const dz = target.z - blastPos.z;
+                    const dl = Math.hypot(dx, dz) || 1;
+                    this.zombies?.applyBlastReaction?.(zKey, dx / dl, dz / dl, reaction01);
+                  }
+                },
+                // BOMBER BLAST presentation: the biggest smooth-punch the
+                // camera has + the strongest rumble in the game, both
+                // scaled by the blast's distance falloff at the player.
+                onExplosionFx: (_x, _y, _z, power01) => {
+                  this.player.addCameraJolt(
+                    0.085 * power01,
+                    0.03 * power01,
+                    0.5 * power01,
+                    Math.min(1, 0.35 + 0.75 * power01),
+                  );
+                  this.triggerControllerRumble(
+                    Math.min(1, 0.55 + 0.45 * power01),
+                    0.6 * power01,
+                    380,
+                  );
                 },
               });
             }
