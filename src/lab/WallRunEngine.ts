@@ -192,7 +192,15 @@ export class WallRunEngine {
     // Muse cover pass: input-driven peek state. 'hide' = neutral middle hide
     // (no side assigned, no camera turn), 'side' = deliberate slide to an edge
     // while ADS held, 'top' = peek over low cover from the middle.
+    // Part C (Lotty): peek intent is BINARY and actively held — LT + left
+    // stick committed toward the peekable side (see updateCover for the
+    // deadzone/hysteresis law). intentLatched is the hysteresis latch,
+    // peek01 the commitment envelope, topBlend01 the seamless side<->top
+    // form blend (0 = side lean, 1 = over-top rise).
     peekMode: 'hide' as 'hide' | 'side' | 'top',
+    intentLatched: false,
+    peek01: 0,
+    topBlend01: 0,
     leanDirX: 0,
     leanDirZ: 0,
     lean01: 0,
@@ -2255,6 +2263,9 @@ export class WallRunEngine {
     cs.turnInTimer = 0;
     cs.adsTurnTimer = 0;
     cs.wasAdsPeeking = false;
+    cs.intentLatched = false;
+    cs.peek01 = 0;
+    cs.topBlend01 = 0;
     // Haptics: the cover snap lands in the hand — a solid little thock.
     this.triggerControllerRumble(0.25, 0.4, 70);
     return true;
@@ -2268,6 +2279,9 @@ export class WallRunEngine {
     this.coverState.turnInTimer = 0;
     this.coverState.adsTurnTimer = 0;
     this.coverState.wasAdsPeeking = false;
+    this.coverState.intentLatched = false;
+    this.coverState.peek01 = 0;
+    this.coverState.topBlend01 = 0;
     this.player.setCoverHidePose(0, 0);
   }
 
@@ -2365,15 +2379,59 @@ export class WallRunEngine {
         cs.peekEdgeSign = clampedAlong >= 0 ? 1 : -1;
       }
 
-      // INPUT-DRIVEN PEEK STATE (LT held = adsBlend above threshold):
-      //  - player deliberately slid into an edge zone (<= 0.38 m of an edge) -> SIDE peek
-      //  - mid-face on low cover (cover top <= player height) -> TOP peek over the rim
-      //  - mid-face on tall cover -> stays hidden ('hide'); the player must slide to peek
-      // Sliding back toward the middle on low cover transitions SIDE -> TOP while
-      // LT stays held; releasing LT drops straight back to the neutral hide.
+      // ── PART C PEEK LAW (Lotty): intent is BINARY and ACTIVELY HELD ──────
+      // PEEK  = LT held (adsBlend > 0.14) AND the left stick committed toward
+      //         the peekable side. Anything else = TUCKED. No ADS-auto-hold:
+      //         exposure is always a sustained directional commitment.
+      // The peekable side is the nearer edge (peekEdgeSign, tracked from the
+      // player's position on the face). Position only decides the FORM of a
+      // committed peek — edge zone (<= 0.38 m) -> 'side', mid-face on low
+      // cover -> 'top', mid-face on tall cover -> no peek exists there.
+      //
+      // INPUT MAPPING: the stick is camera-relative — gamepad axes[0] =
+      // strafe right, -axes[1] = forward (keyboard A/D + W/S mirror it, same
+      // sources the controller moves with). That move vector is projected
+      // onto the cover face tangent; the test is its signed component toward
+      // peekEdgeSign. Pushing diagonally toward the edge counts; pushing
+      // away from the peekable side uncommits, even mid-slide.
+      //
+      // DEADZONE + HYSTERESIS (boundary wobble can never flicker the state):
+      //   raw stick radial deadzone 0.18 (below it the stick reads neutral)
+      //   ENTER: toward-side component >= 0.45 latches the intent
+      //   EXIT:  toward-side component <= 0.22 (or LT released) unlatches it
+      let stickRight =
+        (this._heldKeys.has('KeyD') || this._heldKeys.has('ArrowRight') ? 1 : 0) -
+        (this._heldKeys.has('KeyA') || this._heldKeys.has('ArrowLeft') ? 1 : 0);
+      let stickFwd =
+        (this._heldKeys.has('KeyW') || this._heldKeys.has('ArrowUp') ? 1 : 0) -
+        (this._heldKeys.has('KeyS') || this._heldKeys.has('ArrowDown') ? 1 : 0);
+      if (pad) {
+        const lx = pad.axes[0] ?? 0;
+        const ly = pad.axes[1] ?? 0;
+        if (Math.hypot(lx, ly) >= 0.18) {
+          stickRight += lx;
+          stickFwd -= ly;
+        }
+      }
+      const stickYaw = pSt.yaw;
+      const rightDotTan = Math.cos(stickYaw) * cs.tangentX - Math.sin(stickYaw) * cs.tangentZ;
+      const fwdDotTan = -Math.sin(stickYaw) * cs.tangentX - Math.cos(stickYaw) * cs.tangentZ;
+      const towardPeekSide = (stickRight * rightDotTan + stickFwd * fwdDotTan) * cs.peekEdgeSign;
+      if (!isAdsPeeking) {
+        cs.intentLatched = false;
+      } else if (!cs.intentLatched && towardPeekSide >= 0.45) {
+        cs.intentLatched = true;
+      } else if (cs.intentLatched && towardPeekSide <= 0.22) {
+        cs.intentLatched = false;
+      }
+      const peekCommitted = isAdsPeeking && cs.intentLatched;
+      // Commitment envelope: rises while the peek is held, decays the moment
+      // it uncommits — feet, lean and camera all ride it back to tucked.
+      cs.peek01 = THREE.MathUtils.damp(cs.peek01, peekCommitted ? 1 : 0, 12, dt);
+
       const distToEdge = Math.max(0, cs.halfSpan - Math.abs(clampedAlong));
       const prevPeekMode = cs.peekMode;
-      if (!isAdsPeeking) {
+      if (!peekCommitted) {
         cs.peekMode = 'hide';
         cs.wasAdsPeeking = false;
       } else {
@@ -2393,27 +2451,28 @@ export class WallRunEngine {
       }
       cs.peekOverTop = cs.peekMode === 'top';
       cs.side = cs.peekMode === 'side' ? cs.peekEdgeSign : 0;
+      // SEAMLESS FORM BLEND: 0 = side lean, 1 = over-top rise. The state may
+      // flip side<->top (sliding mid-face while LT + stick stay committed),
+      // but feet, camera height, roll and crouch all ride this damped blend,
+      // so the transition is one continuous slide-up — no pop, no jump.
+      cs.topBlend01 = THREE.MathUtils.damp(cs.topBlend01, cs.peekMode === 'top' ? 1 : 0, 9, dt);
 
       // Compute exact locked feet position:
       // - Tucked: hugs tight against the wall at `standoff` and clamped to `[-maxAlong, +maxAlong]`
-      // - Holding ADS: glides smoothly to the closest edge if peeking around corner, or stays in place if peeking over top!
+      // - Committed side peek: glides to the corner by exposure; the moment
+      //   the stick lets go, exposure decays and the target falls back to the
+      //   hide point — the rail damp (17.5) eases the player back in from
+      //   the outermost edge instead of leaving them pinned out there.
       const edgeAlong = cs.peekEdgeSign * maxAlong;
       const cornerTargetX = cs.faceCenterX + cs.normalX * standoff + cs.tangentX * edgeAlong;
       const cornerTargetZ = cs.faceCenterZ + cs.normalZ * standoff + cs.tangentZ * edgeAlong;
 
-      // Corner assist applies ONLY inside the edge zone the player deliberately
-      // slid into (peekMode 'side') — never an auto-glide from mid-face.
       // Muse tune: adsSmooth ramp steepened (0.14..0.88 -> 0.14..0.72) and the
       // ADS rail stiffness raised 14.0 -> 17.5: a bit quick, not too quick.
       const adsSmooth = THREE.MathUtils.smoothstep(adsBlend, 0.14, 0.72);
-      const targetFeetX =
-        cs.peekMode === 'side'
-          ? THREE.MathUtils.lerp(cs.hideX, cornerTargetX, adsSmooth)
-          : cs.hideX;
-      const targetFeetZ =
-        cs.peekMode === 'side'
-          ? THREE.MathUtils.lerp(cs.hideZ, cornerTargetZ, adsSmooth)
-          : cs.hideZ;
+      const exposure = adsSmooth * cs.peek01 * (1 - cs.topBlend01);
+      const targetFeetX = THREE.MathUtils.lerp(cs.hideX, cornerTargetX, exposure);
+      const targetFeetZ = THREE.MathUtils.lerp(cs.hideZ, cornerTargetZ, exposure);
 
       // Always keep feet locked tightly to the wall rail (high stiffness perpendicular & at edges)
       this.player.nudgeFeetToward(targetFeetX, targetFeetZ, isAdsPeeking ? 17.5 : 18.0, dt);
@@ -2440,17 +2499,16 @@ export class WallRunEngine {
       const wallRightDot = -(cs.normalX * camRightX + cs.normalZ * camRightZ);
       const hugShoulderRoll = -Math.sign(wallRightDot || cs.peekEdgeSign) * 0.085 * (1 - cs.lean01);
       const peekRightAlign = parX * camRightX + parZ * camRightZ;
+      // Part C seamless law: the side-peek roll eases out through the form
+      // blend as the peek becomes an over-top rise — never a discrete cut.
       const adsPeekRoll =
-        cs.peekOverTop || cs.peekMode !== 'side'
-          ? 0
-          : -Math.sign(peekRightAlign || cs.peekEdgeSign) * 0.085 * cs.lean01;
+        -Math.sign(peekRightAlign || cs.peekEdgeSign) * 0.085 * cs.lean01 * (1 - cs.topBlend01);
       const totalRoll = hugShoulderRoll + adsPeekRoll;
 
-      // Drop eye stance low when behind low cover; keep compact combat hunch against tall walls
+      // Drop eye stance low when behind low cover; keep compact combat hunch against tall walls.
+      // Low-cover crouch blends side<->top through the same form blend.
       const crouchHideWeight = cs.isLowCover
-        ? cs.peekOverTop
-          ? 1 - cs.lean01 * 0.90
-          : 0.92 - cs.lean01 * 0.22
+        ? THREE.MathUtils.lerp(0.92 - cs.lean01 * 0.22, 1 - cs.lean01 * 0.9, cs.topBlend01)
         : 0.38 * (1 - cs.lean01 * 0.45);
       this.player.setCoverHidePose(crouchHideWeight, totalRoll);
 
@@ -2461,7 +2519,11 @@ export class WallRunEngine {
     }
 
     const hideTarget = cs.active ? 1 : 0;
-    const adsTarget = cs.active ? (this.demo2Director?.getAdsState().adsBlend ?? 0) : 0;
+    // Part C: the lean follows the peek COMMITMENT, not ADS alone — LT held
+    // with the stick neutral/off-side leaves lean01 at 0 (fully tucked).
+    const adsTarget = cs.active
+      ? (this.demo2Director?.getAdsState().adsBlend ?? 0) * cs.peek01
+      : 0;
     cs.hide01 = THREE.MathUtils.damp(cs.hide01, hideTarget, 11, dt);
     cs.lean01 = THREE.MathUtils.damp(cs.lean01, adsTarget, 12, dt);
 
@@ -2472,18 +2534,19 @@ export class WallRunEngine {
       this.camera.position.z -= cs.normalZ * tightHugPull;
 
       if (cs.lean01 > 0.01) {
-        if (cs.peekOverTop) {
-          // Rise just enough over the short barricade rim to clear eyes & barrel cleanly (subtle, tight!)
-          this.camera.position.y += 0.24 * cs.lean01;
-          this.camera.position.x -= cs.normalX * 0.08 * cs.lean01;
-          this.camera.position.z -= cs.normalZ * 0.08 * cs.lean01;
-        } else if (cs.peekMode === 'side') {
-          // Tight half-head tactical corner peek (don't expose full body past the edge!)
-          this.camera.position.x += (cs.leanDirX * 0.30 - cs.normalX * 0.08) * cs.lean01;
-          this.camera.position.z += (cs.leanDirZ * 0.30 - cs.normalZ * 0.08) * cs.lean01;
-          this.camera.position.y += (cs.isLowCover ? 0.06 : -0.02) * cs.lean01;
-        }
-        // peekMode 'hide': no camera offset — aiming from the neutral hide stays tucked.
+        // Part C seamless law: the side lean and the over-top rise are ONE
+        // blended pose, mixed by topBlend01 — sliding from the corner to
+        // mid-face (LT + stick still committed) rides the camera up over
+        // the rim in a single continuous motion. At the extremes this is
+        // exactly the old poses: tb=0 -> tight half-head corner lean
+        // (leanDir * 0.30 out, 0.08 off the wall, +0.06/-0.02 height);
+        // tb=1 -> rise 0.24 over the rim, 0.08 off the wall.
+        const tb = cs.topBlend01;
+        const sideRiseY = cs.isLowCover ? 0.06 : -0.02;
+        this.camera.position.x += (cs.leanDirX * 0.3 * (1 - tb) - cs.normalX * 0.08) * cs.lean01;
+        this.camera.position.z += (cs.leanDirZ * 0.3 * (1 - tb) - cs.normalZ * 0.08) * cs.lean01;
+        this.camera.position.y += THREE.MathUtils.lerp(sideRiseY, 0.24, tb) * cs.lean01;
+        // 'hide': lean01 is 0 without commitment — no offset, stays tucked.
       }
     }
 
