@@ -128,6 +128,8 @@ export interface EnemyShooterUpdateCtx {
   playerFlashlightVisible?: boolean;
   /** Optional horror darkness sight ceiling (meters) when player is unlit in darkness. */
   darkSightMaxM?: number;
+  /** 1L HOLDS ARE EXPOSURE: true while player is locked inside a held execution. */
+  playerExecutingHold?: boolean;
 }
 
 export interface EnemyShooterAgent {
@@ -245,6 +247,17 @@ export interface EnemyShooterAgent {
   buckle01: number;
   buckleTimer: number;
   buckleSide: -1 | 1;
+  // 1K Survivor's Concede + 1L Anti-Spam Guard/Witness
+  concedePhase: 'none' | 'getup' | 'head_rub' | 'limp' | 'look_back' | 'done';
+  concedeTimer: number;
+  concedeHeadShake: number;
+  concedeExitX: number;
+  concedeExitZ: number;
+  concedeContagionUsed: boolean;
+  guardT: number;
+  guard01: number;
+  grabWitnessT: number;
+  grabWitnessCount: number;
   execMode: ExecutionVictimPoseMode;
   execStruggle01: number;
   execHeadDmg01: number;
@@ -349,6 +362,8 @@ export interface EnemyShooterSystemHandles {
     bodyScale: number;
     isJuggernaut?: boolean;
     isShadowWalker?: boolean;
+    witnessedGrabs?: number;
+    conceding?: boolean;
   } | null;
   pinDownedTarget: (agentKey: string, durationSec: number, bashLift01?: number) => void;
   getMeleeTargetHeadPos: (agentKey: string, out: THREE.Vector3) => boolean;
@@ -362,6 +377,12 @@ export interface EnemyShooterSystemHandles {
     vertSpeed: number,
     isFling?: boolean,
   ) => boolean;
+  /** 1K: Roll and trigger Survivor's Concede when a shooter survives a released-early head bash. */
+  triggerBashConcede: (agentKey: string, exitX: number, exitZ: number) => boolean;
+  /** 1L: Trigger defensive guard/shrug-off + step-back when an anti-spam rejected grab lands. */
+  triggerMeleeGuard: (agentKey: string, fromX: number, fromZ: number, stepBackM?: number) => boolean;
+  /** 1L: Notify nearby shooters that the player attempted a grab so they learn/brace. */
+  registerGrabAttempt: (playerX: number, playerZ: number) => void;
   spawnMethodSplatter: (
     method: GoreSplatterMethod,
     x: number,
@@ -1334,6 +1355,80 @@ export function buildEnemyShooterSystem(
     ag.leftElbowPivot.rotation.set(-0.85, 0, 0);
     ag.rightElbowPivot.rotation.set(ag.behavior === 'rusher' ? -0.45 : -0.85, 0, 0);
 
+    // 1L GUARD / BLOCK REFLEX: forearms cross up in front of head/throat, carbine canted high
+    if (ag.guard01 > 0.01) {
+      const g = ag.guard01;
+      const mixG = (cur: number, target: number) => cur + (target - cur) * g;
+      ag.leftShoulderPivot.rotation.set(
+        mixG(ag.leftShoulderPivot.rotation.x, -1.68),
+        mixG(ag.leftShoulderPivot.rotation.y, 0.56),
+        mixG(ag.leftShoulderPivot.rotation.z, -0.48),
+      );
+      ag.leftElbowPivot.rotation.x = mixG(ag.leftElbowPivot.rotation.x, -2.05);
+      ag.rightShoulderPivot.rotation.set(
+        mixG(ag.rightShoulderPivot.rotation.x, -1.42),
+        mixG(ag.rightShoulderPivot.rotation.y, -0.42),
+        mixG(ag.rightShoulderPivot.rotation.z, 0.36),
+      );
+      ag.rightElbowPivot.rotation.x = mixG(ag.rightElbowPivot.rotation.x, -1.75);
+      ag.spinePivot.rotation.x -= 0.14 * g;
+      ag.headPivot.rotation.x += 0.14 * g;
+    }
+
+    // 1K CONCEDE POSES: slow heavy rise, one-hand head rub looking at player, weapon lowered limp, exit look-back shake
+    if (ag.concedePhase !== 'none' && ag.concedePhase !== 'done') {
+      if (ag.concedePhase === 'getup') {
+        const up01 = THREE.MathUtils.clamp(ag.concedeTimer / 1.25, 0, 1);
+        const s = up01 * up01 * (3 - 2 * up01);
+        const crouch = 1 - s;
+        ag.pelvisPivot.position.y = THREE.MathUtils.lerp(0.26, STAND_HIP_Y, s);
+        ag.pelvisPivot.rotation.set(0.45 * crouch, 0, -0.18 * crouch);
+        ag.leftHipPivot.rotation.x = -0.95 * crouch;
+        ag.leftKneePivot.rotation.x = 1.65 * crouch;
+        ag.rightHipPivot.rotation.x = -0.45 * crouch;
+        ag.rightKneePivot.rotation.x = 1.20 * crouch;
+        ag.spinePivot.rotation.set(0.48 * crouch + 0.12, 0, 0.08 * crouch);
+        ag.headPivot.rotation.set(0.22 * crouch, 0, 0);
+        ag.leftShoulderPivot.rotation.set(-0.22, 0.14, 0.20);
+        ag.leftElbowPivot.rotation.x = -0.35;
+        ag.rightShoulderPivot.rotation.set(-0.72 * s - 0.35 * crouch, -0.16, 0.12);
+        ag.rightElbowPivot.rotation.x = -1.15 * s - 0.55 * crouch;
+      } else if (ag.concedePhase === 'head_rub') {
+        const rubOsc = Math.sin(elapsed * 5.2 + ag.id) * 0.12;
+        ag.spinePivot.rotation.set(0.14, 0, 0.05);
+        ag.headPivot.rotation.set(0.12 + rubOsc * 0.25, 0, -0.12 + rubOsc * 0.35);
+        // Right hand up rubbing forehead/temple in defeat
+        ag.rightShoulderPivot.rotation.set(-2.15 + rubOsc * 0.28, -0.28, -0.24);
+        ag.rightElbowPivot.rotation.x = -2.18 + rubOsc * 0.18;
+        // Weapon lowered respectfully at left side
+        ag.leftShoulderPivot.rotation.set(-0.18, 0.12, 0.18);
+        ag.leftElbowPivot.rotation.x = -0.32;
+      } else if (ag.concedePhase === 'limp') {
+        const limpCycle = Math.sin(ag.gaitPhase);
+        const hitch = Math.max(0, -limpCycle);
+        ag.pelvisPivot.position.y -= 0.09 * hitch;
+        ag.pelvisPivot.rotation.set(0.08, 0, 0.11 * hitch);
+        ag.leftHipPivot.rotation.x = -limpCycle * 0.36;
+        ag.leftKneePivot.rotation.x = 0.18 + Math.max(0, limpCycle) * 0.44;
+        ag.rightHipPivot.rotation.x = limpCycle * 0.16 - 0.12;
+        ag.rightKneePivot.rotation.x = 0.26 + hitch * 0.30;
+        ag.spinePivot.rotation.set(0.18 + 0.06 * hitch, 0, -0.12 * hitch);
+        ag.headPivot.rotation.set(0.24, 0, 0.08 * hitch);
+        ag.rightShoulderPivot.rotation.set(-0.16 + limpCycle * 0.10, -0.10, 0.12);
+        ag.rightElbowPivot.rotation.x = -0.28;
+        ag.leftShoulderPivot.rotation.set(-0.14 - limpCycle * 0.08, 0.12, -0.14);
+        ag.leftElbowPivot.rotation.x = -0.30;
+      } else if (ag.concedePhase === 'look_back') {
+        const shake = Math.sin(ag.concedeHeadShake * 3.1) * 0.30;
+        ag.spinePivot.rotation.set(0.14, 0, 0);
+        ag.headPivot.rotation.set(0.06, shake, -0.04 + shake * 0.22);
+        ag.rightShoulderPivot.rotation.set(-0.14, -0.10, 0.10);
+        ag.rightElbowPivot.rotation.x = -0.25;
+        ag.leftShoulderPivot.rotation.set(-0.12, 0.10, -0.12);
+        ag.leftElbowPivot.rotation.x = -0.28;
+      }
+    }
+
     // FACE-PROTECT REFLEX (blast survivors): the shield arm flies up in
     // ~0.18 s (ag.shield01 envelope), holds a beat, drops. The pose depends
     // on the weapon in his hands: a one-handed fighter (knife) shields
@@ -2008,6 +2103,16 @@ export function buildEnemyShooterSystem(
       buckle01: 0,
       buckleTimer: 0,
       buckleSide: rand() < 0.5 ? -1 : 1,
+      concedePhase: 'none',
+      concedeTimer: 0,
+      concedeHeadShake: 0,
+      concedeExitX: c1.x,
+      concedeExitZ: c1.z,
+      concedeContagionUsed: false,
+      guardT: 0,
+      guard01: 0,
+      grabWitnessT: 0,
+      grabWitnessCount: 0,
       execMode: 'none',
       execStruggle01: 0,
       execHeadDmg01: 0,
@@ -2936,6 +3041,17 @@ export function buildEnemyShooterSystem(
       } else if (ag.buckle01 > 0) {
         ag.buckle01 = Math.max(0, ag.buckle01 - dt * 2.2);
       }
+      if (ag.guardT > 0) {
+        ag.guardT = Math.max(0, ag.guardT - dt);
+        ag.guard01 = Math.min(1, ag.guard01 + dt * 11.0);
+      } else if (ag.guard01 > 0) {
+        ag.guard01 = Math.max(0, ag.guard01 - dt * 5.0);
+      }
+      if (ag.grabWitnessT > 0) {
+        ag.grabWitnessT = Math.max(0, ag.grabWitnessT - dt);
+        if (ag.grabWitnessT <= 0) ag.grabWitnessCount = 0;
+      }
+
       if (ag.execImpact01 > 0) ag.execImpact01 = Math.max(0, ag.execImpact01 - dt * 6.5);
       if (ag.execMode !== 'none') {
         ag.execTime += dt;
@@ -2944,6 +3060,102 @@ export function buildEnemyShooterSystem(
         updateEnemyCarbineVisual(ag.gunVisual, dt, elapsed, 0.05, ag.id);
         ag.rayBox.min.set(ag.x - 0.38, ag.y, ag.z - 0.38);
         ag.rayBox.max.set(ag.x + 0.38, ag.y + 1.55 * ag.bodyScale, ag.z + 0.38);
+        continue;
+      }
+
+      // 1K THE SURVIVOR'S CONCEDE: slow rise -> head rub + direct look at player ->
+      // limp toward nearest exit (small max-1 contagion check on mates) -> look-back head shake -> exit.
+      if (ag.concedePhase !== 'none') {
+        ag.concedeTimer += dt;
+        let moveSpdC = 0;
+        if (ag.concedePhase === 'getup') {
+          if (ag.concedeTimer >= 1.25) {
+            ag.concedePhase = 'head_rub';
+            ag.concedeTimer = 0;
+          }
+        } else if (ag.concedePhase === 'head_rub') {
+          const toPlayerYaw = Math.atan2(px - ag.x, pz - ag.z);
+          const yd = normalizeAngle(toPlayerYaw - ag.yaw);
+          ag.yaw = normalizeAngle(ag.yaw + THREE.MathUtils.clamp(yd, -4.5 * dt, 4.5 * dt));
+          if (ag.concedeTimer >= 1.45) {
+            ag.concedePhase = 'limp';
+            ag.concedeTimer = 0;
+          }
+        } else if (ag.concedePhase === 'limp') {
+          const ex = ag.concedeExitX - ag.x;
+          const ez = ag.concedeExitZ - ag.z;
+          const eDist = Math.hypot(ex, ez);
+          if (eDist < 1.55 || ag.concedeTimer >= 9.5) {
+            ag.concedePhase = 'look_back';
+            ag.concedeTimer = 0;
+            ag.concedeHeadShake = 0;
+          } else {
+            const desYaw = Math.atan2(ex, ez);
+            const yd = normalizeAngle(desYaw - ag.yaw);
+            ag.yaw = normalizeAngle(ag.yaw + THREE.MathUtils.clamp(yd, -4.2 * dt, 4.2 * dt));
+            moveSpdC = 1.38;
+            const stepX = ag.x + (ex / eDist) * moveSpdC * dt;
+            const stepZ = ag.z + (ez / eDist) * moveSpdC * dt;
+            const col = collisionWorld.resolveCircleAtY(stepX, ag.y, stepZ, SHOOTER_RADIUS, 1.74);
+            const cl = clampInside(col.x, col.z);
+            ag.x = cl.x;
+            ag.z = cl.z;
+            if (ctx.getFloorY) ag.y = ctx.getFloorY(ag.x, ag.y, ag.z);
+            ag.gaitPhase += dt * moveSpdC * 2.75;
+
+            // CONCEDE CONTAGION: at most ONE nearby non-ace squadmate lowers gun and leaves with him
+            if (!ag.concedeContagionUsed) {
+              for (let m = 0; m < agents.length; m++) {
+                const mate = agents[m];
+                if (
+                  mate === ag ||
+                  !mate.alive ||
+                  mate.dying ||
+                  mate.concedePhase !== 'none' ||
+                  mate.isAce ||
+                  mate.behavior === 'bomber' ||
+                  mate.role === 'sniper' ||
+                  mate.knockdownT > 0 ||
+                  mate.execMode !== 'none'
+                ) {
+                  continue;
+                }
+                const dm = Math.hypot(mate.x - ag.x, mate.z - ag.z);
+                if (dm < 3.1 && Math.abs(mate.y - ag.y) < 1.5) {
+                  ag.concedeContagionUsed = true;
+                  if (rand() < 0.22) {
+                    mate.concedeContagionUsed = true;
+                    mate.concedePhase = 'limp';
+                    mate.concedeTimer = 0;
+                    mate.concedeExitX = ag.concedeExitX;
+                    mate.concedeExitZ = ag.concedeExitZ;
+                    mate.burstLeft = 0;
+                    mate.aimRamp = 0;
+                    releaseCoverClaim(mate);
+                  }
+                  break;
+                }
+              }
+            }
+          }
+        } else if (ag.concedePhase === 'look_back') {
+          const backYaw = Math.atan2(px - ag.x, pz - ag.z);
+          const yd = normalizeAngle(backYaw - ag.yaw);
+          ag.yaw = normalizeAngle(ag.yaw + THREE.MathUtils.clamp(yd, -4.0 * dt, 4.0 * dt));
+          ag.concedeHeadShake += dt;
+          if (ag.concedeTimer >= 1.4) {
+            ag.concedePhase = 'done';
+            ag.root.visible = false;
+          }
+        }
+        if (ag.concedePhase === 'done') {
+          ag.root.visible = false;
+          continue;
+        }
+        poseLivingShooter(ag, moveSpdC, elapsed);
+        updateEnemyCarbineVisual(ag.gunVisual, dt, elapsed, 0.02, ag.id);
+        ag.rayBox.min.set(ag.x - 0.38, ag.y, ag.z - 0.38);
+        ag.rayBox.max.set(ag.x + 0.38, ag.y + 1.65 * ag.bodyScale, ag.z + 0.38);
         continue;
       }
 
@@ -3040,7 +3252,10 @@ export function buildEnemyShooterSystem(
           }
         }
         // Prefer zombie target if it has LOS and is closer than player (or within 16m, or player occluded)
+        // 1L HOLDS ARE EXPOSURE: when player is locked in an execution hold with clear LOS, prioritize taking free shots at him!
+        const holdFocusPlayer = Boolean(ctx.playerExecutingHold && hasPlayerLOS);
         const pickZombie =
+          !holdFocusPlayer &&
           bestZ !== null &&
           (bestZHasLos
             ? !hasPlayerLOS || bestZDist < distXZP + 4.0 || bestZDist < 12.0
@@ -3525,19 +3740,25 @@ export function buildEnemyShooterSystem(
         ag.behavior !== 'bomber' &&
         ag.reloadT <= 0 &&
         ag.shield01 < 0.6 &&
+        ag.guard01 < 0.35 &&
         ag.coverState !== 1 &&
         ag.coverState !== 2;
+      const deliberateHoldTarget = Boolean(ctx.playerExecutingHold && !tgtIsZombie && has3DLOS);
       if (canShoot) {
         // Skilled shooters acquire fast — reaction time is the pace lever.
         // SPECTRUM: accuracy + aggression quicken acquisition further.
         // EMBER: a shooter holding ember contact is already looking at the
         // glow — his aim ramps 60% faster the moment true LOS opens.
+        // 1L EXPOSURE: stationary executing player gets focused deliberately fast.
         const aimRateBase = ag.spec
           ? (ag.skilled ? 4.0 : 2.2) * (0.75 + ag.spec.accuracy * 0.5 + effAggression(ag) * 0.25)
           : ag.skilled
             ? 4.0
             : 2.2;
-        const aimRate = aimRateBase * (ag.emberContactT > 0 ? 1.6 : 1);
+        const aimRate =
+          aimRateBase *
+          (ag.emberContactT > 0 ? 1.6 : 1) *
+          (deliberateHoldTarget ? 2.25 : 1);
         ag.aimRamp = Math.min(1, ag.aimRamp + dt * aimRate);
       } else {
         ag.aimRamp = Math.max(0.15, ag.aimRamp - dt * 1.8);
@@ -3583,6 +3804,7 @@ export function buildEnemyShooterSystem(
             spreadRad *= 1 + (1 - ag.spec.style) * ag.shotsInBurst * 0.16;
             spreadRad *= 1 + Math.min(5, moveSpeed) * 0.09;
           }
+          if (deliberateHoldTarget) spreadRad *= 0.72;
 
           const res = fireSharedWeapon({
             origin: _muzzleWorld,
@@ -3654,7 +3876,7 @@ export function buildEnemyShooterSystem(
           }
         }
       } else if (canShoot && ag.aimRamp >= 0.95) {
-        ag.burstCooldown -= dt;
+        ag.burstCooldown -= dt * (deliberateHoldTarget ? 2.4 : 1);
         if (ag.burstCooldown <= 0) {
           if (ag.magSize > 0 && ag.magLeft <= 0) {
             startReload(ag, ctx);
@@ -3760,6 +3982,7 @@ export function buildEnemyShooterSystem(
     const r2 = radiusM * radiusM;
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
+      if (ag.concedePhase === 'done') continue;
       if (!ag.alive && (!ag.dying || ag.deathProgress >= 0.92)) continue;
       const dx = ag.x - origin.x;
       const dz = ag.z - origin.z;
@@ -3774,7 +3997,7 @@ export function buildEnemyShooterSystem(
   ) => {
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
-      if (!ag.alive || ag.dying) continue;
+      if (!ag.alive || ag.dying || ag.concedePhase === 'done') continue;
       out.push({
         id: ag.key,
         x: ag.x,
@@ -4166,7 +4389,7 @@ export function buildEnemyShooterSystem(
 
   const getMeleeTargetStatus = (agentKey: string) => {
     const ag = agentsByKey.get(agentKey);
-    if (!ag || !ag.alive || ag.dying) return null;
+    if (!ag || !ag.alive || ag.dying || ag.concedePhase === 'done') return null;
     const isLow = ag.knockdownT > 0;
     return {
       downed: isLow,
@@ -4175,6 +4398,8 @@ export function buildEnemyShooterSystem(
       bodyScale: ag.bodyScale,
       isJuggernaut: false,
       isShadowWalker: false,
+      witnessedGrabs: ag.grabWitnessCount,
+      conceding: ag.concedePhase !== 'none',
     };
   };
 
@@ -4348,11 +4573,81 @@ export function buildEnemyShooterSystem(
     return true;
   };
 
+  let bashSurvivorsTotal = 0;
+  let bashSurvivorsConceded = 0;
+
+  const triggerBashConcede = (agentKey: string, exitX: number, exitZ: number): boolean => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying || ag.concedePhase !== 'none') return false;
+    // Balanced 3-out-of-5 population rate across survivors, gently nudged by spectrum bravery
+    bashSurvivorsTotal++;
+    const targetConceded = Math.round(bashSurvivorsTotal * 0.6);
+    const deficit = targetConceded - bashSurvivorsConceded;
+    let p = 0.6 + deficit * 0.28;
+    if (ag.isAce) p -= 0.25;
+    else if (ag.spec) p += (0.5 - ag.spec.bravery) * 0.28;
+    if (ag.terrorClass === 'sprayer' || ag.behavior === 'bomber') p -= 0.22;
+    p = THREE.MathUtils.clamp(p, 0.12, 0.94);
+    if (rand() >= p) {
+      return false;
+    }
+    bashSurvivorsConceded++;
+    ag.concedePhase = 'getup';
+    ag.concedeTimer = 0;
+    ag.concedeHeadShake = 0;
+    ag.concedeExitX = exitX;
+    ag.concedeExitZ = exitZ;
+    ag.concedeContagionUsed = false;
+    ag.knockdownT = 0;
+    ag.bashLift01 = 0;
+    ag.execMode = 'none';
+    ag.burstLeft = 0;
+    ag.aimRamp = 0;
+    ag.cordPullT = 0;
+    ag.cordPull01 = 0;
+    releaseCoverClaim(ag);
+    return true;
+  };
+
+  const triggerMeleeGuard = (
+    agentKey: string,
+    fromX: number,
+    fromZ: number,
+    stepBackM = 0.85,
+  ): boolean => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying || ag.concedePhase !== 'none') return false;
+    ag.guardT = Math.max(ag.guardT, 0.72);
+    ag.guard01 = Math.max(ag.guard01, 0.65);
+    ag.alerted = true;
+    const dx = ag.x - fromX;
+    const dz = ag.z - fromZ;
+    const dl = Math.hypot(dx, dz) || 1;
+    ag.yaw = Math.atan2(-dx / dl, -dz / dl);
+    if (stepBackM > 0.05 && ag.role !== 'sniper') {
+      const impulse = stepBackM * 5.8;
+      ag.knockbackVx += (dx / dl) * impulse;
+      ag.knockbackVz += (dz / dl) * impulse;
+    }
+    return true;
+  };
+
+  const registerGrabAttempt = (playerX: number, playerZ: number) => {
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (!ag.alive || ag.dying || ag.concedePhase !== 'none') continue;
+      if (Math.hypot(ag.x - playerX, ag.z - playerZ) <= 9.0) {
+        ag.grabWitnessCount = Math.min(8, ag.grabWitnessCount + 1);
+        ag.grabWitnessT = 12.0;
+      }
+    }
+  };
+
   const getAliveCount = (role?: ShooterRole) => {
     let n = 0;
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
-      if (a.alive && !a.dying && (!role || a.role === role)) n++;
+      if (a.alive && !a.dying && a.concedePhase === 'none' && (!role || a.role === role)) n++;
     }
     return n;
   };
@@ -4525,6 +4820,9 @@ export function buildEnemyShooterSystem(
     setExecutionState,
     openEnemyHead,
     throwCorpse,
+    triggerBashConcede,
+    triggerMeleeGuard,
+    registerGrabAttempt,
     spawnMethodSplatter,
     getAliveCount: (role?: ShooterRole) => getAliveCount(role),
     getSniperExposure01: () => maxSniperExposure01,

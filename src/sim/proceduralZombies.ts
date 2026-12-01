@@ -31,6 +31,7 @@ import {
   type ExecutionVictimStateOpts,
   type ForeignCorpseProjectile,
   type MeleeHitKind,
+  type WalkerMaulStateOpts,
   type ZombieAgent,
   type ZombiePlayerContext,
   type ZombieSpawnOptions,
@@ -154,6 +155,18 @@ interface ProceduralZombieAgent extends ZombieAgent {
   walkerReverted: boolean;
   walkerDeathSplatterDone: boolean;
   walkerBloodDripTimer: number;
+  // 1L Anti-Spam Guard/Witness + 1M Implanted-Blade Torture Combos & Mauling
+  guardT: number;
+  guard01: number;
+  grabWitnessT: number;
+  grabWitnessCount: number;
+  walkerComboIdx: number;
+  walkerLastCombo: number;
+  walkerMaulActive: boolean;
+  walkerMaulPhase: 'overpower' | 'choke' | 'pound' | 'blade_torture' | 'withdraw';
+  walkerMaulTime: number;
+  walkerMaulVariant: number;
+  walkerMaulBeat01: number;
   // Player-location attraction & search memory
   lastKnownX: number;
   lastKnownZ: number;
@@ -406,6 +419,17 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
     );
   }
 
+  // 1L GUARD / BLOCK REFLEX: arms cross high to bat off repeated grabs
+  if (ag.guard01 > 0.01) {
+    const g = ag.guard01;
+    L.leftShoulderPivot.rotation.x = THREE.MathUtils.lerp(L.leftShoulderPivot.rotation.x, -1.72, g);
+    L.leftShoulderPivot.rotation.z = THREE.MathUtils.lerp(L.leftShoulderPivot.rotation.z, -0.45, g);
+    L.leftElbowPivot.rotation.x = THREE.MathUtils.lerp(L.leftElbowPivot.rotation.x, -1.88, g);
+    L.rightShoulderPivot.rotation.x = THREE.MathUtils.lerp(L.rightShoulderPivot.rotation.x, -1.68, g);
+    L.rightShoulderPivot.rotation.z = THREE.MathUtils.lerp(L.rightShoulderPivot.rotation.z, 0.45, g);
+    L.rightElbowPivot.rotation.x = THREE.MathUtils.lerp(L.rightElbowPivot.rotation.x, -1.85, g);
+  }
+
   // Articulated flowing coat tails, jacket flaps, & tattered neck scarf
   // — responds dynamically to sprint speed, leg stride, stagger whip, and ambient air drift
   const moveFactor = sprinter ? 1.0 : 0.48;
@@ -469,6 +493,9 @@ function setShadowWalkerBlack(ag: ProceduralZombieAgent, black: boolean) {
     sw.mesh.material = black ? sw.blackMat : sw.humanMat;
     sw.mesh.receiveShadow = !black;
   }
+  for (let i = 0; i < wd.implantedBlades.length; i++) {
+    wd.implantedBlades[i].visible = black;
+  }
   wd.eyeGroup.visible = black;
   wd.leftEye.visible = black;
   wd.rightEye.visible = black;
@@ -487,6 +514,119 @@ function animateLivingShadowWalker(ag: ProceduralZombieAgent, dt: number, elapse
   const wd = L.walker;
   if (!wd) {
     animateLivingZombie(ag, dt, elapsed);
+    return;
+  }
+
+  // 1M WALKER MAULING POSE: Shadow Walker straddles & mauls pinned supine player
+  if (ag.walkerMaulActive) {
+    ag.walkerCrawl01 = 0;
+    ag.walkerCrawlMode = false;
+    const mt = ag.walkerMaulTime;
+    const beat = ag.walkerMaulBeat01;
+    const phase = ag.walkerMaulPhase;
+    const avgLegLen = (ag.legLenL + ag.legLenR) * 0.5;
+    const crouchY = STAND_HIP_Y * avgLegLen * (phase === 'withdraw' ? THREE.MathUtils.lerp(0.62, 0.96, Math.min(1, mt / 0.6)) : 0.60);
+
+    L.pelvisPivot.position.set(0, crouchY, 0);
+    const hipBend = phase === 'withdraw' ? THREE.MathUtils.lerp(-0.92, -0.15, Math.min(1, mt / 0.6)) : -0.92;
+    const kneeBend = phase === 'withdraw' ? THREE.MathUtils.lerp(1.48, 0.25, Math.min(1, mt / 0.6)) : 1.48;
+    L.leftHipPivot.rotation.set(hipBend, 0, -0.34);
+    L.leftKneePivot.rotation.set(kneeBend, 0, 0);
+    L.leftAnklePivot.rotation.set(-(hipBend + kneeBend) * 0.65, 0, 0);
+    L.rightHipPivot.rotation.set(hipBend, 0, 0.34);
+    L.rightKneePivot.rotation.set(kneeBend, 0, 0);
+    L.rightAnklePivot.rotation.set(-(hipBend + kneeBend) * 0.65, 0, 0);
+
+    let spX = 0.56;
+    let spY = 0;
+    let spZ = 0;
+    let shXL = -1.35;
+    let shXR = -1.35;
+    let shZL = -0.24;
+    let shZR = 0.24;
+    let elbXL = -0.85;
+    let elbXR = -0.85;
+
+    if (phase === 'overpower') {
+      const p = Math.min(1, mt / 0.45);
+      spX = THREE.MathUtils.lerp(0.28, 0.66, p);
+      shXL = THREE.MathUtils.lerp(-2.1, -1.38, p);
+      shXR = THREE.MathUtils.lerp(-2.1, -1.38, p);
+      elbXL = -0.45;
+      elbXR = -0.45;
+    } else if (phase === 'choke') {
+      const tremble = Math.sin(mt * 26) * 0.08;
+      spX = 0.64 + Math.sin(mt * 9) * 0.04;
+      shXL = -1.56 + tremble;
+      shXR = -1.56 - tremble;
+      shZL = -0.12;
+      shZR = 0.12;
+      elbXL = -1.12;
+      elbXR = -1.12;
+    } else if (phase === 'pound') {
+      const slam = beat;
+      spX = 0.42 + slam * 0.36;
+      spY = (ag.walkerMaulVariant % 2 === 0 ? 1 : -1) * (1 - slam) * 0.18;
+      shXL = THREE.MathUtils.lerp(-2.48, -0.78, slam);
+      shXR = THREE.MathUtils.lerp(-2.42, -0.82, slam);
+      shZL = -0.26;
+      shZR = 0.26;
+      elbXL = THREE.MathUtils.lerp(-1.25, -0.35, slam);
+      elbXR = THREE.MathUtils.lerp(-1.25, -0.35, slam);
+    } else if (phase === 'blade_torture') {
+      const v = ag.walkerMaulVariant % 3;
+      const slash = Math.sin(mt * 14);
+      spX = 0.58 + beat * 0.22;
+      spY = slash * 0.22;
+      if (v === 0) {
+        // Scissor forearm-blade cross rakes across chest & face
+        shXL = -1.48 + beat * 0.45;
+        shXR = -1.48 + beat * 0.45;
+        shZL = THREE.MathUtils.lerp(-0.72, 0.36, beat);
+        shZR = THREE.MathUtils.lerp(0.72, -0.36, beat);
+        elbXL = -0.58;
+        elbXR = -0.58;
+      } else if (v === 1) {
+        // Rapid alternating blade punctures
+        shXL = -1.25 + slash * 0.55;
+        shXR = -1.25 - slash * 0.55;
+        shZL = -0.18;
+        shZR = 0.18;
+        elbXL = -0.52 - Math.max(0, -slash) * 0.85;
+        elbXR = -0.52 - Math.max(0, slash) * 0.85;
+      } else {
+        // Close lingering blade scrape with pinned left forearm
+        shXL = -1.48;
+        shZL = -0.14;
+        elbXL = -1.05;
+        shXR = THREE.MathUtils.lerp(-2.25, -0.95, beat);
+        shZR = THREE.MathUtils.lerp(0.55, -0.22, beat);
+        elbXR = -0.45;
+      }
+    } else {
+      // withdraw
+      const w = Math.min(1, mt / 0.6);
+      spX = THREE.MathUtils.lerp(0.54, ag.hunchBase * 0.72, w);
+      shXL = THREE.MathUtils.lerp(-1.25, 0.05, w);
+      shXR = THREE.MathUtils.lerp(-1.25, -0.04, w);
+      shZL = THREE.MathUtils.lerp(-0.22, -0.16, w);
+      shZR = THREE.MathUtils.lerp(0.22, 0.16, w);
+      elbXL = THREE.MathUtils.lerp(-0.75, -0.22, w);
+      elbXR = THREE.MathUtils.lerp(-0.75, -0.26, w);
+    }
+
+    L.pelvisPivot.rotation.set(0.26, 0, spZ * 0.25);
+    L.spinePivot.rotation.set(spX, spY, spZ);
+    ag.walkerHeadYaw += dt * ag.walkerHeadSpinRate * 0.35;
+    L.headPivot.rotation.set(0.48, Math.sin(ag.walkerHeadYaw) * 0.28, Math.sin(mt * 3.1) * 0.14);
+    L.leftShoulderPivot.rotation.set(shXL, 0.08, shZL);
+    L.leftElbowPivot.rotation.set(elbXL, 0, 0.08);
+    L.rightShoulderPivot.rotation.set(shXR, -0.08, shZR);
+    L.rightElbowPivot.rotation.set(elbXR, 0, -0.08);
+    L.contactShadow.scale.set(1.05, 1.05, 1);
+    L.contactShadow.position.set(0, 0.003, 0);
+    ag.root.position.set(ag.x, ag.y, ag.z);
+    ag.root.rotation.set(0, ag.yaw, 0);
     return;
   }
 
@@ -591,24 +731,90 @@ function animateLivingShadowWalker(ag: ProceduralZombieAgent, dt: number, elapse
   let standElbX_R = -0.26 - Math.max(0, s) * 0.18 * moveBlend - Math.cos(elapsed * 1.9 + ag.id) * 0.05;
 
   if (attacking) {
+    // 1M IMPLANTED-BLADE CLOSE COMBAT COMBOS: 4 varied slash/cleave/thrust patterns, never a single loop
+    const combo = ag.walkerComboIdx & 3;
     if (ag.attackState === 'windup') {
       const wu = Math.min(1, ag.attackTimer / 0.34);
-      standShX_L = THREE.MathUtils.lerp(standShX_L, -2.45, wu);
-      standShX_R = THREE.MathUtils.lerp(standShX_R, -2.55, wu);
-      standShZ_L = -0.34 * wu;
-      standShZ_R = 0.34 * wu;
-      standElbX_L = -0.78 * wu;
-      standElbX_R = -0.82 * wu;
+      if (combo === 0) {
+        // Scissor cross-slash windup: arms pulled wide outside ribs
+        standShX_L = THREE.MathUtils.lerp(standShX_L, -1.42, wu);
+        standShX_R = THREE.MathUtils.lerp(standShX_R, -1.48, wu);
+        standShZ_L = -0.82 * wu;
+        standShZ_R = 0.82 * wu;
+        standElbX_L = -1.15 * wu;
+        standElbX_R = -1.15 * wu;
+      } else if (combo === 1) {
+        // Asymmetric overhead forearm-blade cleave
+        standShX_L = THREE.MathUtils.lerp(standShX_L, -0.42, wu);
+        standShX_R = THREE.MathUtils.lerp(standShX_R, -2.72, wu);
+        standShZ_L = -0.35 * wu;
+        standShZ_R = 0.22 * wu;
+        standElbX_L = -0.65 * wu;
+        standElbX_R = -0.95 * wu;
+      } else if (combo === 2) {
+        // Double coiled rib/throat puncture
+        standShX_L = THREE.MathUtils.lerp(standShX_L, 0.38, wu);
+        standShX_R = THREE.MathUtils.lerp(standShX_R, 0.42, wu);
+        standShZ_L = -0.22 * wu;
+        standShZ_R = 0.22 * wu;
+        standElbX_L = -1.85 * wu;
+        standElbX_R = -1.85 * wu;
+      } else {
+        // Staggered rapid combo windup (left high, right low blade hook)
+        standShX_L = THREE.MathUtils.lerp(standShX_L, -2.35, wu);
+        standShX_R = THREE.MathUtils.lerp(standShX_R, -0.55, wu);
+        standShZ_L = -0.28 * wu;
+        standShZ_R = 0.48 * wu;
+        standElbX_L = -1.05 * wu;
+        standElbX_R = -1.45 * wu;
+      }
     } else {
       const au = Math.min(1, ag.attackTimer / 0.28);
-      const swipe = THREE.MathUtils.lerp(-2.45, -0.42, Math.min(1, au * 1.65));
-      standShX_L = swipe;
-      standShX_R = swipe - 0.12;
-      standShZ_L = -0.20;
-      standShZ_R = 0.20;
-      standElbX_L = -0.28;
-      standElbX_R = -0.30;
+      if (combo === 0) {
+        // Scissor cross across torso/face
+        const sweep = THREE.MathUtils.lerp(-1.45, -1.18, au);
+        standShX_L = sweep;
+        standShX_R = sweep - 0.14;
+        standShZ_L = THREE.MathUtils.lerp(-0.82, 0.48, Math.min(1, au * 1.55));
+        standShZ_R = THREE.MathUtils.lerp(0.82, -0.48, Math.min(1, au * 1.55));
+        standElbX_L = -0.38;
+        standElbX_R = -0.34;
+      } else if (combo === 1) {
+        // Right downward cleave followed by left upward gut-rip
+        standShX_R = THREE.MathUtils.lerp(-2.72, -0.28, Math.min(1, au * 1.6));
+        standShX_L = THREE.MathUtils.lerp(-0.42, -2.15, Math.min(1, Math.max(0, au - 0.22) * 1.75));
+        standShZ_L = -0.18;
+        standShZ_R = 0.14;
+        standElbX_L = -0.42;
+        standElbX_R = -0.22;
+      } else if (combo === 2) {
+        // Snap piercing twin blade lunge forward
+        const thrust = THREE.MathUtils.lerp(0.40, -1.62, Math.min(1, au * 1.85));
+        standShX_L = thrust;
+        standShX_R = thrust - 0.08;
+        standShZ_L = -0.12;
+        standShZ_R = 0.12;
+        standElbX_L = THREE.MathUtils.lerp(-1.85, -0.12, Math.min(1, au * 1.9));
+        standElbX_R = THREE.MathUtils.lerp(-1.85, -0.12, Math.min(1, au * 1.9));
+      } else {
+        // Double rapid alternating blade punctures
+        const pL = Math.sin(au * Math.PI * 2.2);
+        standShX_L = -1.35 + pL * 0.65;
+        standShX_R = -1.35 - pL * 0.65;
+        standShZ_L = -0.16;
+        standShZ_R = 0.16;
+        standElbX_L = -0.48 - Math.max(0, -pL) * 0.9;
+        standElbX_R = -0.48 - Math.max(0, pL) * 0.9;
+      }
     }
+  } else if (ag.guard01 > 0.01) {
+    const g = ag.guard01;
+    standShX_L = THREE.MathUtils.lerp(standShX_L, -1.68, g);
+    standShX_R = THREE.MathUtils.lerp(standShX_R, -1.65, g);
+    standShZ_L = THREE.MathUtils.lerp(standShZ_L, -0.42, g);
+    standShZ_R = THREE.MathUtils.lerp(standShZ_R, 0.42, g);
+    standElbX_L = THREE.MathUtils.lerp(standElbX_L, -1.78, g);
+    standElbX_R = THREE.MathUtils.lerp(standElbX_R, -1.78, g);
   } else if (stagger01 > 0.12) {
     standShX_L -= stagger01 * 0.55;
     standShX_R -= stagger01 * 0.45;
@@ -1650,6 +1856,17 @@ export function buildProceduralZombieSystem(
       walkerReverted: false,
       walkerDeathSplatterDone: false,
       walkerBloodDripTimer: 0,
+      guardT: 0,
+      guard01: 0,
+      grabWitnessT: 0,
+      grabWitnessCount: 0,
+      walkerComboIdx: Math.floor(rand() * 4),
+      walkerLastCombo: -1,
+      walkerMaulActive: false,
+      walkerMaulPhase: 'overpower',
+      walkerMaulTime: 0,
+      walkerMaulVariant: 0,
+      walkerMaulBeat01: 0,
       lastKnownX: x + Math.sin(yaw) * 6,
       lastKnownZ: z + Math.cos(yaw) * 6,
       searchTargetX: x,
@@ -2041,8 +2258,24 @@ export function buildProceduralZombieSystem(
       if (ag.execImpact01 > 0) {
         ag.execImpact01 = Math.max(0, ag.execImpact01 - dt * 6.5);
       }
+      if (ag.guardT > 0) {
+        ag.guardT = Math.max(0, ag.guardT - dt);
+        ag.guard01 = Math.min(1, ag.guard01 + dt * 11.0);
+      } else if (ag.guard01 > 0) {
+        ag.guard01 = Math.max(0, ag.guard01 - dt * 5.0);
+      }
+      if (ag.grabWitnessT > 0) {
+        ag.grabWitnessT = Math.max(0, ag.grabWitnessT - dt);
+        if (ag.grabWitnessT <= 0) ag.grabWitnessCount = 0;
+      }
       if (ag.execMode !== 'none') {
         ag.execTime += dt;
+      }
+      if (ag.walkerMaulActive) {
+        ag.velX = 0;
+        ag.velZ = 0;
+        ag.speedNow = 0;
+        continue;
       }
 
       // Proportional knockback velocity integration with room/wall collision clamping
@@ -2176,12 +2409,26 @@ export function buildProceduralZombieSystem(
       const STRIKE_LAND_DIST = ag.isJuggernaut ? 3.05 : 2.05;
       const STRIKE_STOP_DIST = ag.isJuggernaut ? 1.85 : 1.28;
       const ZOMBIE_STRIKE_DAMAGE = ag.isJuggernaut ? 34 : 14;
-      const inStrikeReach = ag.knockdownT <= 0 && distP <= STRIKE_TRIGGER_DIST && vertDistP < (ag.isJuggernaut ? 2.0 : 1.35) && hasDirectLOS;
+      const inStrikeReach =
+        ag.knockdownT <= 0 &&
+        ag.guardT <= 0 &&
+        !ag.walkerMaulActive &&
+        distP <= STRIKE_TRIGGER_DIST &&
+        vertDistP < (ag.isJuggernaut ? 2.0 : 1.35) &&
+        hasDirectLOS;
       if (ag.attackState === 'none') {
         if (inStrikeReach) {
           ag.attackState = 'windup';
           ag.attackTimer = 0;
           ag.swingDealt = false;
+          if (ag.isShadowWalker) {
+            let nextCombo = Math.floor(rand() * 4);
+            if (nextCombo === ag.walkerLastCombo) {
+              nextCombo = (nextCombo + 1 + Math.floor(rand() * 3)) & 3;
+            }
+            ag.walkerLastCombo = nextCombo;
+            ag.walkerComboIdx = nextCombo;
+          }
         }
       } else {
         ag.attackTimer += dt;
@@ -2388,7 +2635,7 @@ export function buildProceduralZombieSystem(
     const playerFeetYGlobal = py;
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
-      if (!ag.alive || ag.dying) continue;
+      if (!ag.alive || ag.dying || ag.walkerMaulActive || ag.execMode !== 'none') continue;
       if (Math.abs(playerFeetYGlobal - ag.y) >= 1.35) continue;
       const dx = ag.x - px;
       const dz = ag.z - pz;
@@ -2407,11 +2654,13 @@ export function buildProceduralZombieSystem(
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
       if (!ag.alive || ag.dying) continue;
-      const col = collisionWorld.resolveCircleAtY(ag.x, ag.y, ag.z, AGENT_RADIUS, 1.72);
-      const clamped = clampInsideRoom(col.x, col.z);
-      ag.x = clamped.x;
-      ag.z = clamped.z;
-      ag.y = sampleFloorY(ag.x, ag.y, ag.z);
+      if (!ag.walkerMaulActive) {
+        const col = collisionWorld.resolveCircleAtY(ag.x, ag.y, ag.z, AGENT_RADIUS, 1.72);
+        const clamped = clampInsideRoom(col.x, col.z);
+        ag.x = clamped.x;
+        ag.z = clamped.z;
+        ag.y = sampleFloorY(ag.x, ag.y, ag.z);
+      }
       // Wounded Shadow Walker leaves its red behind on the floor via existing burst droplets (A7)
       if (ag.isShadowWalker && ag.hp < ag.maxHp && ag.speedNow > 0.2) {
         ag.walkerBloodDripTimer -= dt;
@@ -2657,10 +2906,12 @@ export function buildProceduralZombieSystem(
       ag.alive = false;
       ag.dying = true;
       ag.execMode = 'none';
+      ag.walkerMaulActive = false;
       ag.deathTimer = 0;
       ag.deathProgress = 0;
       ag.state = ZOMBIE_STATES.DEATH;
       ag.attackState = 'none';
+      ag.walkerMaulActive = false;
       if (ag.isShadowWalker && ag.limbs.walker) {
         ag.walkerKillPitch = ag.limbs.pelvisPivot.rotation.x;
         ag.walkerReverted = false;
@@ -2875,6 +3126,7 @@ export function buildProceduralZombieSystem(
       ag.deathProgress = 0;
       ag.state = ZOMBIE_STATES.DEATH;
       ag.attackState = 'none';
+      ag.walkerMaulActive = false;
       if (ag.isShadowWalker && ag.limbs.walker) {
         ag.walkerKillPitch = ag.limbs.pelvisPivot.rotation.x;
         ag.walkerReverted = false;
@@ -2921,6 +3173,7 @@ export function buildProceduralZombieSystem(
       bodyScale: ag.bodyScale,
       isJuggernaut: ag.isJuggernaut,
       isShadowWalker: ag.isShadowWalker,
+      witnessedGrabs: ag.grabWitnessCount,
     };
   };
 
@@ -3218,6 +3471,92 @@ export function buildProceduralZombieSystem(
     }
   };
 
+  const triggerMeleeGuard = (
+    agentKey: string,
+    fromX: number,
+    fromZ: number,
+    stepBackM = 0.85,
+  ): boolean => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag || !ag.alive || ag.dying || ag.isJuggernaut || ag.walkerMaulActive) return false;
+    ag.guardT = Math.max(ag.guardT, 0.72);
+    ag.guard01 = Math.max(ag.guard01, 0.65);
+    ag.attackState = 'none';
+    ag.attackTimer = 0;
+    const dx = ag.x - fromX;
+    const dz = ag.z - fromZ;
+    const dl = Math.hypot(dx, dz) || 1;
+    ag.yaw = Math.atan2(-dx / dl, -dz / dl);
+    if (stepBackM > 0.05) {
+      const impulse = stepBackM * 5.8;
+      ag.knockbackVx += (dx / dl) * impulse;
+      ag.knockbackVz += (dz / dl) * impulse;
+    }
+    return true;
+  };
+
+  const registerGrabAttempt = (playerX: number, playerZ: number) => {
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (!ag.alive || ag.dying) continue;
+      if (Math.hypot(ag.x - playerX, ag.z - playerZ) <= 9.0) {
+        ag.grabWitnessCount = Math.min(8, ag.grabWitnessCount + 1);
+        ag.grabWitnessT = 12.0;
+      }
+    }
+  };
+
+  const setWalkerMaulState = (agentKey: string, opts: WalkerMaulStateOpts) => {
+    const ag = agentsByKey.get(agentKey);
+    if (!ag) return;
+    ag.walkerMaulActive = opts.active && ag.alive && !ag.dying;
+    if (!ag.walkerMaulActive) return;
+    ag.walkerMaulPhase = opts.subPhase;
+    ag.walkerMaulTime = opts.phaseTime;
+    ag.walkerMaulVariant = opts.comboVariant;
+    ag.walkerMaulBeat01 = THREE.MathUtils.clamp(opts.beatPulse01, 0, 1);
+    ag.attackState = 'none';
+    ag.attackTimer = 0;
+    ag.knockdownT = 0;
+    ag.execMode = 'none';
+    ag.walkerCrawlMode = false;
+    ag.walkerCrawl01 = 0;
+    const c = clampInsideRoom(opts.worldX, opts.worldZ);
+    ag.x = c.x;
+    ag.z = c.z;
+    ag.y = opts.worldY;
+    ag.yaw = opts.facingYaw;
+    ag.root.position.set(ag.x, ag.y, ag.z);
+    ag.root.rotation.set(0, ag.yaw, 0);
+  };
+
+  const findClosestWalkerAttacker = (
+    playerX: number,
+    playerY: number,
+    playerZ: number,
+    maxDistM: number,
+  ): { key: string; dist: number; isAttacking: boolean } | null => {
+    let best: { key: string; dist: number; isAttacking: boolean } | null = null;
+    let bestD = Infinity;
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (!ag.alive || ag.dying || !ag.isShadowWalker) continue;
+      if (ag.knockdownT > 0 || ag.execMode !== 'none' || ag.guardT > 0) continue;
+      if (Math.abs(ag.y - playerY) > 1.55) continue;
+      const dist = Math.hypot(ag.x - playerX, ag.z - playerZ);
+      if (dist > maxDistM) continue;
+      if (dist < bestD) {
+        bestD = dist;
+        best = {
+          key: ag.key ?? `zombie_${ag.id}`,
+          dist,
+          isAttacking: ag.attackState === 'windup' || ag.attackState === 'active',
+        };
+      }
+    }
+    return best;
+  };
+
   return {
     root,
     agents,
@@ -3234,6 +3573,10 @@ export function buildProceduralZombieSystem(
     setExecutionState,
     openEnemyHead,
     throwCorpse,
+    triggerMeleeGuard,
+    registerGrabAttempt,
+    setWalkerMaulState,
+    findClosestWalkerAttacker,
     spawnMethodSplatter,
     removeCorpse,
     clearAll,

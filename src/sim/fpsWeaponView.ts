@@ -73,6 +73,7 @@ export type MeleeAnimMode =
   | 'punch_flurry'
   | 'corpse_throw'
   | 'air_stomp_dive'
+  | 'walker_maul'
   | 'lens_wipe';
 
 export interface MeleeHandsAnimState {
@@ -99,7 +100,8 @@ export function isFullExecutionMode(mode: MeleeAnimMode): boolean {
     mode === 'knife_skull_flurry' ||
     mode === 'punch_flurry' ||
     mode === 'corpse_throw' ||
-    mode === 'air_stomp_dive'
+    mode === 'air_stomp_dive' ||
+    mode === 'walker_maul'
   );
 }
 
@@ -397,6 +399,37 @@ export function applyExecutionHandsPose(
     hands.setLeftElbowPose(-0.55 * tuck, 0.15, -0.35);
     hands.setRightElbowPose(-0.55 * tuck, -0.15, 0.35);
     hands.setFistPose('both', tuck * 0.85);
+  } else if (mode === 'walker_maul') {
+    // 1M: Pinned supine defensive hands bracing/flinching against straddling Shadow Walker
+    const brace = THREE.MathUtils.smoothstep(u, 0, 0.10);
+    const flinch = Math.sin(u * 28) * 0.018 * (0.4 + 0.6 * slam01);
+    const recoil = slam01 * 0.065;
+    hands.rightHandGroup.visible = true;
+    tmpVec.set(
+      canonLeftPos.x - 0.05 + flinch - recoil * 0.4,
+      canonLeftPos.y + 0.14 - recoil * 0.8,
+      canonLeftPos.z - 0.12 + recoil * 0.6,
+    );
+    hands.leftHandGroup.position.copy(leftRestPos).lerp(tmpVec, brace);
+    _execEuler.set(0.32 + slam01 * 0.24, 0.35, -0.52);
+    _execQuatA.setFromEuler(_execEuler);
+    _execQuatB.multiplyQuaternions(canonLeftQuat, _execQuatA);
+    hands.leftHandGroup.quaternion.copy(leftRestQuat).slerp(_execQuatB, brace);
+
+    tmpVec.set(
+      canonRightPos.x + 0.05 - flinch + recoil * 0.4,
+      canonRightPos.y + 0.14 - recoil * 0.8,
+      canonRightPos.z - 0.12 + recoil * 0.6,
+    );
+    hands.rightHandGroup.position.copy(rightRestPos).lerp(tmpVec, brace);
+    _execEuler.set(0.32 + slam01 * 0.24, -0.35, 0.52);
+    _execQuatA.setFromEuler(_execEuler);
+    _execQuatB.multiplyQuaternions(canonRightQuat, _execQuatA);
+    hands.rightHandGroup.quaternion.copy(rightRestQuat).slerp(_execQuatB, brace);
+
+    hands.setLeftElbowPose(-0.72 - 0.25 * slam01, 0.22, -0.38);
+    hands.setRightElbowPose(-0.72 - 0.25 * slam01, -0.22, 0.38);
+    hands.setPickupHandPose(0.85 * brace, 0.25 + 0.45 * slam01);
   }
 }
 

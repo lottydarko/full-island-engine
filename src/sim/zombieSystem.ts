@@ -36,7 +36,20 @@ export type ExecutionVictimPoseMode =
   | 'choke_wall'
   | 'choke_twist'
   | 'knife_flurry'
-  | 'punch_flurry';
+  | 'punch_flurry'
+  | 'walker_maul';
+
+export interface WalkerMaulStateOpts {
+  active: boolean;
+  subPhase: 'overpower' | 'choke' | 'pound' | 'blade_torture' | 'withdraw';
+  phaseTime: number;
+  comboVariant: number;
+  beatPulse01: number;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  facingYaw: number;
+}
 
 export interface ExecutionVictimStateOpts {
   mode: ExecutionVictimPoseMode;
@@ -286,6 +299,8 @@ export interface ZombieSystemHandles {
     bodyScale: number;
     isJuggernaut?: boolean;
     isShadowWalker?: boolean;
+    witnessedGrabs?: number;
+    conceding?: boolean;
   } | null;
   pinDownedTarget?: (agentKey: string, durationSec: number, bashLift01?: number) => void;
   getMeleeTargetHeadPos?: (agentKey: string, out: THREE.Vector3) => boolean;
@@ -299,6 +314,19 @@ export interface ZombieSystemHandles {
     vertSpeed: number,
     isFling?: boolean,
   ) => boolean;
+  /** 1L Anti-Spam: trigger defensive guard / step-back on grab reject. */
+  triggerMeleeGuard?: (agentKey: string, fromX: number, fromZ: number, stepBackM?: number) => boolean;
+  /** 1L Anti-Spam: record grab attempt so nearby zombies brace/learn. */
+  registerGrabAttempt?: (playerX: number, playerZ: number) => void;
+  /** 1M Walker Mauling: pose attacking Shadow Walker over pinned supine player. */
+  setWalkerMaulState?: (agentKey: string, opts: WalkerMaulStateOpts) => void;
+  /** 1M Walker Mauling: find closest living Shadow Walker in claw contact reach. */
+  findClosestWalkerAttacker?: (
+    playerX: number,
+    playerY: number,
+    playerZ: number,
+    maxDistM: number,
+  ) => { key: string; dist: number; isAttacking: boolean } | null;
   spawnMethodSplatter?: (
     method: import('./goreDecals').GoreSplatterMethod,
     x: number,

@@ -629,7 +629,7 @@ export class WarehouseWarDirector {
     if (shooters) {
       for (let i = 0; i < shooters.agents.length; i++) {
         const s = shooters.agents[i];
-        if (s.alive && !s.dying && s.hp > 0) {
+        if (s.alive && !s.dying && s.hp > 0 && s.concedePhase === 'none') {
           sAlive++;
         }
       }

@@ -408,6 +408,29 @@ export class WallRunEngine {
     targetY: 0,
     targetZ: 0,
   };
+  private _grabSpamTimestamps: number[] = [];
+  private _walkerMaul = {
+    active: false,
+    key: '',
+    phase: 'overpower' as 'overpower' | 'choke' | 'pound' | 'blade_torture' | 'withdraw',
+    phaseTime: 0,
+    totalTime: 0,
+    variant: 0,
+    beatIdx: 0,
+    beatPulse01: 0,
+    cooldownUntil: 0,
+    savedYaw: 0,
+    savedPitch: 0,
+    playerX: 0,
+    playerY: 0,
+    playerZ: 0,
+    walkerX: 0,
+    walkerZ: 0,
+    facingYaw: 0,
+    breathCd: 0,
+  };
+  private _criticalPulse01 = 0;
+  private _criticalBreathCd = 0;
   private _meleeCamPos = new THREE.Vector3();
   private _meleeCamDir = new THREE.Vector3();
   private _splatterCanvas: HTMLCanvasElement | null = null;
@@ -776,6 +799,12 @@ export class WallRunEngine {
     this._flingWindow.windowLeft = 0;
     this._flingWindow.reholdDown = false;
     this._flingCamPan.active = false;
+    this._grabSpamTimestamps.length = 0;
+    this._walkerMaul.active = false;
+    this._walkerMaul.cooldownUntil = 0;
+    this._criticalPulse01 = 0;
+    this._criticalBreathCd = 0;
+    this.player.setExternalControlDisabled(false);
     this.player.setExecutionLegsHidden(false);
     this.player.setExecutionLookMuted(false);
     this._wipe.active = false;
@@ -3237,7 +3266,50 @@ export class WallRunEngine {
       this.camera.updateMatrixWorld(true);
       return;
     }
-    if (!s.active || !this.demo2Director) return;
+    if (!s.active || !this.demo2Director) {
+      if (this._walkerMaul.active && this.demo2Director) {
+        const m = this._walkerMaul;
+        const env = THREE.MathUtils.smoothstep(m.totalTime, 0, 0.22);
+        const dropEase = m.phase === 'withdraw' ? 1 - THREE.MathUtils.smoothstep(m.phaseTime, 0.15, 0.6) : 1;
+        const eyeY = THREE.MathUtils.lerp(m.playerY + 1.52, m.playerY + 0.30, env * dropEase);
+        const backOff = m.phase === 'withdraw' ? THREE.MathUtils.smoothstep(m.phaseTime, 0, 0.6) * 0.45 : 0;
+        const dx = m.walkerX - m.playerX;
+        const dz = m.walkerZ - m.playerZ;
+        const dl = Math.hypot(dx, dz) || 1;
+        const camX = m.playerX - (dx / dl) * (0.28 + backOff);
+        const camZ = m.playerZ - (dz / dl) * (0.28 + backOff);
+        this.camera.position.set(camX, eyeY, camZ);
+
+        const targetX = m.walkerX;
+        const targetY = m.playerY + (m.phase === 'withdraw' ? 1.32 : 0.92);
+        const targetZ = m.walkerZ;
+        const lx = targetX - camX;
+        const ly = targetY - eyeY;
+        const lz = targetZ - camZ;
+        const targetYaw = Math.atan2(-lx, -lz);
+        const targetPitch = Math.atan2(ly, Math.max(0.18, Math.hypot(lx, lz)));
+        const dYaw = Math.atan2(Math.sin(targetYaw - m.savedYaw), Math.cos(targetYaw - m.savedYaw));
+        const lookBlend = THREE.MathUtils.clamp(env * (0.85 + 0.15 * dropEase), 0, 1);
+
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.y = m.savedYaw + dYaw * lookBlend;
+        this.camera.rotation.x =
+          THREE.MathUtils.lerp(m.savedPitch, targetPitch, lookBlend) +
+          this._hitJoltPitch * 0.75;
+        this.camera.rotation.z =
+          Math.sin(m.totalTime * 4.4) * 0.09 * dropEase + this._hitJoltRoll * 0.75;
+        this.camera.updateMatrixWorld(true);
+
+        this.demo2Director.setMeleeAnimState({
+          mode: 'walker_maul',
+          progress01: THREE.MathUtils.clamp(m.totalTime / 3.65, 0, 1),
+          slam01: m.beatPulse01,
+          variant: m.variant,
+          phaseVel01: 0.7 + m.beatPulse01 * 1.1,
+        });
+      }
+      return;
+    }
 
     const p = s.phase;
     if (p === 'grab_air' || p === 'corpse_throw' || p === 'finisher' || p === 'head_stomp') return;
@@ -3463,6 +3535,7 @@ export class WallRunEngine {
       this._stompState.active ||
       this._airStomp.active ||
       this._flingCamPan.active ||
+      this._walkerMaul.active ||
       this._hijackState.active ||
       this.vehicles?.getActiveVehicle()
     ) {
@@ -3510,7 +3583,7 @@ export class WallRunEngine {
 
     const consider = (key: string, kind: 'zombie' | 'shooter', x: number, feetY: number, z: number) => {
       const st = this.getMeleeTargetStatus(key, kind);
-      if (!st) return;
+      if (!st || st.conceding) return;
       const dx = x - this._playerPos.x;
       const dz = z - this._playerPos.z;
       const dist = Math.hypot(dx, dz);
@@ -3614,6 +3687,280 @@ export class WallRunEngine {
     this.player.setExecutionLookMuted(false);
     arenaAudio.play('knife_slash', 0, 0);
     this.demo2Director?.setMeleeAnimState({ mode: 'grab_air', progress01: 0.01 });
+  }
+
+  private isPlayerExecutingHold(): boolean {
+    return (
+      this._stompState.active &&
+      this._stompState.phase !== 'corpse_throw' &&
+      this._stompState.phase !== 'grab_air'
+    );
+  }
+
+  private computeConcedeExitPoint(fromX: number, fromZ: number): { x: number; z: number } {
+    if (this.warehouseWarMap) {
+      const distElev = Math.hypot(
+        this._playerPos.x - WAREHOUSE_WAR.elevatorX,
+        this._playerPos.z - WAREHOUSE_WAR.elevatorDoorZ,
+      );
+      if (distElev > 5.0) {
+        return { x: WAREHOUSE_WAR.elevatorX, z: WAREHOUSE_WAR.elevatorDoorZ + 1.4 };
+      }
+      const b = this.warehouseWarMap.bounds;
+      const dx = fromX - this._playerPos.x;
+      const dz = fromZ - this._playerPos.z;
+      const tx = dx >= 0 ? b.maxX - 1.5 : b.minX + 1.5;
+      const tz = dz >= 0 ? b.maxZ - 1.5 : b.minZ + 1.5;
+      return { x: tx, z: tz };
+    }
+    const dx = fromX - this._playerPos.x;
+    const dz = fromZ - this._playerPos.z;
+    const dl = Math.hypot(dx, dz) || 1;
+    return { x: fromX + (dx / dl) * 16.0, z: fromZ + (dz / dl) * 16.0 };
+  }
+
+  private tryStartExecutionGrab(
+    bt: NonNullable<ReturnType<WallRunEngine['findExecutionTarget']>>,
+  ): void {
+    // 1L ANTI-SPAM: prune grab window & notify nearby witnesses
+    for (let i = this._grabSpamTimestamps.length - 1; i >= 0; i--) {
+      if (this.elapsedSec - this._grabSpamTimestamps[i] > 9.0) {
+        this._grabSpamTimestamps.splice(i, 1);
+      }
+    }
+    this.shooters?.registerGrabAttempt(this._playerPos.x, this._playerPos.z);
+    this.zombies?.registerGrabAttempt?.(this._playerPos.x, this._playerPos.z);
+
+    const st = this.getMeleeTargetStatus(bt.key, bt.kind);
+    const witnessed = st?.witnessedGrabs ?? 0;
+    const isVulnerable = Boolean(st?.downed || st?.staggered);
+    const rejectGrab =
+      (!isVulnerable && (witnessed >= 2 || this._grabSpamTimestamps.length >= 2)) ||
+      (isVulnerable && !st?.downed && this._grabSpamTimestamps.length >= 4);
+
+    if (rejectGrab) {
+      if (bt.kind === 'shooter') {
+        this.shooters?.triggerMeleeGuard(bt.key, this._playerPos.x, this._playerPos.z, 0.95);
+      } else {
+        this.zombies?.triggerMeleeGuard?.(bt.key, this._playerPos.x, this._playerPos.z, 0.95);
+      }
+      arenaAudio.play('butt_strike');
+      this.player.addCameraJolt(-0.045, (Math.random() < 0.5 ? -1 : 1) * 0.035, 0.28, 0.36);
+      this.triggerControllerRumble(0.5, 0.25, 65);
+      this.startGrabAir();
+      return;
+    }
+
+    this._grabSpamTimestamps.push(this.elapsedSec);
+    this.startExecutionGrab(bt);
+  }
+
+  private startWalkerMaul(key: string): void {
+    const vp = this.findMeleeVictimPos(key, 'zombie');
+    if (!vp) return;
+    const pSt = this.player.getState();
+    const dx = vp.x - this._playerPos.x;
+    const dz = vp.z - this._playerPos.z;
+    const dl = Math.hypot(dx, dz) || 1;
+    const dirX = dx / dl;
+    const dirZ = dz / dl;
+    const m = this._walkerMaul;
+    m.active = true;
+    m.key = key;
+    m.phase = 'overpower';
+    m.phaseTime = 0;
+    m.totalTime = 0;
+    m.variant = Math.floor(Math.random() * 3);
+    m.beatIdx = 0;
+    m.beatPulse01 = 0.85;
+    m.savedYaw = pSt.yaw;
+    m.savedPitch = pSt.pitch;
+    m.playerX = this._playerPos.x;
+    m.playerY = this._playerPos.y;
+    m.playerZ = this._playerPos.z;
+    m.walkerX = this._playerPos.x + dirX * 0.64;
+    m.walkerZ = this._playerPos.z + dirZ * 0.64;
+    m.facingYaw = Math.atan2(-dirX, -dirZ);
+    m.breathCd = 0.5;
+
+    if (this._meleeState.active) {
+      this._meleeState.active = false;
+      this._meleeState.mode = 'none';
+    }
+    this.coverState.active = false;
+    this.player.setExternalControlDisabled(true);
+    this.player.setExecutionLegsHidden(true);
+    this.player.setExecutionLookMuted(true);
+
+    this.zombies?.setWalkerMaulState?.(key, {
+      active: true,
+      subPhase: 'overpower',
+      phaseTime: 0,
+      comboVariant: m.variant,
+      beatPulse01: m.beatPulse01,
+      worldX: m.walkerX,
+      worldY: m.playerY,
+      worldZ: m.walkerZ,
+      facingYaw: m.facingYaw,
+    });
+
+    arenaAudio.play('maul_claw', 0, 0);
+    arenaAudio.play('maul_breath', 0, 0);
+    this.demo2Director?.applyPlayerDamageWithFloor(18, 9);
+    this.player.addCameraJolt(0.14, 0.06, 0.7, 0.65);
+    this._hitJoltPitch = -0.11;
+    this.addCameraSplatter(0.36);
+    this.triggerControllerRumble(0.95, 0.5, 160);
+  }
+
+  private endWalkerMaul(): void {
+    const m = this._walkerMaul;
+    if (!m.active) return;
+    if (m.key) {
+      this.zombies?.setWalkerMaulState?.(m.key, {
+        active: false,
+        subPhase: 'withdraw',
+        phaseTime: 0,
+        comboVariant: m.variant,
+        beatPulse01: 0,
+        worldX: m.walkerX,
+        worldY: m.playerY,
+        worldZ: m.walkerZ,
+        facingYaw: m.facingYaw,
+      });
+    }
+    m.active = false;
+    m.cooldownUntil = this.elapsedSec + 11.0;
+    this.player.setExternalControlDisabled(false);
+    this.player.setExecutionLegsHidden(false);
+    this.player.setExecutionLookMuted(false);
+    this.player.teleportPose(m.playerX, m.playerY, m.playerZ, m.savedYaw, 0.12);
+    this.demo2Director?.setMeleeAnimState({ mode: 'none', progress01: 0 });
+  }
+
+  private updateWalkerMaul(dt: number): void {
+    const m = this._walkerMaul;
+    if (m.active) {
+      if (!this.demo2Director || this.demo2Director.isGameOver()) {
+        this.endWalkerMaul();
+        return;
+      }
+      const st = this.getMeleeTargetStatus(m.key, 'zombie');
+      if (!st) {
+        this.endWalkerMaul();
+        return;
+      }
+      m.totalTime += dt;
+      m.phaseTime += dt;
+      m.beatPulse01 = Math.max(0, m.beatPulse01 - dt * 3.8);
+      m.breathCd -= dt;
+      if (m.breathCd <= 0 && m.phase !== 'withdraw') {
+        m.breathCd = 0.92;
+        arenaAudio.play('maul_breath', 0, m.phase === 'choke' ? 1 : 2);
+      }
+
+      if (m.phase === 'overpower' && m.phaseTime >= 0.55) {
+        m.phase = 'choke';
+        m.phaseTime = 0;
+        m.beatIdx = 0;
+        arenaAudio.play('stealth_choke', 0, 0);
+        this.demo2Director.applyPlayerDamageWithFloor(10, 9);
+      } else if (m.phase === 'choke') {
+        if (m.beatIdx === 0 && m.phaseTime >= 0.35) {
+          m.beatIdx = 1;
+          m.beatPulse01 = 0.7;
+          this.triggerControllerRumble(0.55, 0.35, 90);
+        }
+        if (m.phaseTime >= 0.80) {
+          m.phase = 'pound';
+          m.phaseTime = 0;
+          m.beatIdx = 0;
+        }
+      } else if (m.phase === 'pound') {
+        const beats = [0.22, 0.56];
+        while (m.beatIdx < beats.length && m.phaseTime >= beats[m.beatIdx]) {
+          m.beatIdx++;
+          m.beatPulse01 = 1.0;
+          arenaAudio.play('head_bash', 0, 1);
+          this.demo2Director.applyPlayerDamageWithFloor(16, 9);
+          this.player.addCameraJolt(0.12, (m.beatIdx % 2 === 0 ? -1 : 1) * 0.05, 0.55, 0.52);
+          this._hitJoltPitch = -0.12;
+          this._hitJoltRoll = (m.beatIdx % 2 === 0 ? -1 : 1) * 0.08;
+          this.addCameraSplatter(0.32);
+          this.triggerControllerRumble(0.95, 0.42, 130);
+        }
+        if (m.phaseTime >= 0.82) {
+          m.phase = 'blade_torture';
+          m.phaseTime = 0;
+          m.beatIdx = 0;
+        }
+      } else if (m.phase === 'blade_torture') {
+        const beats = [0.15, 0.42, 0.70];
+        while (m.beatIdx < beats.length && m.phaseTime >= beats[m.beatIdx]) {
+          m.beatIdx++;
+          m.beatPulse01 = 1.0;
+          arenaAudio.play('maul_claw', 0, m.beatIdx);
+          this.demo2Director.applyPlayerDamageWithFloor(14, 9);
+          this.player.addCameraJolt(0.08, (m.beatIdx % 2 === 0 ? -1 : 1) * 0.06, 0.48, 0.45);
+          this._hitJoltRoll = (m.beatIdx % 2 === 0 ? -1 : 1) * 0.11;
+          this.addCameraSplatter(0.40);
+          this.fpsWeaponView?.addHandBlood(0.32);
+          this.triggerControllerRumble(0.75, 0.55, 110);
+        }
+        if (m.phaseTime >= 0.92) {
+          m.phase = 'withdraw';
+          m.phaseTime = 0;
+          m.beatIdx = 0;
+          arenaAudio.play('maul_breath', 0, 2);
+        }
+      } else if (m.phase === 'withdraw' && m.phaseTime >= 0.62) {
+        this.endWalkerMaul();
+        return;
+      }
+
+      const backOff =
+        m.phase === 'withdraw' ? THREE.MathUtils.smoothstep(m.phaseTime, 0, 0.6) * 0.72 : 0;
+      const dx = m.walkerX - m.playerX;
+      const dz = m.walkerZ - m.playerZ;
+      const dl = Math.hypot(dx, dz) || 1;
+      this.zombies?.setWalkerMaulState?.(m.key, {
+        active: true,
+        subPhase: m.phase,
+        phaseTime: m.phaseTime,
+        comboVariant: m.variant,
+        beatPulse01: m.beatPulse01,
+        worldX: m.playerX + (dx / dl) * (0.64 + backOff),
+        worldY: m.playerY,
+        worldZ: m.playerZ + (dz / dl) * (0.64 + backOff),
+        facingYaw: m.facingYaw,
+      });
+      return;
+    }
+
+    // Check Shadow Walker overpower trigger when player is grounded & free
+    if (
+      !this.demo2Director?.isStarted() ||
+      this.demo2Director.isGameOver() ||
+      this._stompState.active ||
+      this._airStomp.active ||
+      this._flingCamPan.active ||
+      this._hijackState.active ||
+      this.vehicles?.getActiveVehicle() ||
+      this.elapsedSec < m.cooldownUntil
+    ) {
+      return;
+    }
+    const pSt = this.player.getState();
+    if (!pSt.isGrounded) return;
+    const attacker = this.zombies?.findClosestWalkerAttacker?.(
+      this._playerPos.x,
+      this._playerPos.y,
+      this._playerPos.z,
+      1.68,
+    );
+    if (attacker && (attacker.isAttacking || attacker.dist <= 1.32)) {
+      this.startWalkerMaul(attacker.key);
+    }
   }
 
   private startExecutionGrab(t: NonNullable<ReturnType<WallRunEngine['findExecutionTarget']>>): void {
@@ -4074,7 +4421,15 @@ export class WallRunEngine {
       } else if (s.phase === 'bash') {
         s.holdSec += dt;
         if (!meleeHeld) {
-          // Released early -> push into floor, NO stomp, NO kill!
+          // Released early -> push into floor, NO stomp, NO kill; shooter may concede (1K)!
+          if (
+            s.kind === 'shooter' &&
+            s.beatsDone >= 1 &&
+            this.findMeleeVictimPos(s.key, 'shooter')
+          ) {
+            const exitPt = this.computeConcedeExitPoint(s.x, s.z);
+            this.shooters?.triggerBashConcede(s.key, exitPt.x, exitPt.z);
+          }
           this.endExecutionCleanly();
         } else if (s.holdSec >= 3.0) {
           if (!s.lethalDone) this.doStompFinisher();
@@ -5160,7 +5515,7 @@ export class WallRunEngine {
                   if (!bt) {
                     this.tryTriggerContextualMelee();
                   } else if (bt.dist <= 1.80) {
-                    this.startExecutionGrab(bt);
+                    this.tryStartExecutionGrab(bt);
                   } else {
                     // Past ~1.8 m hard cap: GRAB FOR AIR!
                     this.startGrabAir();
@@ -5168,7 +5523,7 @@ export class WallRunEngine {
                 } else if (!this._rsHoldPendingBash && this._rsHoldSec >= 0.14) {
                   const bt = this.findExecutionTarget(2.55);
                   if (bt) {
-                    if (bt.dist <= 1.80) this.startExecutionGrab(bt);
+                    if (bt.dist <= 1.80) this.tryStartExecutionGrab(bt);
                     else this.startGrabAir();
                   }
                 }
@@ -5331,6 +5686,8 @@ export class WallRunEngine {
 
             // Gravity melee / Execution family: stomp dive, grab/kill loop, splatter fade, lens wipe
             this.updateStomp(dt, meleeHeld, pad);
+            // 1M Walker Mauling: Shadow Walker close-quarters overpower & supine maul
+            this.updateWalkerMaul(dt);
 
             this._hitJoltPitch = THREE.MathUtils.damp(this._hitJoltPitch, 0, 14, dt);
             this._hitJoltRoll = THREE.MathUtils.damp(this._hitJoltRoll, 0, 13, dt);
@@ -5723,6 +6080,7 @@ export class WallRunEngine {
                     ? false
                     : this.economy?.isFactionHostile(faction) ?? false,
               sniperPerches: this.cityscapeMap.sniperPerches,
+              playerExecutingHold: this.isPlayerExecutingHold(),
               onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
               onVehicleHit: (carKey, dmg, hitPt) => this.vehicles?.applyDamage(carKey, dmg, hitPt),
             });
@@ -5821,6 +6179,7 @@ export class WallRunEngine {
                 isAgentAwake: (ag) => this.hotelDirector!.isWorldYAwake(ag.y),
                 isFactionHostile: () => true,
                 sniperPerches: [],
+                playerExecutingHold: this.isPlayerExecutingHold(),
                 onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
                 onVehicleHit: () => {},
               });
@@ -5878,6 +6237,7 @@ export class WallRunEngine {
               sniperPerches: [],
               coverPoints:
                 this.mapId === 'warehouse' ? this.warehouseMap!.coverPoints : undefined,
+              playerExecutingHold: this.isPlayerExecutingHold(),
               onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
               onVehicleHit: () => {},
             });
@@ -6011,6 +6371,7 @@ export class WallRunEngine {
                 isFactionHostile: () => true,
                 sniperPerches: [],
                 coverPoints: this.warehouseWarMap.coverPoints,
+                playerExecutingHold: this.isPlayerExecutingHold(),
                 onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
                 onVehicleHit: () => {},
                 onZombieHit: (zKey, dmg, shooterPos, hitPt) => {
@@ -6331,6 +6692,28 @@ export class WallRunEngine {
           pSt.parkourState === 'wallSlide');
       bi.adsBlend = this.demo2Director ? this.demo2Director.getAdsState().adsBlend : pSt.adsBlend;
       bi.aspect = this.camera.aspect;
+      const curHp = this.demo2Director ? this.demo2Director.getPlayerHealth() : 100;
+      const critTarget = this._walkerMaul.active
+        ? 0.70 + 0.25 * this._walkerMaul.beatPulse01
+        : fightActive && curHp > 0 && curHp <= 26
+          ? THREE.MathUtils.clamp((26 - curHp) / 18, 0, 0.88)
+          : 0;
+      this._criticalPulse01 = THREE.MathUtils.damp(
+        this._criticalPulse01,
+        critTarget,
+        critTarget > this._criticalPulse01 ? 9 : 2.8,
+        dt,
+      );
+      if (fightActive && !this._walkerMaul.active && curHp > 0 && curHp <= 16) {
+        this._criticalBreathCd -= dt;
+        if (this._criticalBreathCd <= 0) {
+          this._criticalBreathCd = 2.4;
+          arenaAudio.play('maul_breath', 0, 1);
+        }
+      } else {
+        this._criticalBreathCd = Math.min(this._criticalBreathCd, 0.4);
+      }
+      bi.criticalPulse01 = this._criticalPulse01;
       this.postBlur.render(this.scene, this.camera, bi);
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -6382,6 +6765,9 @@ export class WallRunEngine {
 
   public respawn(checkpointIndex?: number) {
     resetActiveTraversalState();
+    this.endWalkerMaul();
+    this._criticalPulse01 = 0;
+    this._criticalBreathCd = 0;
     this.postBlur?.resetSignals();
     this.player.respawnAtCheckpoint(checkpointIndex);
   }

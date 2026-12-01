@@ -26,6 +26,8 @@ export interface DemoPostBlurInput {
   adsBlend: number;
   /** Active camera aspect ratio (width / height) */
   aspect: number;
+  /** 1M Walker Mauling critical-state concussion tunnel-vision [0, 1]. */
+  criticalPulse01?: number;
 }
 
 export interface DemoPostBlurDebugState {
@@ -108,6 +110,7 @@ uniform float uRecoilAmt;
 uniform float uAspect;
 uniform float uBlurActive;
 uniform float uTime;
+uniform float uCriticalAmt;
 
 varying vec2 vUv;
 
@@ -159,6 +162,12 @@ void main() {
   // Subtle gritty horror mood pass: soft peripheral vignette + fine film grain (rendered under HUD)
   float vig = mix(1.0, 0.72, smoothstep(0.36, 1.02, dist));
   color *= vig;
+  if (uCriticalAmt > 0.01) {
+    float beat = 0.55 + 0.45 * sin(uTime * 5.2);
+    float critVig = mix(1.0, 0.16, smoothstep(0.20, 0.72, dist) * clamp(uCriticalAmt, 0.0, 1.0) * (0.76 + 0.24 * beat));
+    color *= critVig;
+    color = mix(color, color * vec3(1.18, 0.44, 0.40), smoothstep(0.28, 0.85, dist) * uCriticalAmt * 0.42);
+  }
   float g = hashGrain(gl_FragCoord.xy + vec2(fract(uTime * 17.3) * 193.0, fract(uTime * 29.1) * 241.0)) - 0.5;
   color = max(vec3(0.0), color + g * 0.014);
 
@@ -483,6 +492,7 @@ export class DemoPostBlur {
         uAspect: { value: this.fullW / this.fullH },
         uBlurActive: { value: 0 },
         uTime: { value: 0 },
+        uCriticalAmt: { value: 0 },
       },
       depthTest: false,
       depthWrite: false,
@@ -565,6 +575,7 @@ export class DemoPostBlur {
     cu.uAspect.value = input.aspect > 0.01 ? input.aspect : this.fullW / this.fullH;
     cu.uBlurActive.value = passesActive ? 1.0 : 0.0;
     cu.uTime.value = this.grainClockSec;
+    cu.uCriticalAmt.value = THREE.MathUtils.clamp(input.criticalPulse01 ?? 0, 0, 1);
 
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.compositeScene, this.orthoCam);

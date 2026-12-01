@@ -51,6 +51,7 @@ export interface ShadowWalkerVisualData {
   leftForearmMesh: THREE.Mesh;
   rightForearmMesh: THREE.Mesh;
   collarMesh: THREE.Mesh;
+  implantedBlades: THREE.Mesh[];
 }
 
 export interface ZombieLimbRig {
@@ -1032,6 +1033,7 @@ export interface ZombieSkinAssets {
     walkerFingerProx: THREE.BufferGeometry;
     walkerFingerDist: THREE.BufferGeometry;
     walkerEye: THREE.BufferGeometry;
+    walkerBlade: THREE.BufferGeometry;
   };
   variants: Array<{
     skinMat: THREE.MeshStandardMaterial;
@@ -1327,6 +1329,15 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       roundCorners: 0.24,
     }),
     walkerEye: new THREE.SphereGeometry(0.0135, 8, 6),
+    walkerBlade: makeSculptedBox(0.011, 0.275, 0.036, {
+      topScaleX: 0.92,
+      topScaleZ: 1.0,
+      botScaleX: 0.12,
+      botScaleZ: 0.06,
+      aoTop: 0.62,
+      aoBot: 0.22,
+      roundCorners: 0.12,
+    }),
   };
 
   geos.bloodPool.rotateX(-Math.PI * 0.5);
@@ -1686,6 +1697,7 @@ export function buildZombieVisualRig(
   const microRot = () => (rand() - 0.5) * 0.085;
 
   const walkerMatSwaps: ShadowWalkerMatSwap[] = [];
+  const implantedBlades: THREE.Mesh[] = [];
   const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow = castShadow) => {
     let activeMat = mat;
     if (isShadowWalker) {
@@ -1979,6 +1991,22 @@ export function buildZombieVisualRig(
       });
 
       walkerHand = { handPivot, fingers };
+
+      // 1M CREATURE LAW: weapons implanted directly into walker forearms and hands (pitch-black, inseparable while shadow walker lives)
+      const forearmBlade = new THREE.Mesh(assets.geos.walkerBlade, assets.walkerBlackMat);
+      forearmBlade.position.set(side * 0.026, -0.24, -0.024);
+      forearmBlade.rotation.set(0.16, side * 0.14, side * -0.08);
+      forearmBlade.castShadow = castShadow;
+      elbowPivot.add(forearmBlade);
+      implantedBlades.push(forearmBlade);
+
+      const palmBlade = new THREE.Mesh(assets.geos.walkerBlade, assets.walkerBlackMat);
+      palmBlade.scale.set(0.86, 0.84, 0.86);
+      palmBlade.position.set(0, -0.108, 0.028);
+      palmBlade.rotation.set(0.32, 0, side * 0.06);
+      palmBlade.castShadow = castShadow;
+      handPivot.add(palmBlade);
+      implantedBlades.push(palmBlade);
     } else {
       const handMesh = mk(assets.geos.hand, vm.skinMat, false);
       handMesh.position.set(0, -0.29, 0.01);
@@ -2125,6 +2153,7 @@ export function buildZombieVisualRig(
       leftForearmMesh: leftArm.forearmMesh,
       rightForearmMesh: rightArm.forearmMesh,
       collarMesh,
+      implantedBlades,
     };
   }
 

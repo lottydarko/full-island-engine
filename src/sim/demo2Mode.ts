@@ -1143,6 +1143,19 @@ export class Demo2Director {
     this.host.onDamageTaken?.(amount, this.health);
   }
 
+  /** 1M Walker Mauling damage: lethal-looking punishment that floors at a critical sliver and never kills. */
+  applyPlayerDamageWithFloor(amount: number, floorHp = 9): number {
+    if (!this.started || this.phase === 'gameover' || amount <= 0) return this.health;
+    const prev = this.health;
+    if (prev > floorHp) {
+      this.health = Math.max(floorHp, prev - amount);
+    }
+    this.timeSinceDamageSec = 0;
+    this.lastActionAt = this.elapsed;
+    this.host.onDamageTaken?.(Math.max(0, prev - this.health), this.health);
+    return this.health;
+  }
+
   getPlayerHealth(): number {
     return this.health;
   }
@@ -1897,7 +1910,7 @@ export class Demo2Director {
       for (let i = 0; i < shooters.agents.length; i++) {
         const sh = shooters.agents[i];
         if (sh.id < minShooterId) minShooterId = sh.id;
-        if (sh.alive && !sh.dying) {
+        if (sh.alive && !sh.dying && sh.concedePhase === 'none') {
           aliveShooters++;
         } else if (!sh.alive && !this.countedDeadShooters.has(sh.id)) {
           this.countedDeadShooters.add(sh.id);

@@ -48,7 +48,9 @@ export type ArenaSoundKind =
   | 'head_bash'
   | 'knife_stab'
   | 'knife_slash'
-  | 'stealth_choke';
+  | 'stealth_choke'
+  | 'maul_breath'
+  | 'maul_claw';
 
 export type GunshotAudioProfile =
   | 'service_carbine'
@@ -987,6 +989,17 @@ class ArenaAudioEngine {
       case 'stealth_choke':
         this.playMeleeNoise(0.18, 'lowpass', 540, 180, 0.32, 1.2, 0);
         this.playMeleeThud(76, 32, 0.22, 0.34, 'sine', 0.14);
+        break;
+      case 'maul_breath':
+        // 1M Critical ragged gasping inhale + wet wheeze exhale (variant scales severity)
+        this.playMeleeNoise(0.32, 'bandpass', 680 - Math.min(240, variant * 60), 320, 0.26, 2.4, 0);
+        this.playMeleeNoise(0.28, 'lowpass', 420, 190, 0.20, 1.5, 0.30);
+        this.playMeleeThud(58, 42, 0.16, 0.22, 'sine', 0.04);
+        break;
+      case 'maul_claw':
+        // 1M Obsidian-blade slash/pierce screech + flesh impact
+        this.playMeleeNoise(0.095, 'bandpass', 4200, 1650, 0.62, 3.0, 0);
+        this.playMeleeThud(140, 48, 0.14, 0.68, 'triangle', 0.01);
         break;
     }
   }
