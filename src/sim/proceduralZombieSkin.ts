@@ -18,6 +18,41 @@ export const SKIN_BOOT_H = 0.09;
 export const SKIN_HIP_HALF_W = 0.098;
 export const SKIN_STAND_HIP_Y = SKIN_THIGH_L + SKIN_SHIN_L + SKIN_BOOT_H; // 0.87 m exact
 
+export interface ShadowWalkerFingerRig {
+  proxPivot: THREE.Group;
+  distPivot: THREE.Group;
+  phase: number;
+  freq: number;
+  baseSplayZ: number;
+  isThumb: boolean;
+}
+
+export interface ShadowWalkerHandRig {
+  handPivot: THREE.Group;
+  fingers: ShadowWalkerFingerRig[];
+}
+
+export interface ShadowWalkerMatSwap {
+  mesh: THREE.Mesh;
+  humanMat: THREE.Material;
+  blackMat: THREE.Material;
+}
+
+export interface ShadowWalkerVisualData {
+  matSwaps: ShadowWalkerMatSwap[];
+  eyeGroup: THREE.Group;
+  leftEye: THREE.Mesh;
+  rightEye: THREE.Mesh;
+  eyeGlow: THREE.Sprite;
+  leftHand: ShadowWalkerHandRig;
+  rightHand: ShadowWalkerHandRig;
+  leftUpperArmMesh: THREE.Mesh;
+  rightUpperArmMesh: THREE.Mesh;
+  leftForearmMesh: THREE.Mesh;
+  rightForearmMesh: THREE.Mesh;
+  collarMesh: THREE.Mesh;
+}
+
 export interface ZombieLimbRig {
   rig: THREE.Group;
   pelvisPivot: THREE.Group;
@@ -46,6 +81,7 @@ export interface ZombieLimbRig {
   armAsymL: number;
   armAsymR: number;
   dragArmSide: -1 | 0 | 1;
+  walker?: ShadowWalkerVisualData;
 }
 
 interface VariantPalette {
@@ -853,6 +889,25 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createWalkerEyeGlowTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const [canvas, ctx] = makeCanvas(size, size);
+  if (ctx) {
+    const c = size * 0.5;
+    const grad = ctx.createRadialGradient(c, c, 1, c, c, c - 1);
+    grad.addColorStop(0.0, 'rgba(255, 42, 34, 0.96)');
+    grad.addColorStop(0.24, 'rgba(215, 16, 16, 0.68)');
+    grad.addColorStop(0.55, 'rgba(135, 6, 8, 0.24)');
+    grad.addColorStop(1.0, 'rgba(80, 0, 0, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Builds a tapered box with organic beveling & baked crevice vertex-AO
  * so body parts read as sculpted anatomy/garments rather than crisp Lego cubes.
@@ -974,6 +1029,9 @@ export interface ZombieSkinAssets {
     coatTailSide: THREE.BufferGeometry;
     coatTailFront: THREE.BufferGeometry;
     scarfTail: THREE.BufferGeometry;
+    walkerFingerProx: THREE.BufferGeometry;
+    walkerFingerDist: THREE.BufferGeometry;
+    walkerEye: THREE.BufferGeometry;
   };
   variants: Array<{
     skinMat: THREE.MeshStandardMaterial;
@@ -990,6 +1048,10 @@ export interface ZombieSkinAssets {
   bloodPoolMat: THREE.MeshStandardMaterial;
   bloodDropMat: THREE.MeshStandardMaterial;
   contactShadowMat: THREE.MeshBasicMaterial;
+  walkerBlackMat: THREE.MeshBasicMaterial;
+  walkerBlackDoubleMat: THREE.MeshBasicMaterial;
+  walkerEyeMat: THREE.MeshBasicMaterial;
+  walkerEyeGlowMat: THREE.SpriteMaterial;
   dispose: () => void;
 }
 
@@ -1249,6 +1311,22 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
       g.computeVertexNormals();
       return g;
     })(),
+    walkerFingerProx: makeSculptedBox(0.0135, 0.056, 0.0135, {
+      topScaleX: 1.04,
+      botScaleX: 0.78,
+      aoTop: 0.72,
+      aoBot: 0.56,
+      roundCorners: 0.22,
+    }),
+    walkerFingerDist: makeSculptedBox(0.011, 0.046, 0.011, {
+      topScaleX: 0.95,
+      botScaleX: 0.48,
+      botScaleZ: 0.52,
+      aoTop: 0.65,
+      aoBot: 0.42,
+      roundCorners: 0.24,
+    }),
+    walkerEye: new THREE.SphereGeometry(0.0135, 8, 6),
   };
 
   geos.bloodPool.rotateX(-Math.PI * 0.5);
@@ -1267,7 +1345,8 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
 
   const woundTex = createWoundDecalTexture();
   const shadowTex = createContactShadowTexture();
-  const texturesToDispose: THREE.Texture[] = [woundTex, shadowTex];
+  const walkerEyeGlowTex = createWalkerEyeGlowTexture();
+  const texturesToDispose: THREE.Texture[] = [woundTex, shadowTex, walkerEyeGlowTex];
   const materialsToDispose: THREE.Material[] = [];
 
   const variants = ZOMBIE_VARIANTS.map((v) => {
@@ -1503,7 +1582,43 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
     polygonOffsetUnits: -1,
   });
 
-  materialsToDispose.push(beltMat, woundDecalMat, bloodPoolMat, bloodDropMat, contactShadowMat);
+  // Shadow Walker shared light-eating #000000 unlit materials & red coal eyes
+  const walkerBlackMat = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    fog: false,
+  });
+  const walkerBlackDoubleMat = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    side: THREE.DoubleSide,
+    fog: false,
+  });
+  const walkerEyeMat = new THREE.MeshBasicMaterial({
+    color: 0xff1a1a,
+    toneMapped: false,
+    fog: false,
+  });
+  const walkerEyeGlowMat = new THREE.SpriteMaterial({
+    map: walkerEyeGlowTex,
+    color: 0xff1a1a,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    toneMapped: false,
+    fog: false,
+  });
+
+  materialsToDispose.push(
+    beltMat,
+    woundDecalMat,
+    bloodPoolMat,
+    bloodDropMat,
+    contactShadowMat,
+    walkerBlackMat,
+    walkerBlackDoubleMat,
+    walkerEyeMat,
+    walkerEyeGlowMat,
+  );
   const allGeos = Object.values(geos);
 
   return {
@@ -1515,6 +1630,10 @@ export function createZombieSkinAssets(): ZombieSkinAssets {
     bloodPoolMat,
     bloodDropMat,
     contactShadowMat,
+    walkerBlackMat,
+    walkerBlackDoubleMat,
+    walkerEyeMat,
+    walkerEyeGlowMat,
     dispose: () => {
       for (const g of allGeos) g.dispose();
       for (const m of materialsToDispose) m.dispose();
@@ -1534,6 +1653,7 @@ export function buildZombieVisualRig(
   castShadow: boolean,
   isSprinter: boolean,
   variantIndexOverride?: number,
+  isShadowWalker = false,
 ): ZombieLimbRig {
   const variantIndex =
     variantIndexOverride !== undefined
@@ -1544,21 +1664,43 @@ export function buildZombieVisualRig(
   const tornSleeveSide: -1 | 0 | 1 = rand() < 0.42 ? -1 : rand() < 0.78 ? 1 : 0;
   const shoulderDroopSide: -1 | 1 = rand() < 0.5 ? -1 : 1;
   // 4 distinct head silhouettes: 0 = hood, 1 = beanie, 2 = matted hair, 3 = bare skull
+  // Shadow walkers use bare skull or matted hair only so the revolving head & neck stalk read clearly
   const headRoll = rand();
-  const headStyle: 'hood' | 'beanie' | 'hair' | 'bare' =
-    headRoll < 0.28 ? 'hood' : headRoll < 0.52 ? 'beanie' : headRoll < 0.80 ? 'hair' : 'bare';
+  const headStyle: 'hood' | 'beanie' | 'hair' | 'bare' = isShadowWalker
+    ? headRoll < 0.22
+      ? 'hair'
+      : 'bare'
+    : headRoll < 0.28
+      ? 'hood'
+      : headRoll < 0.52
+        ? 'beanie'
+        : headRoll < 0.80
+          ? 'hair'
+          : 'bare';
 
-  const hasFrontFlap = rand() < 0.85;
-  const hasSideFlap = rand() < 0.70;
+  const hasFrontFlap = isShadowWalker ? false : rand() < 0.85;
+  const hasSideFlap = isShadowWalker ? false : rand() < 0.70;
   const armAsymL = (rand() - 0.5) * 0.24;
   const armAsymR = (rand() - 0.5) * 0.24;
   const dragArmSide: -1 | 0 | 1 = rand() < 0.36 ? -1 : rand() < 0.72 ? 1 : 0;
   const microRot = () => (rand() - 0.5) * 0.085;
 
+  const walkerMatSwaps: ShadowWalkerMatSwap[] = [];
   const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow = castShadow) => {
-    const m = new THREE.Mesh(geo, mat);
+    let activeMat = mat;
+    if (isShadowWalker) {
+      const blackMat =
+        mat.side === THREE.DoubleSide ? assets.walkerBlackDoubleMat : assets.walkerBlackMat;
+      activeMat = blackMat;
+    }
+    const m = new THREE.Mesh(geo, activeMat);
     m.castShadow = shadow;
-    m.receiveShadow = true;
+    m.receiveShadow = !isShadowWalker;
+    if (isShadowWalker) {
+      const blackMat =
+        mat.side === THREE.DoubleSide ? assets.walkerBlackDoubleMat : assets.walkerBlackMat;
+      walkerMatSwaps.push({ mesh: m, humanMat: mat, blackMat });
+    }
     return m;
   };
 
@@ -1713,19 +1855,23 @@ export function buildZombieVisualRig(
 
   const buildArm = (side: -1 | 1) => {
     const isDrooped = side === shoulderDroopSide;
-    const isTornSleeve = side === tornSleeveSide;
+    const isTornSleeve = isShadowWalker ? true : side === tornSleeveSide;
 
     const shoulderPivot = new THREE.Group();
-    const shX = side * (0.192 * torsoWidthScale);
+    const shX = isShadowWalker
+      ? side * 0.128
+      : side * (0.192 * torsoWidthScale);
     const shY = 0.445 - (isDrooped ? 0.032 : 0.0);
     const shZ = 0.032 + (isDrooped ? 0.018 : -0.006);
     shoulderPivot.position.set(shX, shY, shZ);
     spinePivot.add(shoulderPivot);
 
+    let upperArmMesh: THREE.Mesh;
     if (isTornSleeve) {
       const sleeveStub = mk(assets.geos.tornSleeveStub, vm.jacketMat);
       sleeveStub.position.set(0, -0.082, 0);
       sleeveStub.rotation.y = microRot();
+      if (isShadowWalker) sleeveStub.visible = false;
       shoulderPivot.add(sleeveStub);
 
       const bareUpper = mk(assets.geos.upperArm, vm.skinMat);
@@ -1733,16 +1879,20 @@ export function buildZombieVisualRig(
       bareUpper.scale.set(0.86, 1.0, 0.86);
       bareUpper.rotation.y = microRot();
       shoulderPivot.add(bareUpper);
+      upperArmMesh = bareUpper;
 
-      const sleeveFlap = mk(assets.geos.clothFlapShort, vm.jacketDoubleMat, false);
-      sleeveFlap.position.set(side * 0.038, -0.185, 0.015);
-      sleeveFlap.rotation.set(0.12, side * 1.1, side * -0.22);
-      shoulderPivot.add(sleeveFlap);
+      if (!isShadowWalker) {
+        const sleeveFlap = mk(assets.geos.clothFlapShort, vm.jacketDoubleMat, false);
+        sleeveFlap.position.set(side * 0.038, -0.185, 0.015);
+        sleeveFlap.rotation.set(0.12, side * 1.1, side * -0.22);
+        shoulderPivot.add(sleeveFlap);
+      }
     } else {
-      const upperArmMesh = mk(assets.geos.upperArm, vm.jacketMat);
-      upperArmMesh.position.set(0, -0.148, 0);
-      upperArmMesh.rotation.y = microRot();
-      shoulderPivot.add(upperArmMesh);
+      const uMesh = mk(assets.geos.upperArm, vm.jacketMat);
+      uMesh.position.set(0, -0.148, 0);
+      uMesh.rotation.y = microRot();
+      shoulderPivot.add(uMesh);
+      upperArmMesh = uMesh;
     }
 
     const elbowPivot = new THREE.Group();
@@ -1755,17 +1905,93 @@ export function buildZombieVisualRig(
     forearmMesh.rotation.y = microRot();
     elbowPivot.add(forearmMesh);
 
-    const handMesh = mk(assets.geos.hand, vm.skinMat, false);
-    handMesh.position.set(0, -0.29, 0.01);
-    handMesh.rotation.x = -0.12;
-    elbowPivot.add(handMesh);
+    let walkerHand: ShadowWalkerHandRig | undefined;
+    if (isShadowWalker) {
+      const handPivot = new THREE.Group();
+      handPivot.position.set(0, -0.318, 0.014);
+      handPivot.rotation.x = -0.30;
+      elbowPivot.add(handPivot);
 
-    const clawMesh = mk(assets.geos.clawFingers, vm.skinMat, false);
-    clawMesh.position.set(0, -0.344, 0.024);
-    clawMesh.rotation.x = -0.48;
-    elbowPivot.add(clawMesh);
+      const handMesh = mk(assets.geos.hand, vm.skinMat, false);
+      handMesh.position.set(0, 0.022, -0.004);
+      handMesh.scale.set(0.76, 1.06, 0.66);
+      handPivot.add(handMesh);
 
-    return { shoulderPivot, elbowPivot };
+      const fingers: ShadowWalkerFingerRig[] = [];
+      // 4 long spindly fingers + 1 opposable thumb, each with base + mid pivots
+      const fingerOffsetsX = [-0.0195, -0.0065, 0.0065, 0.0195];
+      const fingerLenMuls = [0.96, 1.10, 1.02, 0.84];
+      for (let f = 0; f < 4; f++) {
+        const fx = fingerOffsetsX[f] * (side < 0 ? -1 : 1);
+        const lenMul = fingerLenMuls[f];
+        const proxPivot = new THREE.Group();
+        proxPivot.position.set(fx, -0.022, 0.002);
+        handPivot.add(proxPivot);
+
+        const proxMesh = mk(assets.geos.walkerFingerProx, vm.skinMat, false);
+        proxMesh.position.set(0, -0.028 * lenMul, 0);
+        proxMesh.scale.set(1, lenMul, 1);
+        proxPivot.add(proxMesh);
+
+        const distPivot = new THREE.Group();
+        distPivot.position.set(0, -0.054 * lenMul, 0);
+        proxPivot.add(distPivot);
+
+        const distMesh = mk(assets.geos.walkerFingerDist, vm.skinMat, false);
+        distMesh.position.set(0, -0.023 * lenMul, 0);
+        distMesh.scale.set(1, lenMul, 1);
+        distPivot.add(distMesh);
+
+        fingers.push({
+          proxPivot,
+          distPivot,
+          phase: rand() * Math.PI * 2,
+          freq: 5.4 + rand() * 5.8,
+          baseSplayZ: (f - 1.5) * 0.09 * (side < 0 ? -1 : 1),
+          isThumb: false,
+        });
+      }
+
+      // Opposable thumb
+      const thumbProx = new THREE.Group();
+      thumbProx.position.set(-side * 0.025, 0.004, 0.010);
+      handPivot.add(thumbProx);
+      const thumbProxMesh = mk(assets.geos.walkerFingerProx, vm.skinMat, false);
+      thumbProxMesh.position.set(0, -0.020, 0);
+      thumbProxMesh.scale.set(1.05, 0.72, 1.05);
+      thumbProx.add(thumbProxMesh);
+
+      const thumbDist = new THREE.Group();
+      thumbDist.position.set(0, -0.038, 0);
+      thumbProx.add(thumbDist);
+      const thumbDistMesh = mk(assets.geos.walkerFingerDist, vm.skinMat, false);
+      thumbDistMesh.position.set(0, -0.016, 0);
+      thumbDistMesh.scale.set(1.0, 0.70, 1.0);
+      thumbDist.add(thumbDistMesh);
+
+      fingers.push({
+        proxPivot: thumbProx,
+        distPivot: thumbDist,
+        phase: rand() * Math.PI * 2,
+        freq: 4.8 + rand() * 4.5,
+        baseSplayZ: -side * 0.42,
+        isThumb: true,
+      });
+
+      walkerHand = { handPivot, fingers };
+    } else {
+      const handMesh = mk(assets.geos.hand, vm.skinMat, false);
+      handMesh.position.set(0, -0.29, 0.01);
+      handMesh.rotation.x = -0.12;
+      elbowPivot.add(handMesh);
+
+      const clawMesh = mk(assets.geos.clawFingers, vm.skinMat, false);
+      clawMesh.position.set(0, -0.344, 0.024);
+      clawMesh.rotation.x = -0.48;
+      elbowPivot.add(clawMesh);
+    }
+
+    return { shoulderPivot, elbowPivot, upperArmMesh, forearmMesh, walkerHand };
   };
 
   const leftArm = buildArm(-1);
@@ -1829,13 +2055,77 @@ export function buildZombieVisualRig(
     headPivot.add(beanie);
   } else if (headStyle === 'hair') {
     const hair = mk(assets.geos.hairCap, vm.hairMat, false);
-    hair.position.set(0, 0.182, -0.012);
+    if (isShadowWalker) {
+      hair.scale.set(0.92, 0.22, 0.92);
+      hair.position.set(0, 0.160, -0.010);
+    } else {
+      hair.position.set(0, 0.182, -0.012);
+    }
     headPivot.add(hair);
 
     const strands = mk(assets.geos.hairStrands, vm.hairMat, false);
     strands.position.set(0, 0.135, -0.092);
     strands.rotation.x = 0.12;
     headPivot.add(strands);
+  }
+
+  let walkerData: ShadowWalkerVisualData | undefined;
+  if (isShadowWalker && leftArm.walkerHand && rightArm.walkerHand) {
+    // Slim bulky parka/coat tails & back hump; pinched waist under starved ribcage and narrow pelvis
+    backHumpMesh.scale.set(0.42, 0.58, 0.32);
+    lowerTorsoMesh.scale.set(0.50, 1.08, 0.54);
+    upperTorsoMesh.scale.set(0.78, 1.06, 0.68);
+    pelvisMesh.scale.set(0.60, 0.90, 0.66);
+    beltMesh.scale.set(0.58, 0.82, 0.64);
+    shirtMesh.position.set(0, 0.27, 0.068);
+    woundDecal.position.set(0.02, 0.31, 0.084);
+    jawMesh.scale.set(0.84, 1.04, 0.90);
+    neckMesh.scale.set(0.62, 1.42, 0.62);
+    neckMesh.position.set(0, 0.538, 0.048);
+    headPivot.position.set(0, 0.598, 0.068);
+    coatBackPivot.visible = false;
+    coatLeftPivot.visible = false;
+    coatRightPivot.visible = false;
+    coatFrontLeftPivot.visible = false;
+    coatFrontRightPivot.visible = false;
+    scarfPivot.visible = false;
+
+    // Two coal-red eyes + ONE shared additive glow sprite inside an eye group (no PointLight)
+    const eyeGroup = new THREE.Group();
+    eyeGroup.name = 'ShadowWalkerEyes';
+    headPivot.add(eyeGroup);
+
+    const makeEye = (x: number) => {
+      const eyeMesh = new THREE.Mesh(assets.geos.walkerEye, assets.walkerEyeMat);
+      eyeMesh.position.set(x, 0.115, 0.089);
+      eyeMesh.castShadow = false;
+      eyeMesh.receiveShadow = false;
+      eyeGroup.add(eyeMesh);
+      return eyeMesh;
+    };
+    const leftEye = makeEye(-0.034);
+    const rightEye = makeEye(0.034);
+
+    const eyeGlow = new THREE.Sprite(assets.walkerEyeGlowMat);
+    eyeGlow.position.set(0, 0.115, 0.095);
+    eyeGlow.scale.set(0.16, 0.10, 1);
+    eyeGlow.renderOrder = 4;
+    eyeGroup.add(eyeGlow);
+
+    walkerData = {
+      matSwaps: walkerMatSwaps,
+      eyeGroup,
+      leftEye,
+      rightEye,
+      eyeGlow,
+      leftHand: leftArm.walkerHand,
+      rightHand: rightArm.walkerHand,
+      leftUpperArmMesh: leftArm.upperArmMesh,
+      rightUpperArmMesh: rightArm.upperArmMesh,
+      leftForearmMesh: leftArm.forearmMesh,
+      rightForearmMesh: rightArm.forearmMesh,
+      collarMesh,
+    };
   }
 
   const bloodPool = new THREE.Mesh(assets.geos.bloodPool, assets.bloodPoolMat);
@@ -1876,5 +2166,6 @@ export function buildZombieVisualRig(
     armAsymL,
     armAsymR,
     dragArmSide,
+    walker: walkerData,
   };
 }

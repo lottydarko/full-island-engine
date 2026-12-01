@@ -100,6 +100,7 @@ export interface ZombieAgent {
   isSprinter: boolean;
   isCrawler: boolean;
   isJuggernaut?: boolean;
+  isShadowWalker?: boolean;
   key?: string;
   rayTarget?: FpsRayTarget;
   detectRadius: number;
@@ -161,6 +162,8 @@ export interface ZombiePlayerContext {
   foreignCorpses?: readonly ForeignCorpseProjectile[];
   /** Fired once per foreign corpse that bowls a living agent of this system down. */
   onForeignCorpseHit?: (corpseKey: string) => void;
+  /** Optional horror darkness sight ceiling (meters): shorter in total dark, extends when player shines flashlight or smokes. */
+  darkSightMaxM?: number;
 }
 
 export interface ZombieCivilianTarget {
@@ -176,6 +179,10 @@ export interface ZombieSpawnOptions {
   isSprinter?: boolean;
   /** Boss-class oversized Juggernaut freakazoid zombie built on the existing rig */
   isJuggernaut?: boolean;
+  /** Light-eating Shadow Walker class built on the existing procedural rig */
+  isShadowWalker?: boolean;
+  /** Optional initial/locked locomotion stance for Shadow Walkers */
+  walkerStance?: 'stand' | 'walk' | 'crawl';
   detectRadius?: number;
   /** Spawn already hunting the player (demo waves). */
   alerted?: boolean;
@@ -238,6 +245,8 @@ export interface ZombieSystemHandles {
   applyBlastReaction?: (agentKey: string, dirX: number, dirZ: number, power01: number) => void;
   /** Clear all living & dead agents (e.g. during elevator floor transitions). */
   clearAll?: () => void;
+  /** Seed elevator/noise position into living agents' existing last-known search state. */
+  seedSearchTarget?: (x: number, z: number) => void;
   applyMeleeHit?: (
     agentKey: string,
     damage: number,

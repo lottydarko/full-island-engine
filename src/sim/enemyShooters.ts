@@ -118,6 +118,10 @@ export interface EnemyShooterUpdateCtx {
    *  high-accuracy spectrum shooters perceive the ember glow — see the
    *  perception hook in the update loop. Lit zones never set this. */
   playerEmberVisible?: boolean;
+  /** HORROR LIGHT RISK: true while the player's flashlight is active in the dark. */
+  playerFlashlightVisible?: boolean;
+  /** Optional horror darkness sight ceiling (meters) when player is unlit in darkness. */
+  darkSightMaxM?: number;
 }
 
 export interface EnemyShooterAgent {
@@ -180,6 +184,10 @@ export interface EnemyShooterAgent {
   shield01: number;
   /** Seconds of ember contact remaining (dark-zone cigarette tell). */
   emberContactT: number;
+  /** Elevator bell search target seeded on arrival in horror mode. */
+  bellTargetX: number;
+  bellTargetZ: number;
+  bellTargetT: number;
   /** Bomber cord-pull state: countdown while pulling + pose blend. */
   cordPullT: number;
   cordPull01: number;
@@ -323,6 +331,8 @@ export interface EnemyShooterSystemHandles {
   collectFlyingCorpses: (out: ForeignCorpseProjectile[]) => void;
   /** Cross-system corpse bowling: one of this system's corpses bowled a foreign victim down. */
   registerCorpseChainHit: (corpseKey: string) => void;
+  /** Seed a floor-wide search/last-known point (e.g. elevator arrival bell in horror mode). */
+  seedSearchTarget: (x: number, z: number, durationSec?: number) => void;
   dispose: () => void;
 }
 
@@ -1672,6 +1682,9 @@ export function buildEnemyShooterSystem(
       shieldT: 0,
       shield01: 0,
       emberContactT: 0,
+      bellTargetX: 0,
+      bellTargetZ: 0,
+      bellTargetT: 0,
       cordPullT: 0,
       cordPull01: 0,
       detonated: false,
@@ -2520,9 +2533,15 @@ export function buildEnemyShooterSystem(
       const dist3DP = Math.hypot(distXZP, dyP) || 0.001;
 
       const eyeY = ag.y + 1.52;
+      const sightRangeCap =
+        ag.role === 'sniper'
+          ? 105
+          : ctx.darkSightMaxM !== undefined
+            ? ctx.darkSightMaxM
+            : 36;
       const hasPlayerLOS =
         hostile &&
-        (ag.role === 'sniper' ? dist3DP < 105 : dist3DP < 36) &&
+        dist3DP < sightRangeCap &&
         collisionWorld.hasLineOfSight3D(ag.x, eyeY, ag.z, px, actualEyeY, pz) &&
         !isSniperRayOccludedByExtraTargets(
           ag.x,
@@ -2535,20 +2554,26 @@ export function buildEnemyShooterSystem(
           ctx.extraRayTargets,
         );
 
-      // EMBER TELL (Lotty, Nov 30, 2026): the host flags a smoking player
-      // standing in a dark zone. Only spectrum shooters with the eyes for
-      // it — carefulness > 0.55 or accuracy > 0.65 — perceive the ember,
-      // inside ~17 m and a floor band. Contact holds their noLosT at zero
-      // (they never lose you while you smoke in the dark) and pre-aims
-      // them on the glow (aim-ramp bonus below). It grants NO wall-piercing
-      // shots: firing still needs true LOS. Everyone else notices nothing.
+      // EMBER TELL + FLASHLIGHT RISK (D3): careful / accurate shooters perceive
+      // smoking ember within 17m, and in horror mode flashlight-on with LOS gives
+      // hostiles the same contact lock and aim-ramp bonus.
+      const shooterHasEmberEyes = ag.spec
+        ? ag.spec.carefulness > 0.55 || ag.spec.accuracy > 0.65
+        : ctx.darkSightMaxM !== undefined && ag.skilled;
       if (
         ctx.playerEmberVisible &&
         hostile &&
-        ag.spec &&
-        (ag.spec.carefulness > 0.55 || ag.spec.accuracy > 0.65) &&
+        shooterHasEmberEyes &&
         distXZP < 17 &&
         Math.abs(py - ag.y) < 3.6
+      ) {
+        ag.emberContactT = 1.2;
+      } else if (
+        ctx.playerFlashlightVisible &&
+        hostile &&
+        hasPlayerLOS &&
+        distXZP < 24 &&
+        Math.abs(py - ag.y) < 3.8
       ) {
         ag.emberContactT = 1.2;
       }
@@ -2603,6 +2628,16 @@ export function buildEnemyShooterSystem(
           tgtY = bestZ.y + (bestZ.isJuggernaut ? 1.85 : 1.18);
           tgtZ = bestZ.z;
           has3DLOS = bestZHasLos;
+        }
+      }
+
+      if (ag.bellTargetT > 0) {
+        ag.bellTargetT = Math.max(0, ag.bellTargetT - dt);
+        if (!has3DLOS && !tgtIsZombie) {
+          tgtX = ag.bellTargetX;
+          tgtZ = ag.bellTargetZ;
+          tgtFeetY = ag.y;
+          tgtY = ag.y + 1.48;
         }
       }
 
@@ -2795,7 +2830,18 @@ export function buildEnemyShooterSystem(
       let moveSpeed = 0;
       const vertDist = Math.abs(tgtFeetY - ag.y);
       const isBalconyPost = ctx.holdPostYMin !== undefined && ag.homeY >= ctx.holdPostYMin;
-      const engaged = hostile && (has3DLOS || (distXZ < 28 && (isBalconyPost || vertDist < 3.6)));
+      const darkUnlitGate =
+        ctx.darkSightMaxM !== undefined &&
+        !ctx.playerFlashlightVisible &&
+        !ctx.playerEmberVisible &&
+        ag.emberContactT <= 0 &&
+        ag.bellTargetT <= 0;
+      const engagedDistCap = darkUnlitGate ? Math.min(28, ctx.darkSightMaxM!) : 28;
+      const engaged =
+        hostile &&
+        (has3DLOS ||
+          ag.bellTargetT > 0 ||
+          (distXZ < engagedDistCap && (isBalconyPost || vertDist < 3.6)));
 
       if (has3DLOS) ag.noLosT = 0;
       else ag.noLosT += dt;
@@ -3658,6 +3704,19 @@ export function buildEnemyShooterSystem(
     return spawned;
   };
 
+  const seedSearchTarget = (x: number, z: number, durationSec = 6.0) => {
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (!ag.alive || ag.dying) continue;
+      ag.alerted = true;
+      ag.bellTargetX = x;
+      ag.bellTargetZ = z;
+      ag.bellTargetT = durationSec;
+      ag.noLosT = 0;
+      ag.yaw = Math.atan2(x - ag.x, z - ag.z);
+    }
+  };
+
   return {
     root,
     agents,
@@ -3674,6 +3733,7 @@ export function buildEnemyShooterSystem(
     clearAll,
     collectFlyingCorpses,
     registerCorpseChainHit,
+    seedSearchTarget,
     dispose,
   };
 }

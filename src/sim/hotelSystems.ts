@@ -615,6 +615,12 @@ class QuietHotelAudio {
   }
 }
 
+const sharedElevatorBellAudio = new QuietHotelAudio();
+
+export function playWarehouseElevatorBell(): void {
+  sharedElevatorBellAudio.playElevatorBell();
+}
+
 export function createHotelDirector(
   map: HotelMapData,
   callbacks: HotelDirectorCallbacks,

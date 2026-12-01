@@ -51,13 +51,99 @@ function XboxIcon({ label, color }: { label: string; color: string }) {
   );
 }
 
+const GATE_MAP_LABELS: Record<DemoHudState['mapId'], string> = {
+  warehouse_war: 'СКЛАД · ТРЁХСТОРОННЯЯ ВОЙНА',
+  warehouse_horror: 'ТЁМНЫЙ СКЛАД · ЛИФТ',
+  hotel: 'ГОСТИНИЦА · НОМЕР 101',
+  archive_hall: 'АРХИВ · ЗАЛ',
+  cityscape: 'ГОРОД · РАЙОН',
+  warehouse: 'СКЛАД · АРЕНА',
+  skyscraper: 'БАШНЯ · НЕБОСКРЁБ',
+};
+
 export function DemoOverlay({
   hud,
   onRestart,
+  onExitToMenu,
 }: {
   hud: DemoHudState;
   onRestart: () => void;
+  onExitToMenu: () => void;
 }) {
+  const [gateIndex, setGateIndex] = React.useState(0);
+  const gateIndexRef = React.useRef(0);
+  gateIndexRef.current = gateIndex;
+  const callbacksRef = React.useRef({ onRestart, onExitToMenu });
+  callbacksRef.current = { onRestart, onExitToMenu };
+
+  const isGameoverGate =
+    hud.phase === 'gameover' && hud.mapId !== 'cityscape' && hud.mapId !== 'skyscraper';
+
+  React.useEffect(() => {
+    if (!isGameoverGate) return;
+    setGateIndex(0);
+    gateIndexRef.current = 0;
+
+    const activate = (idx: number) => {
+      if (idx === 0) {
+        callbacksRef.current.onRestart();
+      } else {
+        callbacksRef.current.onExitToMenu();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') {
+        e.preventDefault();
+        setGateIndex((prev) => (prev + 1) % 2);
+      } else if (e.code === 'KeyS' || e.code === 'ArrowDown') {
+        e.preventDefault();
+        setGateIndex((prev) => (prev + 1) % 2);
+      } else if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        activate(gateIndexRef.current);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    // Edge-triggered gamepad polling (initializes pressed states on gate open so held inputs never fire immediately)
+    const initialPad =
+      typeof navigator !== 'undefined' ? (navigator.getGamepads?.()[0] ?? null) : null;
+    let prevUp = Boolean(initialPad?.buttons[12]?.pressed || (initialPad?.axes[1] ?? 0) < -0.55);
+    let prevDown = Boolean(initialPad?.buttons[13]?.pressed || (initialPad?.axes[1] ?? 0) > 0.55);
+    let prevA = Boolean(initialPad?.buttons[0]?.pressed);
+    let rafId = 0;
+    const pollPad = () => {
+      const pad =
+        typeof navigator !== 'undefined' ? (navigator.getGamepads?.()[0] ?? null) : null;
+      if (pad) {
+        const upNow = Boolean(pad.buttons[12]?.pressed || (pad.axes[1] ?? 0) < -0.55);
+        const downNow = Boolean(pad.buttons[13]?.pressed || (pad.axes[1] ?? 0) > 0.55);
+        const aNow = Boolean(pad.buttons[0]?.pressed);
+        if ((upNow && !prevUp) || (downNow && !prevDown)) {
+          setGateIndex((prev) => (prev + 1) % 2);
+        }
+        if (aNow && !prevA) {
+          activate(gateIndexRef.current);
+          return;
+        }
+        prevUp = upNow;
+        prevDown = downNow;
+        prevA = aNow;
+      } else {
+        prevUp = false;
+        prevDown = false;
+        prevA = false;
+      }
+      rafId = window.requestAnimationFrame(pollPad);
+    };
+    rafId = window.requestAnimationFrame(pollPad);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [isGameoverGate]);
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
   const healthColor =
     hud.health <= 25 ? 'bg-red-500' : hud.health <= 50 ? 'bg-amber-400' : 'bg-emerald-400';
@@ -76,7 +162,8 @@ export function DemoOverlay({
   const isCity = hud.mapId === 'cityscape';
   const isHotel = hud.mapId === 'hotel';
   const hotel = isHotel ? hud.hotel : null;
-  const ww = hud.mapId === 'warehouse_war' ? hud.warehouseWar : null;
+  const ww =
+    hud.mapId === 'warehouse_war' || hud.mapId === 'warehouse_horror' ? hud.warehouseWar : null;
   const jugPct =
     ww && ww.juggernautMaxHp > 0
       ? Math.max(0, Math.min(100, (ww.juggernautHp / ww.juggernautMaxHp) * 100))
@@ -650,24 +737,65 @@ export function DemoOverlay({
         </div>
       )}
 
-      {/* GAME OVER (Archive Hall only; Cityscape uses instant respawn) */}
-      {hud.phase === 'gameover' && !isCity && (
-        <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-4 pointer-events-auto">
-          <div className="text-4xl font-bold tracking-[0.35em] text-red-400">ВЫ ПАЛИ</div>
-          <div className="text-sm font-mono-hud tracking-widest text-slate-300">
-            ВОЛНА: {hud.wave}
+      {/* THE BEGINNING GATE (Deliverable C: restart same mode by default; menu only via ВЫЙТИ В МЕНЮ) */}
+      {isGameoverGate && (
+        <div
+          className="absolute inset-0 bg-black/82 flex flex-col items-center justify-center gap-3 pointer-events-auto"
+          data-testid="beginning-gate"
+        >
+          <div className="text-[11px] font-mono-hud tracking-[0.28em] text-[#cbd5e1]/80 uppercase">
+            {GATE_MAP_LABELS[hud.mapId] ?? hud.mapId}
           </div>
-          <button
-            type="button"
-            onClick={onRestart}
-            className="mt-2 px-6 py-2.5 bg-red-600 hover:bg-red-500 text-white text-sm font-semibold tracking-widest shadow-lg transition-colors"
-          >
-            ЕЩЁ РАЗ
-          </button>
-          <div className="flex items-center gap-1.5 text-[11px] font-mono-hud tracking-wider text-slate-400">
-            <span>или кнопка</span>
-            <XboxIcon label="A" color="#22c55e" />
-            <span>на геймпаде</span>
+          <div className="text-4xl font-bold tracking-[0.35em] text-red-400">ВЫ ПАЛИ</div>
+          {ww ? (
+            <div className="text-xs font-mono-hud tracking-[0.22em] text-slate-300">
+              ЭТАЖ 0{ww.floor} · ОСТАЛОСЬ {ww.enemiesRemaining}
+            </div>
+          ) : (
+            <div className="text-xs font-mono-hud tracking-[0.22em] text-slate-300">
+              ВОЛНА {hud.wave}
+            </div>
+          )}
+
+          <div className="mt-3 w-72 flex flex-col gap-2">
+            <button
+              type="button"
+              data-testid="gate-restart"
+              onMouseEnter={() => setGateIndex(0)}
+              onClick={onRestart}
+              className={`w-full px-5 py-3 text-sm font-mono-hud font-bold tracking-[0.24em] border transition-colors flex items-center justify-between ${
+                gateIndex === 0
+                  ? 'bg-[#991b1b] border-[#fca5a5] text-white shadow-[0_0_24px_rgba(185,28,28,0.45)]'
+                  : 'bg-[#10141b]/92 border-white/20 text-slate-200 hover:border-white/45'
+              }`}
+            >
+              <span>{gateIndex === 0 ? '> ЕЩЁ РАЗ' : 'ЕЩЁ РАЗ'}</span>
+              <span className="text-xs opacity-80">↵</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="gate-exit-menu"
+              onMouseEnter={() => setGateIndex(1)}
+              onClick={onExitToMenu}
+              className={`w-full px-5 py-3 text-sm font-mono-hud font-bold tracking-[0.24em] border transition-colors flex items-center justify-between ${
+                gateIndex === 1
+                  ? 'bg-[#991b1b] border-[#fca5a5] text-white shadow-[0_0_24px_rgba(185,28,28,0.45)]'
+                  : 'bg-[#10141b]/92 border-white/20 text-slate-300 hover:border-white/45'
+              }`}
+            >
+              <span>{gateIndex === 1 ? '> ВЫЙТИ В МЕНЮ' : 'ВЫЙТИ В МЕНЮ'}</span>
+              <span className="text-xs opacity-80">↵</span>
+            </button>
+          </div>
+
+          <div className="mt-2 flex items-center gap-3 text-[11px] font-mono-hud tracking-wider text-slate-400">
+            <span>W/S · КРЕСТОВИНА ВЫБОР</span>
+            <span>·</span>
+            <span className="flex items-center gap-1.5">
+              <XboxIcon label="A" color="#22c55e" />
+              <span>/ ENTER ПОДТВЕРДИТЬ</span>
+            </span>
           </div>
         </div>
       )}

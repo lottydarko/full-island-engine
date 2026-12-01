@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import type {
-  WarehouseWarFloorNumber,
-  WarehouseWarMapResult,
+import {
+  WAREHOUSE_WAR,
+  type WarehouseWarFloorNumber,
+  type WarehouseWarMapResult,
 } from '../lab/warehouseWarMap';
 import type {
   EnemyShooterSystemHandles,
@@ -49,6 +50,8 @@ export interface WarehouseWarDirectorHost {
   onSwapFloorAsync: (nextFloor: WarehouseWarFloorNumber) => Promise<void>;
   onRideTremor?: (intensity01: number) => void;
   onBanner?: (text: string) => void;
+  horrorMode?: boolean;
+  onElevatorArrival?: (floor: WarehouseWarFloorNumber) => void;
 }
 
 // FLOOR 2 SPECTRUM WAVES (Lotty, Nov 30, 2026): the Sorting Deck no longer
@@ -61,6 +64,9 @@ export interface WarehouseWarDirectorHost {
 const F2_WAVE_COUNT = 5;
 const F2_WAVE_SIZE = 10;
 const F2_TOTAL = F2_WAVE_COUNT * F2_WAVE_SIZE;
+const HORROR_F2_WAVE_COUNT = 2;
+const HORROR_F2_WAVE_SIZE = 4;
+const HORROR_F2_TOTAL = HORROR_F2_WAVE_COUNT * HORROR_F2_WAVE_SIZE;
 const F2_BREATHER_SEC = 4.0;
 
 const THREE_WAY_WAR_DURATION_SEC = 18.0;
@@ -127,6 +133,22 @@ export class WarehouseWarDirector {
 
   constructor(host: WarehouseWarDirectorHost) {
     this.host = host;
+  }
+
+  private get isHorror(): boolean {
+    return Boolean(this.host.horrorMode);
+  }
+
+  private get f2WaveCount(): number {
+    return this.isHorror ? HORROR_F2_WAVE_COUNT : F2_WAVE_COUNT;
+  }
+
+  private get f2WaveSize(): number {
+    return this.isHorror ? HORROR_F2_WAVE_SIZE : F2_WAVE_SIZE;
+  }
+
+  private get f2Total(): number {
+    return this.isHorror ? HORROR_F2_TOTAL : F2_TOTAL;
   }
 
   getFloor(): WarehouseWarFloorNumber {
@@ -242,14 +264,20 @@ export class WarehouseWarDirector {
   private spawnWave(map: WarehouseWarMapResult, wave: number, announce: boolean) {
     const shooters = this.host.getShooters();
     if (!shooters || map.shooterSpawns.length === 0) return;
-    const cold01 = (wave - 1) / (F2_WAVE_COUNT - 1);
-    const bomberSlots = new Set<number>(wave === 5 ? [4, 7] : wave >= 2 ? [6] : []);
-    const sprayerSlots = new Set<number>(wave >= 2 ? [2] : []);
-    let aceSlot = Math.floor(this.f2Rand() * F2_WAVE_SIZE);
+    const wCount = this.f2WaveCount;
+    const wSize = this.f2WaveSize;
+    const cold01 = wCount > 1 ? (wave - 1) / (wCount - 1) : 0.7;
+    const bomberSlots = this.isHorror
+      ? new Set<number>()
+      : new Set<number>(wave === 5 ? [4, 7] : wave >= 2 ? [6] : []);
+    const sprayerSlots = this.isHorror
+      ? new Set<number>()
+      : new Set<number>(wave >= 2 ? [2] : []);
+    let aceSlot = Math.floor(this.f2Rand() * wSize);
     while (bomberSlots.has(aceSlot) || sprayerSlots.has(aceSlot)) {
-      aceSlot = (aceSlot + 1) % F2_WAVE_SIZE;
+      aceSlot = (aceSlot + 1) % wSize;
     }
-    for (let i = 0; i < F2_WAVE_SIZE; i++) {
+    for (let i = 0; i < wSize; i++) {
       const sp = map.shooterSpawns[((wave - 1) * 4 + i) % map.shooterSpawns.length];
       const isAce = i === aceSlot;
       const terrorClass: ShooterTerrorClass = bomberSlots.has(i)
@@ -286,10 +314,18 @@ export class WarehouseWarDirector {
     this.f2Wave = wave;
     if (announce) {
       this.showBanner(
-        wave >= F2_WAVE_COUNT ? `FINAL WAVE — ${wave} / ${F2_WAVE_COUNT}` : `WAVE ${wave} / ${F2_WAVE_COUNT}`,
+        wave >= wCount ? `FINAL WAVE — ${wave} / ${wCount}` : `WAVE ${wave} / ${wCount}`,
         3.0,
       );
     }
+  }
+
+  /** Seed the elevator threshold into all living arrival-floor enemies on the bell. */
+  private alertFloorToElevator() {
+    const elevX = WAREHOUSE_WAR.elevatorX;
+    const elevZ = WAREHOUSE_WAR.elevatorDoorZ + 1.5;
+    this.host.getZombies()?.seedSearchTarget?.(elevX, elevZ);
+    this.host.getShooters()?.seedSearchTarget(elevX, elevZ, 6.0);
   }
 
   /** Spawn the full enemy roster for the current Warehouse War floor. */
@@ -300,9 +336,7 @@ export class WarehouseWarDirector {
     shooters?.clearAll();
 
     if (map.floorNumber === 2) {
-      // FLOOR 2: wave state resets and wave 1 rolls in; waves 2-5 are
-      // spawned by update() as each wave dies. The floor banner below
-      // stands in for the wave-1 announcement.
+      // FLOOR 2: wave state resets and wave 1 rolls in; remaining waves spawn on clear.
       this.f2Wave = 0;
       this.f2Spawned = 0;
       this.f2BreatherT = -1;
@@ -313,34 +347,155 @@ export class WarehouseWarDirector {
       this.f2Spawned = 0;
       this.f2BreatherT = -1;
       if (shooters) {
-        for (let i = 0; i < map.shooterSpawns.length; i++) {
-          const sp = map.shooterSpawns[i];
-          shooters.spawnShooterAt(sp.x, sp.z, {
-            y: sp.y,
-            hp: sp.hp,
-            weaponId: sp.weaponId,
-            facingYaw: sp.yaw,
-            role: 'ground',
-            faction: sp.faction,
-            behavior: sp.behavior,
-            skilled: true,
-          });
+        if (this.isHorror) {
+          // Horror F1: reduced shooter count (3 vs 10) with spectrum eyes so ember/flashlight exposes player
+          const picked = [0, 5, 8];
+          for (let k = 0; k < picked.length; k++) {
+            const sp = map.shooterSpawns[picked[k]];
+            if (!sp) continue;
+            const spec = this.rollSpectrum(0.75, false);
+            shooters.spawnShooterAt(sp.x, sp.z, {
+              y: sp.y,
+              hp: sp.hp,
+              weaponId: sp.weaponId,
+              facingYaw: sp.yaw,
+              role: 'ground',
+              faction: sp.faction,
+              behavior: sp.behavior,
+              skilled: true,
+              spectrum: spec,
+            });
+          }
+        } else {
+          for (let i = 0; i < map.shooterSpawns.length; i++) {
+            const sp = map.shooterSpawns[i];
+            shooters.spawnShooterAt(sp.x, sp.z, {
+              y: sp.y,
+              hp: sp.hp,
+              weaponId: sp.weaponId,
+              facingYaw: sp.yaw,
+              role: 'ground',
+              faction: sp.faction,
+              behavior: sp.behavior,
+              skilled: true,
+            });
+          }
         }
       }
     }
 
     if (zombies) {
-      for (let i = 0; i < map.zombieSpawns.length; i++) {
-        const zs = map.zombieSpawns[i];
-        zombies.spawnAgentAt(zs.x, zs.z, {
-          y: zs.y,
-          hp: zs.hp,
-          isSprinter: zs.isSprinter,
-          detectRadius: 75,
-          alerted: true,
-          facingYaw: zs.yaw,
-        });
+      if (this.isHorror) {
+        // Reduced supporting zombies in horror mode (Shadow Walkers are the majority)
+        const fZombieCount = map.floorNumber === 1 ? 4 : map.floorNumber === 2 ? 2 : 2;
+        if (map.zombieSpawns.length > 0) {
+          for (let i = 0; i < Math.min(fZombieCount, map.zombieSpawns.length); i++) {
+            const zs = map.zombieSpawns[i * 2 < map.zombieSpawns.length ? i * 2 : i];
+            zombies.spawnAgentAt(zs.x, zs.z, {
+              y: zs.y,
+              hp: zs.hp,
+              isSprinter: zs.isSprinter,
+              detectRadius: 75,
+              alerted: true,
+              facingYaw: zs.yaw,
+            });
+          }
+        } else {
+          const fallbackZ: readonly [number, number][] = [
+            [-6.5, 4.5],
+            [6.5, -6.0],
+          ];
+          for (let i = 0; i < Math.min(fZombieCount, fallbackZ.length); i++) {
+            const [zx, zz] = fallbackZ[i];
+            zombies.spawnAgentAt(zx, zz, {
+              y: 0,
+              hp: 95,
+              isSprinter: false,
+              detectRadius: 75,
+              alerted: true,
+            });
+          }
+        }
+
+        // HORROR (D4): 6 Shadow Walkers per floor across dark room + main hall + opposite bay
+        const horrorWalkerCoords: readonly [number, number][] =
+          map.floorNumber === 1
+            ? [
+                [-16.8, -8.5],
+                [-22.2, -2.5],
+                [18.2, -7.5],
+                [21.5, 4.0],
+                [-4.5, -3.5],
+                [4.5, 5.5],
+              ]
+            : map.floorNumber === 2
+              ? [
+                  [17.6, -7.8],
+                  [24.8, -3.5],
+                  [-18.2, -7.5],
+                  [-21.5, 4.0],
+                  [-4.5, -3.5],
+                  [4.5, 5.5],
+                ]
+              : [
+                  [-17.8, -11.5],
+                  [-19.0, -3.2],
+                  [18.5, -9.5],
+                  [19.5, 4.5],
+                  [-5.2, -4.5],
+                  [5.2, 5.5],
+                ];
+        for (let w = 0; w < horrorWalkerCoords.length; w++) {
+          const [wx, wz] = horrorWalkerCoords[w];
+          zombies.spawnAgentAt(wx, wz, {
+            y: 0,
+            isShadowWalker: true,
+            hp: 130,
+            detectRadius: 75,
+            alerted: true,
+          });
+        }
+      } else {
+        for (let i = 0; i < map.zombieSpawns.length; i++) {
+          const zs = map.zombieSpawns[i];
+          zombies.spawnAgentAt(zs.x, zs.z, {
+            y: zs.y,
+            hp: zs.hp,
+            isSprinter: zs.isSprinter,
+            detectRadius: 75,
+            alerted: true,
+            facingYaw: zs.yaw,
+          });
+        }
+
+        // Shadow Walkers (Deliverable A2): exactly 2 per floor inside that floor's dark zone (>= 4 m apart)
+        const walkerCoords: readonly [number, number][] =
+          map.floorNumber === 1
+            ? [
+                [-16.8, -8.5],
+                [-22.2, -2.5],
+              ]
+            : map.floorNumber === 2
+              ? [
+                  [17.6, -7.8],
+                  [24.8, -3.5],
+                ]
+              : [
+                  [-17.8, -11.5],
+                  [-19.0, -3.2],
+                ];
+        for (let w = 0; w < walkerCoords.length; w++) {
+          const [wx, wz] = walkerCoords[w];
+          zombies.spawnAgentAt(wx, wz, {
+            y: 0,
+            isShadowWalker: true,
+            hp: 130,
+            detectRadius: 75,
+            alerted: true,
+          });
+        }
       }
+
       if (map.juggernautSpawn) {
         const js = map.juggernautSpawn;
         const boss = zombies.spawnAgentAt(js.x, js.z, {
@@ -419,7 +574,7 @@ export class WarehouseWarDirector {
   /** Debug / verification helper: eliminate all enemies on current floor to unlock elevator cleanly. */
   clearFloorEnemies() {
     // Cancel any unspawned Floor 2 waves so the debug clear truly clears.
-    this.f2Spawned = F2_TOTAL;
+    this.f2Spawned = this.f2Total;
     this.f2BreatherT = -1;
     const zombies = this.host.getZombies();
     const shooters = this.host.getShooters();
@@ -485,12 +640,12 @@ export class WarehouseWarDirector {
     this.juggernautHp = jugHp;
     this.juggernautMaxHp = jugMax;
 
-    // FLOOR 2 WAVES: the gate counts the whole 50 — living + not yet
+    // FLOOR 2 WAVES: the gate counts the whole floor total — living + not yet
     // spawned. When a wave dies out, a short breather runs, then the next
     // wave rolls in colder than the last.
     let f2Pending = 0;
     if (this.floor === 2 && this.floorPopulated) {
-      f2Pending = Math.max(0, F2_TOTAL - this.f2Spawned);
+      f2Pending = Math.max(0, this.f2Total - this.f2Spawned);
       if (f2Pending > 0 && sAlive === 0 && zAlive === 0 && this.elevatorState === 'locked') {
         if (this.f2BreatherT < 0) {
           this.f2BreatherT = F2_BREATHER_SEC;
@@ -561,6 +716,7 @@ export class WarehouseWarDirector {
         this.cabStayTimer = 0;
       }
     } else if (this.elevatorState === 'closing') {
+      if (this.isHorror) map.elevator.setCabLightOn(false);
       this.doorOpen01 = Math.max(0, this.doorOpen01 - dt * (DOOR_SPEED_PER_SEC * 1.25));
       map.elevator.setDoorOpen01(this.doorOpen01);
       map.elevator.setUnlockedVisual(false);
@@ -569,6 +725,7 @@ export class WarehouseWarDirector {
         this.rideTimer = 0;
       }
     } else if (this.elevatorState === 'riding') {
+      if (this.isHorror) map.elevator.setCabLightOn(false);
       this.rideTimer += dt;
       map.elevator.setDoorOpen01(0);
       map.elevator.setUnlockedVisual(false);
@@ -588,8 +745,14 @@ export class WarehouseWarDirector {
       if (this.rideTimer >= ELEVATOR_RIDE_DURATION_SEC && this.swapCompleted) {
         this.elevatorState = 'arriving';
         this.doorOpen01 = 0;
+        if (this.isHorror) {
+          map.elevator.setCabLightOn(false);
+          this.host.onElevatorArrival?.(this.floor);
+          this.alertFloorToElevator();
+        }
       }
     } else if (this.elevatorState === 'arriving') {
+      if (this.isHorror) map.elevator.setCabLightOn(false);
       // Doors slide open onto the freshly loaded floor while player exits the cab
       this.doorOpen01 = Math.min(1, this.doorOpen01 + dt * DOOR_SPEED_PER_SEC);
       map.elevator.setDoorOpen01(this.doorOpen01);

@@ -39,6 +39,7 @@ export type DemoMapId =
   | 'cityscape'
   | 'warehouse'
   | 'warehouse_war'
+  | 'warehouse_horror'
   | 'skyscraper';
 
 export interface HotelHudSnapshot {
@@ -534,7 +535,6 @@ export class Demo2Director {
   private padYWas = false;
   private padRbWas = false;
   private padReloadWas = false;
-  private padRestartWas = false;
   private padStartFightWas = false;
   private padAnyAudioUnlocked = false;
   private prevSharedReloading = false;
@@ -963,8 +963,11 @@ export class Demo2Director {
         this.waveTotal = 0;
         this.waveSpawned = 0;
         this.showBanner('БАШНЯ · НАВЕРХ');
-      } else if (this.host.getMapId?.() === 'warehouse_war') {
-        // Multi-floor Warehouse War director owns spawning, 3-way war & elevator gating
+      } else if (
+        this.host.getMapId?.() === 'warehouse_war' ||
+        this.host.getMapId?.() === 'warehouse_horror'
+      ) {
+        // Multi-floor Warehouse War / Horror director owns spawning & elevator gating
         this.wave = 1;
         this.waveTotal = 0;
         this.waveSpawned = 0;
@@ -1005,6 +1008,10 @@ export class Demo2Director {
 
   getSmokeRenderState(): SmokeRenderState {
     return this._smokeRender;
+  }
+
+  isFlashlightOn(): boolean {
+    return this.slot === 6 && this.weapons.getState().flashlightOn;
   }
 
   setParkourState(state: Readonly<ParkourAnimState>) {
@@ -1057,7 +1064,10 @@ export class Demo2Director {
       this.waveSpawned = 0;
       this.finaleState = 'none';
       this.showBanner('БАШНЯ · НАВЕРХ');
-    } else if (this.host.getMapId?.() === 'warehouse_war') {
+    } else if (
+      this.host.getMapId?.() === 'warehouse_war' ||
+      this.host.getMapId?.() === 'warehouse_horror'
+    ) {
       this.phase = 'combat';
       this.wave = 1;
       this.waveTotal = 0;
@@ -1669,18 +1679,12 @@ export class Demo2Director {
         this.padRbSmokeDelayTimer = -1;
       }
 
-      // Gamepad A (button 0) or Start (button 9) restarts on «ВЫ ПАЛИ» screen
-      const restartDown = (pad.buttons[0]?.pressed ?? false) || (pad.buttons[9]?.pressed ?? false);
-      if (restartDown && !this.padRestartWas && this.phase === 'gameover') {
-        window.location.reload();
-      }
-      this.padRestartWas = restartDown;
+      // Gamepad gameover input (A/dpad/stick) is owned by THE BEGINNING GATE in DemoOverlay.
     } else {
       this.padCycleWas = false;
       this.padYWas = false;
       this.padRbWas = false;
       this.padRbSmokeHeld = false;
-      this.padRestartWas = false;
     }
 
     // Update radio HUD fade-out & [G] sniff left-hand animation
@@ -1900,7 +1904,8 @@ export class Demo2Director {
 
     const isHotel = this.host.getMapId?.() === 'hotel';
     const isWarehouse = this.host.getMapId?.() === 'warehouse';
-    const isWarehouseWar = this.host.getMapId?.() === 'warehouse_war';
+    const curMapId = this.host.getMapId?.();
+    const isWarehouseWar = curMapId === 'warehouse_war' || curMapId === 'warehouse_horror';
     const isTower = this.host.getMapId?.() === 'skyscraper';
     if (this.phase === 'combat') {
       this.aliveThisWave = alive;

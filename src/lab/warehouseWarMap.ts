@@ -120,12 +120,14 @@ export interface WarehouseWarElevatorRig {
   setDoorOpen01: (open01: number) => void;
   setUnlockedVisual: (unlocked: boolean) => void;
   setDoorColliderSolid: (solid: boolean) => void;
+  setCabLightOn: (on: boolean) => void;
   isPlayerInCab: (x: number, y: number, z: number) => boolean;
   isPlayerNearDoor: (x: number, y: number, z: number) => boolean;
 }
 
 export interface WarehouseWarMapResult {
   floorNumber: WarehouseWarFloorNumber;
+  horrorMode: boolean;
   floorTitle: string;
   floorSubtitle: string;
   courseSpec: WallRunCourseSpec;
@@ -320,6 +322,7 @@ export function buildWarehouseWarMap(
   floorNumber: WarehouseWarFloorNumber,
   maxAnisotropy: number,
   spawnAtElevator = false,
+  horror = false,
 ): WarehouseWarMapResult {
   const { width, depth, ceilingY, balconyY, platformY } = WAREHOUSE_WAR;
   const halfW = width * 0.5;
@@ -1242,9 +1245,12 @@ export function buildWarehouseWarMap(
   cabLamp.position.set(0, 3.04, -19.7);
   cabGroup.add(cabLamp);
 
-  const cabLight = new THREE.PointLight(0xffd394, 24, 14, 1.5);
+  const cabLight = new THREE.PointLight(0xffd394, horror ? 0 : 24, 14, 1.5);
   cabLight.position.set(0, 2.75, -19.7);
   cabGroup.add(cabLight);
+  if (horror) {
+    cabLampMat.emissiveIntensity = 0;
+  }
 
   // ==================== MOTIVATED INDUSTRIAL LIGHTING (COLD FLUORESCENTS + FLICKER) ====================
   const lampHousingGeo = trackGeo(new THREE.BoxGeometry(3.2, 0.14, 0.52));
@@ -1268,7 +1274,9 @@ export function buildWarehouseWarMap(
 
   // DARK ZONE side for this floor (see WAREHOUSE_DARK_ZONES): that side
   // room's tube is DEAD (no emissive) and its room light below is cut to a
-  // spill — the pocket reads dark against the lit hall.
+  // spill — the pocket reads dark against the lit hall. In horror mode, EVERY
+  // ceiling tube across every room on every floor is dead and only the elevator
+  // lobby remains a lit pocket.
   const darkSideSign = floorNumber === 2 ? 1 : -1;
   const deadTubeMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -1292,7 +1300,7 @@ export function buildWarehouseWarMap(
     const housing = new THREE.Mesh(lampHousingGeo, steelDarkMat);
     housing.position.set(lx, ly, lz);
     group.add(housing);
-    const inDarkZone = Math.sign(lx) === darkSideSign && Math.abs(lx) >= 19;
+    const inDarkZone = horror || (Math.sign(lx) === darkSideSign && Math.abs(lx) >= 19);
     const tube = new THREE.Mesh(
       lampTubeGeo,
       inDarkZone ? deadTubeMat : flick ? flickerTubeMat : coldTubeMat,
@@ -1302,24 +1310,32 @@ export function buildWarehouseWarMap(
   }
 
   // Motivated point lights (capped count for 60 fps on Chromebook-class hardware)
-  const mainBayLightA = new THREE.PointLight(0xc4dcf0, 82, 46, 1.45);
+  const mainBayLightA = new THREE.PointLight(0xc4dcf0, horror ? 3.5 : 82, 46, 1.45);
   mainBayLightA.position.set(0, 8.8, 7.5);
   group.add(mainBayLightA);
 
-  const mainBayLightB = new THREE.PointLight(0xbed6eb, 86, 46, 1.45);
-  mainBayLightB.position.set(0, 8.8, -8.5);
+  // In horror mode, keep only a tight motivated elevator-lobby pocket lit; all rooms stay dark
+  const mainBayLightB = horror
+    ? new THREE.PointLight(0xb2cbe0, 14, 10.5, 1.65)
+    : new THREE.PointLight(0xbed6eb, 86, 46, 1.45);
+  mainBayLightB.position.set(0, horror ? 4.0 : 8.8, horror ? WAREHOUSE_WAR.elevatorDoorZ + 1.9 : -8.5);
   group.add(mainBayLightB);
 
   // Balcony illumination so posted shooters on the upper platform read crisply from the hall
-  const balconyWashLight = new THREE.PointLight(0xd9c7a6, 56, 36, 1.5);
+  const balconyWashLight = new THREE.PointLight(0xd9c7a6, horror ? 2.5 : 56, 36, 1.5);
   balconyWashLight.position.set(0, 7.6, -15.2);
   group.add(balconyWashLight);
 
   // Dark-zone floors: the dark side's room light drops to a faint spill
-  // (48/46 → 6) so the pocket is genuinely low light; the lit side keeps
-  // its full motivated light. eastBaseIntensity feeds the flicker update.
-  const eastBaseIntensity = floorNumber === 2 ? 6 : 46;
-  const westRoomLight = new THREE.PointLight(0xb2cbe0, floorNumber === 2 ? 48 : 6, 32, 1.55);
+  // (48/46 → 6) so the pocket is genuinely low light; in horror mode BOTH
+  // side rooms match dark-zone darkness floor-wide.
+  const eastBaseIntensity = horror ? 4 : floorNumber === 2 ? 6 : 46;
+  const westRoomLight = new THREE.PointLight(
+    0xb2cbe0,
+    horror ? 4 : floorNumber === 2 ? 48 : 6,
+    32,
+    1.55,
+  );
   westRoomLight.position.set(-20.5, 7.4, -4.0);
   group.add(westRoomLight);
 
@@ -1368,6 +1384,11 @@ export function buildWarehouseWarMap(
     }
   };
 
+  const setCabLightOn = (on: boolean) => {
+    cabLight.intensity = on ? 24 : 0;
+    cabLampMat.emissiveIntensity = on ? 2.2 : 0;
+  };
+
   const elevator: WarehouseWarElevatorRig = {
     cabGroup,
     leftDoorMesh,
@@ -1381,6 +1402,7 @@ export function buildWarehouseWarMap(
     setDoorOpen01,
     setUnlockedVisual,
     setDoorColliderSolid,
+    setCabLightOn,
     isPlayerInCab: (x, y, z) =>
       Math.abs(x - WAREHOUSE_WAR.elevatorX) <= WAREHOUSE_WAR.elevatorCabHalfW &&
       z >= WAREHOUSE_WAR.elevatorCabMinZ - 0.3 &&
@@ -1421,6 +1443,11 @@ export function buildWarehouseWarMap(
     targetMeshes: new Map(),
     flashTargetHit: () => {},
     update: (_dt: number, elapsed: number) => {
+      if (horror) {
+        flickerTubeMat.emissiveIntensity = 0;
+        eastFlickerLight.intensity = eastBaseIntensity;
+        return;
+      }
       const wave = Math.sin(elapsed * 21.0) * Math.sin(elapsed * 6.7) * Math.sin(elapsed * 1.4);
       const dip = wave > 0.72 ? 0.25 : 1.0;
       flickerTubeMat.emissiveIntensity = 1.9 * dip;
@@ -1445,6 +1472,7 @@ export function buildWarehouseWarMap(
 
   return {
     floorNumber,
+    horrorMode: horror,
     floorTitle,
     floorSubtitle,
     courseSpec,

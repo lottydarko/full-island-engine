@@ -118,6 +118,21 @@ interface ProceduralZombieAgent extends ZombieAgent {
   legLenR: number;
   lollMul: number;
   spineTwist: number;
+  // Shadow Walker class state (isolated from regular zombies)
+  isShadowWalker: boolean;
+  walkerStanceLock: 'stand' | 'walk' | 'crawl' | null;
+  walkerHeadYaw: number;
+  walkerHeadSpinRate: number;
+  walkerHeadLollBase: number;
+  walkerArmLenL: number;
+  walkerArmLenR: number;
+  walkerCrawl01: number;
+  walkerCrawlMode: boolean;
+  walkerCrawlTimer: number;
+  walkerKillPitch: number;
+  walkerReverted: boolean;
+  walkerDeathSplatterDone: boolean;
+  walkerBloodDripTimer: number;
   // Player-location attraction & search memory
   lastKnownX: number;
   lastKnownZ: number;
@@ -413,6 +428,330 @@ function animateLivingZombie(ag: ProceduralZombieAgent, dt: number, elapsed: num
   ag.root.rotation.set(0, ag.yaw, 0);
 }
 
+// Pre-allocated scratch math for Shadow Walker all-fours floor-contact solver (zero GC)
+const _swEuler = new THREE.Euler();
+const _swPelvisQ = new THREE.Quaternion();
+const _swSpineQ = new THREE.Quaternion();
+const _swLimbQ = new THREE.Quaternion();
+const _swJointQ = new THREE.Quaternion();
+const _swTempQ = new THREE.Quaternion();
+const _swV0 = new THREE.Vector3();
+const _swV1 = new THREE.Vector3();
+const _swV2 = new THREE.Vector3();
+const _swSpinePos = new THREE.Vector3();
+
+function setShadowWalkerBlack(ag: ProceduralZombieAgent, black: boolean) {
+  const wd = ag.limbs.walker;
+  if (!wd) return;
+  for (let i = 0; i < wd.matSwaps.length; i++) {
+    const sw = wd.matSwaps[i];
+    sw.mesh.material = black ? sw.blackMat : sw.humanMat;
+    sw.mesh.receiveShadow = !black;
+  }
+  wd.eyeGroup.visible = black;
+  wd.leftEye.visible = black;
+  wd.rightEye.visible = black;
+  wd.eyeGlow.visible = black;
+}
+
+/**
+ * Animates the Shadow Walker class:
+ * - Constant antsy, restless two-segment finger fidgeting (even when perfectly still)
+ * - Heavy lolling head revolving continuously 360+ degrees like a lighthouse
+ * - Upright stillness/stalking with arms hanging past thighs, or splayed all-fours
+ *   human spider-crawl with exact floor-grounded hands and boots.
+ */
+function animateLivingShadowWalker(ag: ProceduralZombieAgent, dt: number, elapsed: number) {
+  const L = ag.limbs;
+  const wd = L.walker;
+  if (!wd) {
+    animateLivingZombie(ag, dt, elapsed);
+    return;
+  }
+
+  const attacking = ag.attackState === 'windup' || ag.attackState === 'active';
+  const targetCrawl =
+    ag.walkerStanceLock === 'crawl'
+      ? 1
+      : ag.walkerStanceLock === 'stand' || ag.walkerStanceLock === 'walk'
+        ? 0
+        : ag.walkerCrawlMode && !attacking
+          ? 1
+          : 0;
+  const crawlApproachStep = 3.2 * dt;
+  if (ag.walkerCrawl01 < targetCrawl) {
+    ag.walkerCrawl01 = Math.min(targetCrawl, ag.walkerCrawl01 + crawlApproachStep);
+  } else if (ag.walkerCrawl01 > targetCrawl) {
+    ag.walkerCrawl01 = Math.max(targetCrawl, ag.walkerCrawl01 - crawlApproachStep);
+  }
+  const c01 = ag.walkerCrawl01;
+
+  // Determine upright motion blend: 0 = patient eerie stillness, 1 = stalking walk
+  const moveBlend =
+    ag.walkerStanceLock === 'stand'
+      ? 0
+      : ag.walkerStanceLock === 'walk'
+        ? 1
+        : THREE.MathUtils.clamp(ag.speedNow / 0.95, 0, 1);
+
+  // Gait phase advances fast during spider-crawl, slowly during upright stalk
+  const strideHz = THREE.MathUtils.lerp(1.05 * moveBlend, 3.1, c01);
+  ag.gaitPhase += dt * strideHz * Math.PI * 2 * ag.gaitRate;
+  const ph = ag.gaitPhase;
+  const s = Math.sin(ph);
+  const c = Math.cos(ph);
+
+  // --- 1. CONTINUOUS ANTSY FINGERS (NEVER REST, EVEN IN PERFECT STILLNESS) ---
+  const animateHandFingers = (hand: typeof wd.leftHand, handSide: -1 | 1) => {
+    const wristJitter = Math.sin(elapsed * 3.4 + handSide * 1.7 + ag.id) * 0.08;
+    hand.handPivot.rotation.set(
+      -0.30 + wristJitter - c01 * 0.45,
+      Math.sin(elapsed * 2.1 + handSide + ag.id) * 0.14,
+      handSide * 0.06 + Math.cos(elapsed * 2.6 + ag.id) * 0.08,
+    );
+    const t = elapsed + ag.id * 1.37;
+    for (let i = 0; i < hand.fingers.length; i++) {
+      const f = hand.fingers[i];
+      const seed = f.phase;
+      f.proxPivot.rotation.set(
+        -0.38 + Math.sin(t * 6.3 + seed * 2.7) * 0.24 + Math.sin(t * 10.7 + seed) * 0.13,
+        0,
+        f.baseSplayZ + Math.sin(t * 3.9 + seed * 1.3) * 0.09,
+      );
+      f.distPivot.rotation.set(
+        -0.55 + Math.sin(t * 7.9 + seed * 3.9) * 0.34 + Math.sin(t * 13.1 + seed * 0.7) * 0.15,
+        0,
+        0,
+      );
+    }
+  };
+  animateHandFingers(wd.leftHand, -1);
+  animateHandFingers(wd.rightHand, 1);
+
+  // --- 2. CONTINUOUSLY REVOLVING, HEAVY LOLLING HEAD (LIGHTHOUSE SWEEP) ---
+  ag.walkerHeadYaw += dt * ag.walkerHeadSpinRate;
+  const headFlick = Math.sin(elapsed * 6.8 + ag.id) * 0.025;
+
+  // --- 3. UPRIGHT STILLNESS / STALKING POSE (c01 = 0) ---
+  const staggerDur = ag.staggerDuration > 0.01 ? ag.staggerDuration : 0.24;
+  const stagger01 =
+    ag.staggerTimer > 0 ? Math.pow(Math.min(1, ag.staggerTimer / staggerDur), 0.72) : 0;
+  const kneeBuckle = ag.pelvisDip * stagger01;
+
+  const standHipX_L = -s * 0.34 * moveBlend - (1 - moveBlend) * 0.05 - kneeBuckle * 0.45;
+  const standHipX_R = s * 0.34 * moveBlend + (1 - moveBlend) * 0.06 - kneeBuckle * 0.45;
+  const standKnee_L =
+    0.10 + Math.max(0, c) * 0.52 * moveBlend + (1 - moveBlend) * 0.06 + kneeBuckle;
+  const standKnee_R =
+    0.10 + Math.max(0, -c) * 0.52 * moveBlend + (1 - moveBlend) * 0.02 + kneeBuckle;
+  const standHipZ_L = -0.035 - (1 - moveBlend) * 0.025;
+  const standHipZ_R = 0.035 + (1 - moveBlend) * 0.025;
+
+  const standPelvisZ = s * 0.065 * moveBlend + ag.limpSide * 0.055;
+  const standPelvisY = c * 0.07 * moveBlend + ag.limpSide * 0.04;
+  const standPelvisX = 0.04 + ag.flinchPitch * 0.25 * stagger01;
+
+  const standSpineX =
+    ag.hunchBase * 0.72 +
+    (attacking ? 0.28 : 0) +
+    Math.abs(c) * 0.05 * moveBlend +
+    ag.flinchPitch * stagger01;
+  const standSpineY =
+    -standPelvisY * 0.6 + ag.spineTwist * 0.45 + Math.sin(elapsed * 1.1 + ag.id) * 0.05 + ag.flinchYaw * stagger01;
+  const standSpineZ =
+    -standPelvisZ * 0.8 + ag.spineTwist + Math.sin(elapsed * 1.5 + ag.id) * 0.045;
+
+  // Arms hang TOO LONG past thighs/knees (not raised zombie-style), counteracting spine tilt so both clear the legs
+  let standShX_L = 0.05 + s * 0.18 * moveBlend + Math.sin(elapsed * 1.2 + ag.id) * 0.04 + L.armAsymL * 0.35;
+  let standShX_R = -0.04 - s * 0.18 * moveBlend + Math.cos(elapsed * 1.05 + ag.id) * 0.04 + L.armAsymR * 0.35;
+  let standShZ_L = -standSpineZ * 0.85 - 0.16 - Math.sin(elapsed * 1.4 + ag.id) * 0.025;
+  let standShZ_R = -standSpineZ * 0.85 + 0.16 + Math.cos(elapsed * 1.3 + ag.id) * 0.025;
+  let standElbX_L = -0.22 - Math.max(0, -s) * 0.18 * moveBlend - Math.sin(elapsed * 2.1 + ag.id) * 0.05;
+  let standElbX_R = -0.26 - Math.max(0, s) * 0.18 * moveBlend - Math.cos(elapsed * 1.9 + ag.id) * 0.05;
+
+  if (attacking) {
+    if (ag.attackState === 'windup') {
+      const wu = Math.min(1, ag.attackTimer / 0.34);
+      standShX_L = THREE.MathUtils.lerp(standShX_L, -2.45, wu);
+      standShX_R = THREE.MathUtils.lerp(standShX_R, -2.55, wu);
+      standShZ_L = -0.34 * wu;
+      standShZ_R = 0.34 * wu;
+      standElbX_L = -0.78 * wu;
+      standElbX_R = -0.82 * wu;
+    } else {
+      const au = Math.min(1, ag.attackTimer / 0.28);
+      const swipe = THREE.MathUtils.lerp(-2.45, -0.42, Math.min(1, au * 1.65));
+      standShX_L = swipe;
+      standShX_R = swipe - 0.12;
+      standShZ_L = -0.20;
+      standShZ_R = 0.20;
+      standElbX_L = -0.28;
+      standElbX_R = -0.30;
+    }
+  } else if (stagger01 > 0.12) {
+    standShX_L -= stagger01 * 0.55;
+    standShX_R -= stagger01 * 0.45;
+  }
+
+  // --- 4. ALL-FOURS HUMAN SPIDER-CRAWL POSE (c01 = 1) ---
+  // Starved human dropped onto all fours, limbs splayed wide, diagonal scuttle
+  const crawlPelvisX = 1.34 + Math.sin(ph * 2) * 0.04;
+  const crawlPelvisY = s * 0.14;
+  const crawlPelvisZ = c * 0.11;
+
+  const crawlSpineX = 0.08 + Math.sin(ph * 2) * 0.05;
+  const crawlSpineY = -s * 0.20 + ag.spineTwist * 0.35;
+  const crawlSpineZ = ag.spineTwist * 0.55 - c * 0.08;
+
+  // Splayed spider legs (knees cocked high & wide, shins reaching down to floor alongside hands)
+  const legLiftL = Math.max(0, c);
+  const legLiftR = Math.max(0, -c);
+  const crawlHipX_L = -2.40 - s * 0.34 - legLiftL * 0.22;
+  const crawlHipX_R = -2.40 + s * 0.34 - legLiftR * 0.22;
+  const crawlHipZ_L = -0.68 - Math.max(0, -s) * 0.10;
+  const crawlHipZ_R = 0.68 + Math.max(0, s) * 0.10;
+  const crawlKnee_L = 1.28 + legLiftL * 0.32;
+  const crawlKnee_R = 1.28 + legLiftR * 0.32;
+
+  // Splayed spider arms (diagonal opposite to legs: L arm syncs with R leg)
+  const armLiftL = Math.max(0, -c);
+  const armLiftR = Math.max(0, c);
+  const crawlShX_L = -2.36 + s * 0.38 - armLiftL * 0.22;
+  const crawlShX_R = -2.36 - s * 0.38 - armLiftR * 0.22;
+  const crawlShZ_L = -0.64 - armLiftL * 0.10;
+  const crawlShZ_R = 0.64 + armLiftR * 0.10;
+  const crawlElbX_L = 0.66 + armLiftL * 0.24;
+  const crawlElbX_R = 0.66 + armLiftR * 0.24;
+
+  // --- 5. BLEND UPRIGHT <-> SPIDER-CRAWL ---
+  const lHipX = THREE.MathUtils.lerp(standHipX_L, crawlHipX_L, c01);
+  const rHipX = THREE.MathUtils.lerp(standHipX_R, crawlHipX_R, c01);
+  const lHipZ = THREE.MathUtils.lerp(standHipZ_L, crawlHipZ_L, c01);
+  const rHipZ = THREE.MathUtils.lerp(standHipZ_R, crawlHipZ_R, c01);
+  const lKneeX = THREE.MathUtils.lerp(standKnee_L, crawlKnee_L, c01);
+  const rKneeX = THREE.MathUtils.lerp(standKnee_R, crawlKnee_R, c01);
+  const lAnkleX = THREE.MathUtils.lerp(-(standHipX_L + standKnee_L) * 0.92, 0.68, c01);
+  const rAnkleX = THREE.MathUtils.lerp(-(standHipX_R + standKnee_R) * 0.92, 0.68, c01);
+
+  L.leftHipPivot.rotation.set(lHipX, 0, lHipZ);
+  L.leftKneePivot.rotation.set(lKneeX, 0, 0);
+  L.leftAnklePivot.rotation.set(lAnkleX, 0, 0);
+
+  L.rightHipPivot.rotation.set(rHipX, 0, rHipZ);
+  L.rightKneePivot.rotation.set(rKneeX, 0, 0);
+  L.rightAnklePivot.rotation.set(rAnkleX, 0, 0);
+
+  const pelvisX = THREE.MathUtils.lerp(standPelvisX, crawlPelvisX, c01);
+  const pelvisYTwist = THREE.MathUtils.lerp(standPelvisY, crawlPelvisY, c01);
+  const pelvisZ = THREE.MathUtils.lerp(standPelvisZ, crawlPelvisZ, c01);
+  L.pelvisPivot.rotation.set(pelvisX, pelvisYTwist, pelvisZ);
+
+  const spineX = THREE.MathUtils.lerp(standSpineX, crawlSpineX, c01);
+  const spineY = THREE.MathUtils.lerp(standSpineY, crawlSpineY, c01);
+  const spineZ = THREE.MathUtils.lerp(standSpineZ, crawlSpineZ, c01);
+  L.spinePivot.rotation.set(spineX, spineY, spineZ);
+
+  // Head: lolls heavy and turns continuously 360+ degrees; counter-pitches during crawl
+  const standHeadX =
+    -spineX * 0.24 +
+    0.20 +
+    Math.cos(ag.walkerHeadYaw) * 0.14 +
+    ag.flinchPitch * 1.15 * stagger01;
+  const crawlHeadX = -1.24 + Math.cos(ag.walkerHeadYaw) * 0.10;
+  const headX = THREE.MathUtils.lerp(standHeadX, crawlHeadX, c01);
+  const headZ =
+    ag.walkerHeadLollBase * (1 - c01 * 0.35) +
+    Math.sin(elapsed * 1.35 + ag.id) * 0.13;
+  L.headPivot.rotation.set(headX, ag.walkerHeadYaw + headFlick, headZ);
+
+  L.leftShoulderPivot.rotation.set(
+    THREE.MathUtils.lerp(standShX_L, crawlShX_L, c01),
+    0.05,
+    THREE.MathUtils.lerp(standShZ_L, crawlShZ_L, c01),
+  );
+  L.leftElbowPivot.rotation.set(
+    THREE.MathUtils.lerp(standElbX_L, crawlElbX_L, c01),
+    0,
+    THREE.MathUtils.lerp(0.10, -0.18, c01),
+  );
+
+  L.rightShoulderPivot.rotation.set(
+    THREE.MathUtils.lerp(standShX_R, crawlShX_R, c01),
+    -0.05,
+    THREE.MathUtils.lerp(standShZ_R, crawlShZ_R, c01),
+  );
+  L.rightElbowPivot.rotation.set(
+    THREE.MathUtils.lerp(standElbX_R, crawlElbX_R, c01),
+    0,
+    THREE.MathUtils.lerp(-0.10, 0.18, c01),
+  );
+
+  // --- 6. EXACT FLOOR-CONTACT PELVIS HEIGHT (UPRIGHT & CRAWL) ---
+  const downL =
+    (THIGH_L * Math.cos(standHipX_L) +
+      SHIN_L * Math.cos(standHipX_L + standKnee_L) +
+      BOOT_H) *
+      ag.legLenL +
+    HIP_HALF_W * Math.sin(standPelvisZ);
+  const downR =
+    (THIGH_L * Math.cos(standHipX_R) +
+      SHIN_L * Math.cos(standHipX_R + standKnee_R) +
+      BOOT_H) *
+      ag.legLenR -
+    HIP_HALF_W * Math.sin(standPelvisZ);
+  const standGroundY = Math.max(downL, downR);
+
+  let finalPelvisY = standGroundY;
+  if (c01 > 0.005) {
+    // Solve exact lowest limb point in pelvis space so all-fours contacts sit flush on floor
+    _swPelvisQ.setFromEuler(L.pelvisPivot.rotation);
+    _swSpineQ.setFromEuler(L.spinePivot.rotation);
+    _swSpineQ.premultiply(_swPelvisQ);
+    _swSpinePos.copy(L.spinePivot.position).applyQuaternion(_swPelvisQ);
+
+    let minY = 0;
+    // Check both feet
+    const checkLeg = (hipP: THREE.Group, kneeP: THREE.Group, ankleP: THREE.Group, legLen: number) => {
+      _swV0.copy(hipP.position).applyQuaternion(_swPelvisQ);
+      _swLimbQ.setFromEuler(_swEuler.set(hipP.rotation.x, hipP.rotation.y, hipP.rotation.z)).premultiply(_swPelvisQ);
+      _swV1.set(0, -THIGH_L * legLen, 0).applyQuaternion(_swLimbQ).add(_swV0);
+      _swJointQ.setFromEuler(_swEuler.set(kneeP.rotation.x, kneeP.rotation.y, kneeP.rotation.z)).premultiply(_swLimbQ);
+      _swV2.set(0, -SHIN_L * legLen, 0).applyQuaternion(_swJointQ).add(_swV1);
+      _swTempQ.setFromEuler(_swEuler.set(ankleP.rotation.x, ankleP.rotation.y, ankleP.rotation.z)).premultiply(_swJointQ);
+      _swV0.set(0, -BOOT_H * legLen, 0.042).applyQuaternion(_swTempQ).add(_swV2);
+      if (_swV0.y < minY) minY = _swV0.y;
+    };
+    checkLeg(L.leftHipPivot, L.leftKneePivot, L.leftAnklePivot, ag.legLenL);
+    checkLeg(L.rightHipPivot, L.rightKneePivot, L.rightAnklePivot, ag.legLenR);
+
+    // Check both hands
+    const checkArm = (shP: THREE.Group, elbP: THREE.Group, armLen: number) => {
+      _swV0.copy(shP.position).applyQuaternion(_swSpineQ).add(_swSpinePos);
+      _swLimbQ.setFromEuler(_swEuler.set(shP.rotation.x, shP.rotation.y, shP.rotation.z)).premultiply(_swSpineQ);
+      _swV1.set(0, -0.292 * armLen, 0).applyQuaternion(_swLimbQ).add(_swV0);
+      _swJointQ.setFromEuler(_swEuler.set(elbP.rotation.x, elbP.rotation.y, elbP.rotation.z)).premultiply(_swLimbQ);
+      _swV2.set(0, -0.29 * armLen - 0.065, 0.01).applyQuaternion(_swJointQ).add(_swV1);
+      if (_swV2.y < minY) minY = _swV2.y;
+    };
+    checkArm(L.leftShoulderPivot, L.leftElbowPivot, ag.walkerArmLenL);
+    checkArm(L.rightShoulderPivot, L.rightElbowPivot, ag.walkerArmLenR);
+
+    const crawlGroundY = Math.max(0.24, -minY);
+    finalPelvisY = THREE.MathUtils.lerp(standGroundY, crawlGroundY, c01);
+  }
+
+  L.pelvisPivot.position.set(0, finalPelvisY, 0);
+  L.contactShadow.scale.set(
+    THREE.MathUtils.lerp(0.88, 1.35, c01),
+    THREE.MathUtils.lerp(0.88, 1.55, c01),
+    1,
+  );
+  L.contactShadow.position.set(0, 0.003, THREE.MathUtils.lerp(0, 0.25, c01));
+
+  ag.root.position.set(ag.x, ag.y, ag.z);
+  ag.root.rotation.set(0, ag.yaw, 0);
+}
+
 /**
  * Animates spring-damped ragdoll collapse directly ONTO the floor plane (y = 0) with zero hovering.
  * Killing-shot impulse slides the body as it drops; 8 independent damped springs flop limbs,
@@ -519,14 +858,16 @@ function animateDyingZombie(
   }
 
   const targetPitch = ag.fallDir * (Math.PI * 0.5);
-  const curPitch = targetPitch * fall01;
+  const startPitch = ag.isShadowWalker ? ag.walkerKillPitch : 0;
+  const curPitch = THREE.MathUtils.lerp(startPitch, targetPitch, fall01);
   const cosP = Math.max(0, Math.cos(curPitch));
 
   const bounce =
     u >= 0.82 && !ag.ragSettled
       ? Math.abs(Math.exp(-3.2 * Math.max(0, ag.ragT - 0.25)) * Math.sin(ag.ragT * 17) * 0.032)
       : 0;
-  const pelvisY = CORPSE_REST_Y + (STAND_HIP_Y - CORPSE_REST_Y) * cosP + bounce;
+  const avgLegLen = (ag.legLenL + ag.legLenR) * 0.5;
+  const pelvisY = CORPSE_REST_Y + (STAND_HIP_Y * avgLegLen - CORPSE_REST_Y) * cosP + bounce;
   const pelvisZShift = ag.fallDir * 0.16 * Math.sin(Math.abs(curPitch));
 
   L.pelvisPivot.position.set(0, pelvisY, pelvisZShift);
@@ -590,13 +931,16 @@ function animateDyingZombie(
   L.scarfPivot.rotation.set(-0.45 - midBillow * 1.1 + drapeSign * 0.25 * fall01, ag.ragCur[7] * 0.4, ag.ragCur[6] * 0.5);
 
   // Growing persistent wet glossy dark maroon blood pool flush on floor under torso
-  if (u > 0.38 && ag.bloodPoolTarget > 0.02) {
+  // Shadow Walker death law: NO blood pool until after revert + beat!
+  const poolAllowed = !ag.isShadowWalker || ag.walkerDeathSplatterDone;
+  if (poolAllowed && u > 0.38 && ag.bloodPoolTarget > 0.02) {
     L.bloodPool.visible = true;
     L.bloodPool.position.set(0, 0.006, ag.fallDir * 0.42 * ag.bodyScale);
+    const rate = ag.isShadowWalker ? 3.2 : 1.45;
     ag.bloodPoolRadius = THREE.MathUtils.lerp(
       ag.bloodPoolRadius,
       ag.bloodPoolTarget * (u >= 1 ? 1.28 : 0.88),
-      1 - Math.exp(-1.45 * dt),
+      1 - Math.exp(-rate * dt),
     );
     L.bloodPool.scale.setScalar(ag.bloodPoolRadius);
   }
@@ -630,9 +974,10 @@ function poseZombieKnockdown(ag: ProceduralZombieAgent) {
 
   const pitch = ag.knockdownDir * (Math.PI * 0.5) * down01;
   const cosP = Math.max(0, Math.cos(pitch));
+  const avgLegLen = (ag.legLenL + ag.legLenR) * 0.5;
   L.pelvisPivot.position.set(
     0,
-    CORPSE_REST_Y + (STAND_HIP_Y - CORPSE_REST_Y) * cosP,
+    CORPSE_REST_Y + (STAND_HIP_Y * avgLegLen - CORPSE_REST_Y) * cosP,
     ag.knockdownDir * 0.16 * Math.sin(Math.abs(pitch)),
   );
   L.pelvisPivot.rotation.set(pitch, 0, ag.knockdownRoll * down01);
@@ -784,23 +1129,41 @@ export function buildProceduralZombieSystem(
     const y = opts?.y ?? sampleFloorY(x, spawnY, z);
 
     const id = nextId++;
-    const isJuggernaut = Boolean(opts?.isJuggernaut);
-    const hp = opts?.hp ?? (isJuggernaut ? 1150 : 80);
-    const isSprinter = isJuggernaut ? false : (opts?.isSprinter ?? false);
+    const isShadowWalker = Boolean(opts?.isShadowWalker);
+    const isJuggernaut = isShadowWalker ? false : Boolean(opts?.isJuggernaut);
+    const hp = opts?.hp ?? (isJuggernaut ? 1150 : isShadowWalker ? 95 : 80);
+    const isSprinter = isJuggernaut || isShadowWalker ? false : (opts?.isSprinter ?? false);
     const yaw = opts?.facingYaw ?? rand() * Math.PI * 2;
 
     const agentRoot = new THREE.Group();
-    agentRoot.name = isJuggernaut ? `JuggernautZombie_${id}` : `ProceduralZombie_${id}`;
+    agentRoot.name = isShadowWalker
+      ? `ShadowWalker_${id}`
+      : isJuggernaut
+        ? `JuggernautZombie_${id}`
+        : `ProceduralZombie_${id}`;
     agentRoot.position.set(x, y, z);
     agentRoot.rotation.set(0, yaw, 0);
 
     const variantIndex = isJuggernaut ? 3 : (id - 1) % assets.variantCount;
-    const limbs = buildZombieVisualRig(assets, rand, castShadow, isSprinter, variantIndex);
-    const bodyScale = isJuggernaut ? 1.72 : 0.94 + rand() * 0.13;
+    const limbs = buildZombieVisualRig(
+      assets,
+      rand,
+      castShadow,
+      isSprinter || isShadowWalker,
+      variantIndex,
+      isShadowWalker,
+    );
+    const bodyScale = isJuggernaut
+      ? 1.72
+      : isShadowWalker
+        ? 1.03 + rand() * 0.09
+        : 0.94 + rand() * 0.13;
     // Juggernaut freakazoid: towering broad-shouldered hulk built from the exact existing zombie rig
     if (isJuggernaut) {
       limbs.rig.scale.set(bodyScale * 1.24, bodyScale * 1.04, bodyScale * 1.20);
       limbs.contactShadow.scale.setScalar(1.95);
+    } else if (isShadowWalker) {
+      limbs.rig.scale.set(bodyScale * 0.96, bodyScale * 1.04, bodyScale * 0.96);
     } else if (isSprinter) {
       limbs.rig.scale.set(bodyScale * 0.90, bodyScale * 1.03, bodyScale * 0.92);
     } else {
@@ -811,14 +1174,55 @@ export function buildProceduralZombieSystem(
     // make them SKINNY and MISSHAPEN on the existing rig. Starved thin limbs
     // stretched too long, asymmetric leg/arm lengths, a pinched starved
     // torso, one shoulder dropped lower than its pair, a constant twisted
-    // spine and a heavier dead-weight head loll. (The Shadow Walker class
-    // that takes this deform further is specced separately for Antigravity —
-    // see agy-brief-walker-menu-horror-2026-11-30.md.)
+    // spine and a heavier dead-weight head loll.
     let legLenL = 1;
     let legLenR = 1;
     let lollMul = 1;
     let spineTwist = 0;
-    if (!isJuggernaut) {
+    let walkerArmLenL = 1;
+    let walkerArmLenR = 1;
+    if (isShadowWalker && limbs.walker) {
+      const thinLeg = 0.55 + rand() * 0.10;
+      legLenL = 1.14 + rand() * 0.10;
+      legLenR = legLenL + (rand() - 0.5) * 0.08;
+      const thinArm = 0.50 + rand() * 0.10;
+      walkerArmLenL = 1.24 + rand() * 0.12;
+      walkerArmLenR = walkerArmLenL + (rand() - 0.5) * 0.10;
+      limbs.leftHipPivot.scale.set(thinLeg, legLenL, thinLeg);
+      limbs.rightHipPivot.scale.set(thinLeg, legLenR, thinLeg);
+
+      // Stretch arm meshes & elbow/hand pivot offsets directly so articulated fingers keep crisp 1:1 scale
+      const wd = limbs.walker;
+      wd.leftUpperArmMesh.scale.set(thinArm, walkerArmLenL, thinArm);
+      wd.leftUpperArmMesh.position.y = -0.148 * walkerArmLenL;
+      limbs.leftElbowPivot.position.y = -0.292 * walkerArmLenL;
+      wd.leftForearmMesh.scale.set(thinArm * 0.90, walkerArmLenL, thinArm * 0.90);
+      wd.leftForearmMesh.position.y = -0.132 * walkerArmLenL;
+      wd.leftHand.handPivot.position.set(0, -0.318 * walkerArmLenL, 0.014);
+
+      wd.rightUpperArmMesh.scale.set(thinArm, walkerArmLenR, thinArm);
+      wd.rightUpperArmMesh.position.y = -0.148 * walkerArmLenR;
+      limbs.rightElbowPivot.position.y = -0.292 * walkerArmLenR;
+      wd.rightForearmMesh.scale.set(thinArm * 0.90, walkerArmLenR, thinArm * 0.90);
+      wd.rightForearmMesh.position.y = -0.132 * walkerArmLenR;
+      wd.rightHand.handPivot.position.set(0, -0.318 * walkerArmLenR, 0.014);
+
+      // Pinched starved ribcage + asymmetric dropped shoulder + wet-rope spine twist
+      const torsoThinX = 0.72 + rand() * 0.06;
+      const torsoThinZ = 0.78 + rand() * 0.08;
+      limbs.spinePivot.scale.set(torsoThinX, 1.0, torsoThinZ);
+      const dropLeft = rand() < 0.5;
+      const dropPivot = dropLeft ? limbs.leftShoulderPivot : limbs.rightShoulderPivot;
+      const highPivot = dropLeft ? limbs.rightShoulderPivot : limbs.leftShoulderPivot;
+      const dropAmt = 0.02 + rand() * 0.03;
+      dropPivot.position.y -= dropAmt;
+      dropPivot.position.z += 0.014;
+      highPivot.position.y += 0.012;
+      wd.collarMesh.rotation.z = (dropLeft ? -1 : 1) * 0.14;
+
+      lollMul = 1.65 + rand() * 0.10;
+      spineTwist = (rand() < 0.5 ? -1 : 1) * (0.14 + rand() * 0.03);
+    } else if (!isJuggernaut) {
       const thinLeg = 0.66 + rand() * 0.14;
       legLenL = 1.05 + rand() * 0.09;
       legLenR = legLenL + (rand() - 0.5) * 0.07;
@@ -853,11 +1257,14 @@ export function buildProceduralZombieSystem(
       bounds: rayBox,
     };
 
+    const walkerStanceLock = isShadowWalker ? (opts?.walkerStance ?? null) : null;
+    const walkerStartCrawl = walkerStanceLock === 'crawl';
+
     const ag: ProceduralZombieAgent = {
       id,
       key,
-      faceId: isJuggernaut ? 'juggernaut' : 'procedural',
-      fabricId: isJuggernaut ? 'juggernaut' : 'street',
+      faceId: isShadowWalker ? 'shadow_walker' : isJuggernaut ? 'juggernaut' : 'procedural',
+      fabricId: isShadowWalker ? 'shadow_walker' : isJuggernaut ? 'juggernaut' : 'street',
       voiceSeed: id,
       zone: 'outbreak',
       districtId: 'DEMO',
@@ -875,8 +1282,9 @@ export function buildProceduralZombieSystem(
       dying: false,
       deathTimer: 0,
       isSprinter,
-      isCrawler: false,
+      isCrawler: walkerStartCrawl,
       isJuggernaut,
+      isShadowWalker,
       detectRadius: opts?.detectRadius ?? 90,
       suspicion: 1,
       loseSightTimer: 0,
@@ -899,9 +1307,9 @@ export function buildProceduralZombieSystem(
       bodyScale,
       stompStepAccum: 0,
       gaitPhase: rand() * Math.PI * 2,
-      gaitRate: isJuggernaut ? 0.88 : 0.92 + rand() * 0.18,
+      gaitRate: isJuggernaut ? 0.88 : isShadowWalker ? 1.0 : 0.92 + rand() * 0.18,
       limpSide: rand() < 0.5 ? -1 : 1,
-      hunchBase: isJuggernaut ? 0.36 : 0.3 + rand() * 0.16,
+      hunchBase: isJuggernaut ? 0.36 : isShadowWalker ? 0.46 + rand() * 0.10 : 0.3 + rand() * 0.16,
       armReachOffset: rand() * Math.PI * 2,
       staggerTimer: 0,
       staggerDuration: 0.24,
@@ -950,11 +1358,24 @@ export function buildProceduralZombieSystem(
       headRx: 0,
       headRz: 0,
       bloodPoolRadius: 0.08,
-      bloodPoolTarget: 0.64 + rand() * 0.30,
+      bloodPoolTarget: isShadowWalker ? 0.60 + rand() * 0.22 : 0.64 + rand() * 0.30,
       legLenL,
       legLenR,
       lollMul,
       spineTwist,
+      walkerStanceLock,
+      walkerHeadYaw: (rand() - 0.5) * 0.6,
+      walkerHeadSpinRate: (rand() < 0.5 ? -1 : 1) * (0.50 + rand() * 0.10),
+      walkerHeadLollBase: (rand() < 0.5 ? -1 : 1) * (0.34 + rand() * 0.18),
+      walkerArmLenL,
+      walkerArmLenR,
+      walkerCrawl01: walkerStartCrawl ? 1 : 0,
+      walkerCrawlMode: walkerStartCrawl,
+      walkerCrawlTimer: 1.8 + rand() * 2.4,
+      walkerKillPitch: 0,
+      walkerReverted: false,
+      walkerDeathSplatterDone: false,
+      walkerBloodDripTimer: 0,
       lastKnownX: x + Math.sin(yaw) * 6,
       lastKnownZ: z + Math.cos(yaw) * 6,
       searchTargetX: x,
@@ -971,7 +1392,11 @@ export function buildProceduralZombieSystem(
     };
 
     // Pose immediately on spawn so frame 0 has grounded feet (zero T-pose or hover)
-    animateLivingZombie(ag, 0.001, 0);
+    if (isShadowWalker) {
+      animateLivingShadowWalker(ag, 0.001, 0);
+    } else {
+      animateLivingZombie(ag, 0.001, 0);
+    }
     updateAgentRayBox(ag);
 
     agents.push(ag);
@@ -981,8 +1406,10 @@ export function buildProceduralZombieSystem(
   };
 
   function updateAgentRayBox(ag: ProceduralZombieAgent) {
-    const halfW = (ag.isJuggernaut ? 0.50 : 0.36) * ag.bodyScale;
-    const h = (ag.isJuggernaut ? 1.84 : 1.78) * ag.bodyScale;
+    const halfW = (ag.isJuggernaut ? 0.50 : ag.isShadowWalker ? 0.34 : 0.36) * ag.bodyScale;
+    const standH = ag.isJuggernaut ? 1.84 : 1.78;
+    const h =
+      (ag.isShadowWalker ? (ag.walkerCrawl01 > 0.5 ? 0.95 : 1.78) : standH) * ag.bodyScale;
     ag.rayBox.min.set(ag.x - halfW, ag.y, ag.z - halfW);
     ag.rayBox.max.set(ag.x + halfW, ag.y + h, ag.z + halfW);
   }
@@ -1061,6 +1488,25 @@ export function buildProceduralZombieSystem(
       ag.root.visible = true;
 
       if (!ag.alive || ag.dying) {
+        ag.deathTimer += dt;
+        // SHADOW WALKER DEATH LAW (A8 exact order):
+        // 1. At death + 0.30 s: restore every material saved in A4 (fingers included) and hide eyeGroup
+        // 2. At death + 0.45 s: fire spawnBloodBurst (count ~26) at torso height and set bloodPoolTarget >= 1.0
+        // Revert ALWAYS precedes splatter — never simultaneous.
+        if (ag.isShadowWalker) {
+          if (!ag.walkerReverted && ag.deathTimer >= 0.30) {
+            ag.walkerReverted = true;
+            setShadowWalkerBlack(ag, false);
+          }
+          if (!ag.walkerDeathSplatterDone && ag.deathTimer >= 0.45) {
+            ag.walkerDeathSplatterDone = true;
+            const bx = ag.x + ag.fallDir * 0.38 * Math.sin(ag.yaw);
+            const bz = ag.z + ag.fallDir * 0.38 * Math.cos(ag.yaw);
+            spawnBloodBurst(bx, ag.y + 0.36 * ag.bodyScale, bz, 26);
+            ag.bloodPoolTarget = Math.max(ag.bloodPoolTarget, 1.0);
+          }
+        }
+
         // GRAVITY (Muse gore pass): a corpse that slides/flies off a platform
         // edge FALLS to the floor below — pitching over as it drops (tumble) —
         // instead of snapping to the lower floor.
@@ -1146,7 +1592,8 @@ export function buildProceduralZombieSystem(
           const cosP = Math.cos(pitch);
           const sinP = Math.sin(pitch);
           const headH = 1.42 * ag.bodyScale;
-          const pelvisY = CORPSE_REST_Y + (STAND_HIP_Y - CORPSE_REST_Y) * Math.max(0, cosP);
+          const avgLegLen = (ag.legLenL + ag.legLenR) * 0.5;
+          const pelvisY = CORPSE_REST_Y + (STAND_HIP_Y * avgLegLen - CORPSE_REST_Y) * Math.max(0, cosP);
           const lz = ag.fallDir * 0.16 * Math.sin(Math.abs(pitch)) + headH * sinP;
           const hx = ag.x + lz * Math.sin(ag.yaw);
           const hz = ag.z + lz * Math.cos(ag.yaw);
@@ -1261,7 +1708,12 @@ export function buildProceduralZombieSystem(
 
       // --- HONEST SIGHTLINE LAW: solid walls/floors ALWAYS block zombie sight ---
       const eyeH = ag.isJuggernaut ? 2.4 : 1.45;
+      const sightRangeOk =
+        tgtIsHostile ||
+        playerCtx?.darkSightMaxM === undefined ||
+        distP <= playerCtx.darkSightMaxM;
       const hasDirectLOS =
+        sightRangeOk &&
         vertDistP < (ag.isJuggernaut ? 3.4 : 2.8) &&
         collisionWorld.hasLineOfSight3D(ag.x, ag.y + eyeH, ag.z, tgtX, tgtY + 1.45, tgtZ);
 
@@ -1289,8 +1741,10 @@ export function buildProceduralZombieSystem(
           const distSearch = Math.hypot(ag.searchTargetX - ag.x, ag.searchTargetZ - ag.z);
           if (ag.searchTimer === dt || distSearch < 1.1 || ag.searchTimer > 2.2) {
             if (ag.searchTimer > 2.2) {
-              ag.lastKnownX = tgtX;
-              ag.lastKnownZ = tgtZ;
+              if (sightRangeOk) {
+                ag.lastKnownX = tgtX;
+                ag.lastKnownZ = tgtZ;
+              }
               ag.searchTimer = 0.01;
               ag.searchSweepDir = ag.searchSweepDir === 1 ? -1 : 1;
             }
@@ -1368,8 +1822,36 @@ export function buildProceduralZombieSystem(
       const turnRate = ag.isJuggernaut ? 4.4 : ag.isSprinter ? 8.5 : 6.0;
       ag.yaw = normalizeAngle(ag.yaw + THREE.MathUtils.clamp(yawDiff, -turnRate * dt, turnRate * dt));
 
+      // Shadow Walker crawl target (A6): deterministic LOS + distance rule
+      if (ag.isShadowWalker) {
+        if (ag.walkerStanceLock === 'crawl') {
+          ag.walkerCrawlMode = true;
+        } else if (ag.walkerStanceLock === 'stand' || ag.walkerStanceLock === 'walk') {
+          ag.walkerCrawlMode = false;
+        } else {
+          ag.walkerCrawlMode =
+            hasDirectLOS &&
+            ag.attackState === 'none' &&
+            ag.knockdownT <= 0 &&
+            distP > 2.0 &&
+            distP < 10.0;
+        }
+        ag.isCrawler = ag.walkerCrawlMode;
+      }
+
       const jugCharge = ag.isJuggernaut && hasDirectLOS && distP < 12 ? 1.26 : 1.0;
-      const baseSpeed = ag.isJuggernaut ? 3.25 * jugCharge : ag.isSprinter ? 4.35 : 2.15;
+      const walkerUprightSpeed = 2.2;
+      const baseSpeed = ag.isShadowWalker
+        ? ag.walkerStanceLock === 'stand'
+          ? 0
+          : ag.walkerCrawl01 > 0.5
+            ? walkerUprightSpeed * 1.35
+            : walkerUprightSpeed
+        : ag.isJuggernaut
+          ? 3.25 * jugCharge
+          : ag.isSprinter
+            ? 4.35
+            : 2.15;
       const attackSlow =
         ag.attackState === 'none'
           ? 1.0
@@ -1384,6 +1866,7 @@ export function buildProceduralZombieSystem(
         ag.spurtTimer -= dt;
       } else if (
         !ag.isJuggernaut &&
+        !ag.isShadowWalker &&
         ag.knockdownT <= 0 &&
         ag.attackState === 'none' &&
         hasDirectLOS &&
@@ -1519,7 +2002,20 @@ export function buildProceduralZombieSystem(
       ag.x = clamped.x;
       ag.z = clamped.z;
       ag.y = sampleFloorY(ag.x, ag.y, ag.z);
-      animateLivingZombie(ag, dt, elapsed);
+      // Wounded Shadow Walker leaves its red behind on the floor via existing burst droplets (A7)
+      if (ag.isShadowWalker && ag.hp < ag.maxHp && ag.speedNow > 0.2) {
+        ag.walkerBloodDripTimer -= dt;
+        if (ag.walkerBloodDripTimer <= 0) {
+          ag.walkerBloodDripTimer = 0.22 + rand() * 0.14;
+          spawnBloodBurst(ag.x, ag.y + 0.35 * ag.bodyScale, ag.z, 2);
+        }
+      }
+
+      if (ag.isShadowWalker) {
+        animateLivingShadowWalker(ag, dt, elapsed);
+      } else {
+        animateLivingZombie(ag, dt, elapsed);
+      }
       // Knocked down by a flying body: fall, lie a beat, get back up
       if (ag.knockdownT > 0) poseZombieKnockdown(ag);
       updateAgentRayBox(ag);
@@ -1556,7 +2052,11 @@ export function buildProceduralZombieSystem(
     // reaction is biased to the struck channel in the ragdoll init.
     if (hitPoint) {
       const relH = (hitPoint.y - ag.y) / Math.max(0.5, ag.bodyScale);
-      ag.hitZone = relH >= 1.36 ? 'head' : relH >= 1.0 ? 'chest' : relH >= 0.78 ? 'body' : 'limb';
+      if (ag.isShadowWalker && ag.walkerCrawl01 > 0.5) {
+        ag.hitZone = relH >= 0.40 ? 'head' : relH >= 0.26 ? 'chest' : relH >= 0.15 ? 'body' : 'limb';
+      } else {
+        ag.hitZone = relH >= 1.36 ? 'head' : relH >= 1.0 ? 'chest' : relH >= 0.78 ? 'body' : 'limb';
+      }
     } else {
       ag.hitZone = 'body';
     }
@@ -1585,7 +2085,7 @@ export function buildProceduralZombieSystem(
 
     // Reveal & place persistent blood/wound decal on chest or back torso
     const wd = ag.limbs.woundDecal;
-    const torsoZ = ag.isSprinter ? 0.104 : 0.118;
+    const torsoZ = ag.isShadowWalker ? 0.084 : ag.isSprinter ? 0.104 : 0.118;
     let woundX = (rand() - 0.5) * 0.14;
     let woundY = 0.24 + rand() * 0.16;
     if (hitPoint) {
@@ -1607,18 +2107,22 @@ export function buildProceduralZombieSystem(
     wd.visible = true;
 
     // Dark maroon wet blood particle burst at impact point (proximity-scaled)
+    // Shadow Walker death law: non-lethal hits bleed immediately, but on the
+    // killing hit the death splatter waits for the beat after reverting to human!
     const burstX = hitPoint ? hitPoint.x : ag.x;
     const burstY = hitPoint ? hitPoint.y : ag.y + 1.15 * ag.bodyScale;
     const burstZ = hitPoint ? hitPoint.z : ag.z;
     const prox = bloodProximity(shooterPos, burstX, burstZ);
-    spawnBloodBurst(
-      burstX,
-      burstY,
-      burstZ,
-      Math.round((ag.hp <= 0 ? 18 : 10) * prox.countMul),
-      shooterPos,
-      prox.sizeMul,
-    );
+    if (!(ag.isShadowWalker && ag.hp <= 0)) {
+      spawnBloodBurst(
+        burstX,
+        burstY,
+        burstZ,
+        Math.round((ag.hp <= 0 ? 18 : 10) * prox.countMul),
+        shooterPos,
+        prox.sizeMul,
+      );
+    }
 
     if (ag.hp <= 0) {
       ag.hp = 0;
@@ -1628,8 +2132,13 @@ export function buildProceduralZombieSystem(
       ag.deathProgress = 0;
       ag.state = ZOMBIE_STATES.DEATH;
       ag.attackState = 'none';
+      if (ag.isShadowWalker && ag.limbs.walker) {
+        ag.walkerKillPitch = ag.limbs.pelvisPivot.rotation.x;
+        ag.walkerReverted = false;
+        ag.walkerDeathSplatterDone = false;
+      }
       if (shooterPos) {
-        ag.fallDir = hitFromFront ? -1 : 1;
+        ag.fallDir = ag.isShadowWalker && ag.walkerCrawl01 > 0.3 ? 1 : hitFromFront ? -1 : 1;
         const ix = ag.x - shooterPos.x;
         const iz = ag.z - shooterPos.z;
         const ilen = Math.hypot(ix, iz) || 1;
@@ -1637,6 +2146,7 @@ export function buildProceduralZombieSystem(
         ag.ragImpZ = iz / ilen;
         ag.ragImpStr = THREE.MathUtils.clamp(damage / 48, 0.55, 1.55);
       } else {
+        ag.fallDir = ag.isShadowWalker && ag.walkerCrawl01 > 0.3 ? 1 : -1;
         ag.ragImpX = -Math.sin(ag.yaw);
         ag.ragImpZ = -Math.cos(ag.yaw);
         ag.ragImpStr = 0.65;
@@ -1651,7 +2161,13 @@ export function buildProceduralZombieSystem(
       // whose single-hit damage clears shotgun-class (>= 45: a point-blank
       // pump blast aggregates 8 pellets x 9 = 72 into one call; carbine 18
       // and pistol 34 can never qualify) at point-blank range (<= 3.0 m).
-      if (ag.hitZone === 'head' && damage >= 45 && shooterPos && !ag.isJuggernaut) {
+      if (
+        ag.hitZone === 'head' &&
+        damage >= 45 &&
+        shooterPos &&
+        !ag.isJuggernaut &&
+        !ag.isShadowWalker
+      ) {
         const sd = Math.hypot(ag.x - shooterPos.x, ag.z - shooterPos.z);
         if (sd <= 3.0) {
           ag.headBlown = true;
@@ -1693,7 +2209,13 @@ export function buildProceduralZombieSystem(
       ag.state = ZOMBIE_STATES.DEATH;
       ag.attackState = 'none';
       ag.fallDir = -1;
-      ag.bloodPoolTarget = 0;
+      if (ag.isShadowWalker && ag.limbs.walker) {
+        ag.walkerKillPitch = ag.limbs.pelvisPivot.rotation.x;
+        ag.walkerReverted = false;
+        ag.walkerDeathSplatterDone = false;
+      } else {
+        ag.bloodPoolTarget = 0;
+      }
       ag.knockbackVx = 0;
       ag.knockbackVz = 0;
       return true;
@@ -1774,14 +2296,16 @@ export function buildProceduralZombieSystem(
     const isBlade =
       kind === 'chest_stab' || kind === 'overhead' || kind === 'underhand' || kind === 'slash';
     const proxM = bloodProximity(shooterPos, ag.x, ag.z);
-    spawnBloodBurst(
-      ag.x,
-      hitHeight,
-      ag.z,
-      Math.round((isBlade ? (ag.hp <= 0 ? 14 : 9) : 5) * proxM.countMul),
-      shooterPos,
-      proxM.sizeMul,
-    );
+    if (!(ag.isShadowWalker && ag.hp <= 0)) {
+      spawnBloodBurst(
+        ag.x,
+        hitHeight,
+        ag.z,
+        Math.round((isBlade ? (ag.hp <= 0 ? 14 : 9) : 5) * proxM.countMul),
+        shooterPos,
+        proxM.sizeMul,
+      );
+    }
 
     if (isBlade) {
       const wd = ag.limbs.woundDecal;
@@ -1803,7 +2327,17 @@ export function buildProceduralZombieSystem(
       ag.deathProgress = 0;
       ag.state = ZOMBIE_STATES.DEATH;
       ag.attackState = 'none';
-      ag.fallDir = kind === 'chest_stab' || kind === 'overhead' ? 1 : -1;
+      if (ag.isShadowWalker && ag.limbs.walker) {
+        ag.walkerKillPitch = ag.limbs.pelvisPivot.rotation.x;
+        ag.walkerReverted = false;
+        ag.walkerDeathSplatterDone = false;
+      }
+      ag.fallDir =
+        ag.isShadowWalker && ag.walkerCrawl01 > 0.3
+          ? 1
+          : kind === 'chest_stab' || kind === 'overhead'
+            ? 1
+            : -1;
       // Melee throw: direction from the blow itself, strength by kind, times
       // the same earned momentum term as bullet kills
       const kbLen = Math.hypot(knockbackVelX, knockbackVelZ);
@@ -1943,6 +2477,18 @@ export function buildProceduralZombieSystem(
     assets.dispose();
   };
 
+  const seedSearchTarget = (x: number, z: number) => {
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (!ag.alive || ag.dying) continue;
+      ag.alerted = true;
+      ag.lastKnownX = x;
+      ag.lastKnownZ = z;
+      ag.searchTimer = 0;
+      ag.yaw = Math.atan2(x - ag.x, z - ag.z);
+    }
+  };
+
   return {
     root,
     agents,
@@ -1955,6 +2501,7 @@ export function buildProceduralZombieSystem(
     applyMeleeHit,
     removeCorpse,
     clearAll,
+    seedSearchTarget,
     collectFlyingCorpses,
     registerCorpseChainHit,
     applyBlastReaction,

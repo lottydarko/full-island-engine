@@ -4,13 +4,32 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 export type CrtMenuMode = 'start' | 'paused';
 
+export type CrtMenuGlyph =
+  | 'building'
+  | 'door'
+  | 'skull'
+  | 'buildings'
+  | 'crate'
+  | 'tower'
+  | 'eye'
+  | 'flask'
+  | 'wavy_lines'
+  | 'speaker';
+
+export interface CrtMenuEntry {
+  id: string;
+  label: string;
+  glyph: CrtMenuGlyph;
+  kind: 'enter' | 'toggle';
+  value?: boolean;
+}
+
 interface CrtMenuOverlayProps {
   mode: CrtMenuMode;
+  entries: CrtMenuEntry[];
   crtWarp: boolean;
   audioEnabled: boolean;
-  onEnterWorld: () => void;
-  onToggleCrtWarp: () => void;
-  onToggleAudio: () => void;
+  onSelectEntry: (id: string) => void;
 }
 
 interface BloodRivulet {
@@ -191,36 +210,259 @@ class CrtMenuSynth {
   }
 }
 
-const ROW_BANDS: [number, number][] = [
-  [0.50, 0.61], // Row 0: ENTER WORLD
-  [0.62, 0.73], // Row 1: CRT WARP
-  [0.74, 0.85], // Row 2: AUDIO
-];
+function getCrtMenuLayout(count: number) {
+  const safeCount = Math.max(1, count);
+  const headerY = safeCount > 5 ? 104 : 186;
+  const dividerY = safeCount > 5 ? 148 : 254;
+  const listTop = safeCount > 5 ? 170 : 320;
+  const listBottom = 674;
+  const availH = listBottom - listTop;
+  const rowStep = Math.min(92, Math.floor(availH / safeCount));
+  const rowH = Math.max(36, Math.round(rowStep * 0.82));
+  const totalH = safeCount * rowStep;
+  const startY = listTop + (availH - totalH) * 0.5 + rowStep * 0.5;
+  return {
+    headerY,
+    dividerY,
+    startY,
+    rowStep,
+    rowH,
+    boxLeft: 132,
+    boxRight: 892,
+  };
+}
+
+function drawEntryGlyph(
+  ctx: CanvasRenderingContext2D,
+  glyph: CrtMenuGlyph,
+  cx: number,
+  cy: number,
+  color: string,
+  toggleOff: boolean,
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  switch (glyph) {
+    case 'building': {
+      // Warehouse block + sawtooth roof + bay door
+      ctx.beginPath();
+      ctx.moveTo(-11, 11);
+      ctx.lineTo(-11, -5);
+      ctx.lineTo(-4, -10);
+      ctx.lineTo(-4, -5);
+      ctx.lineTo(3, -10);
+      ctx.lineTo(3, -5);
+      ctx.lineTo(11, -10);
+      ctx.lineTo(11, 11);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.strokeRect(-4, 2, 8, 9);
+      ctx.fillRect(-8, -1, 2.5, 2.5);
+      ctx.fillRect(5.5, -1, 2.5, 2.5);
+      break;
+    }
+    case 'door': {
+      // Hotel doorframe + inner panel + doorknob
+      ctx.strokeRect(-8, -11, 16, 22);
+      ctx.strokeRect(-5, -8, 10, 16);
+      ctx.beginPath();
+      ctx.arc(3.2, 0.5, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-11, 11);
+      ctx.lineTo(11, 11);
+      ctx.stroke();
+      break;
+    }
+    case 'skull': {
+      // Cranium + hollow eyes + nose slit + teeth
+      ctx.beginPath();
+      ctx.arc(0, -2, 9.5, Math.PI * 0.85, Math.PI * 0.15, false);
+      ctx.lineTo(6, 5);
+      ctx.lineTo(5, 11);
+      ctx.lineTo(-5, 11);
+      ctx.lineTo(-6, 5);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-3.6, -2, 2.3, 0, Math.PI * 2);
+      ctx.arc(3.6, -2, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, 1.5);
+      ctx.lineTo(-1.4, 4);
+      ctx.lineTo(1.4, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-2.5, 7.5);
+      ctx.lineTo(-2.5, 11);
+      ctx.moveTo(0, 7.5);
+      ctx.lineTo(0, 11);
+      ctx.moveTo(2.5, 7.5);
+      ctx.lineTo(2.5, 11);
+      ctx.stroke();
+      break;
+    }
+    case 'buildings': {
+      // Staggered 3-building city skyline
+      ctx.strokeRect(-11, -3, 6.5, 14);
+      ctx.strokeRect(-3.5, -11, 7.5, 22);
+      ctx.strokeRect(5, -6, 6, 17);
+      ctx.fillRect(-9, 0, 2, 2);
+      ctx.fillRect(-9, 4.5, 2, 2);
+      ctx.fillRect(-1.5, -7.5, 3, 2);
+      ctx.fillRect(-1.5, -3, 3, 2);
+      ctx.fillRect(-1.5, 1.5, 3, 2);
+      ctx.fillRect(7, -2.5, 2, 2);
+      ctx.fillRect(7, 2.5, 2, 2);
+      break;
+    }
+    case 'crate': {
+      // Stencil warehouse crate with X brace
+      ctx.strokeRect(-10, -10, 20, 20);
+      ctx.strokeRect(-6.5, -6.5, 13, 13);
+      ctx.beginPath();
+      ctx.moveTo(-6.5, -6.5);
+      ctx.lineTo(6.5, 6.5);
+      ctx.moveTo(6.5, -6.5);
+      ctx.lineTo(-6.5, 6.5);
+      ctx.stroke();
+      break;
+    }
+    case 'tower': {
+      // Spire skyscraper silhouette
+      ctx.beginPath();
+      ctx.moveTo(-8, 11);
+      ctx.lineTo(-6, -2);
+      ctx.lineTo(-4, -2);
+      ctx.lineTo(-3, -8);
+      ctx.lineTo(0, -12.5);
+      ctx.lineTo(3, -8);
+      ctx.lineTo(4, -2);
+      ctx.lineTo(6, -2);
+      ctx.lineTo(8, 11);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -12.5);
+      ctx.lineTo(0, 11);
+      ctx.moveTo(-6, 3);
+      ctx.lineTo(6, 3);
+      ctx.stroke();
+      break;
+    }
+    case 'eye': {
+      // Horror eye: almond lids, iris ring, glowing pupil dot
+      ctx.beginPath();
+      ctx.moveTo(-12, 0);
+      ctx.quadraticCurveTo(0, -10.5, 12, 0);
+      ctx.quadraticCurveTo(0, 10.5, -12, 0);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'flask': {
+      // Erlenmeyer conical lab flask + liquid meniscus
+      ctx.beginPath();
+      ctx.moveTo(-3.5, -11);
+      ctx.lineTo(3.5, -11);
+      ctx.moveTo(-2.5, -11);
+      ctx.lineTo(-2.5, -4);
+      ctx.lineTo(-10, 9.5);
+      ctx.quadraticCurveTo(-10.5, 11, -8.5, 11);
+      ctx.lineTo(8.5, 11);
+      ctx.quadraticCurveTo(10.5, 11, 10, 9.5);
+      ctx.lineTo(2.5, -4);
+      ctx.lineTo(2.5, -11);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-6, 4.5);
+      ctx.quadraticCurveTo(0, 2.5, 6, 4.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-1.5, 7.5, 1.2, 0, Math.PI * 2);
+      ctx.arc(2.5, 6.8, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'wavy_lines': {
+      // 3 stacked CRT wave/warp lines
+      for (let row = -1; row <= 1; row++) {
+        const y0 = row * 6.5;
+        ctx.beginPath();
+        ctx.moveTo(-11, y0);
+        ctx.bezierCurveTo(-5, y0 - 4.5, -1, y0 + 4.5, 5, y0);
+        ctx.quadraticCurveTo(8.5, y0 - 3, 11, y0 + 0.5);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'speaker': {
+      // Speaker horn + sound arcs (or slash when muted)
+      ctx.beginPath();
+      ctx.moveTo(-10, -4);
+      ctx.lineTo(-5, -4);
+      ctx.lineTo(1, -9);
+      ctx.lineTo(1, 9);
+      ctx.lineTo(-5, 4);
+      ctx.lineTo(-10, 4);
+      ctx.closePath();
+      ctx.stroke();
+      if (toggleOff) {
+        ctx.beginPath();
+        ctx.moveTo(4, -5);
+        ctx.lineTo(11, 5);
+        ctx.moveTo(11, -5);
+        ctx.lineTo(4, 5);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(2, 0, 5.2, -0.75, 0.75);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(2, 0, 9.2, -0.82, 0.82);
+        ctx.stroke();
+      }
+      break;
+    }
+  }
+  ctx.restore();
+}
 
 export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
   mode,
+  entries,
   crtWarp,
   audioEnabled,
-  onEnterWorld,
-  onToggleCrtWarp,
-  onToggleAudio,
+  onSelectEntry,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const propsRef = useRef({
     mode,
+    entries,
     crtWarp,
     audioEnabled,
-    onEnterWorld,
-    onToggleCrtWarp,
-    onToggleAudio,
+    onSelectEntry,
   });
   propsRef.current = {
     mode,
+    entries,
     crtWarp,
     audioEnabled,
-    onEnterWorld,
-    onToggleCrtWarp,
-    onToggleAudio,
+    onSelectEntry,
   };
 
   const selectedRowRef = useRef(0);
@@ -750,9 +992,13 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
     crtGroup.add(screenMesh);
 
     const drawCrtScreen = (dt: number, elapsed: number) => {
-      const { mode: curMode, crtWarp: curWarp, audioEnabled: curAudio } =
-        propsRef.current;
+      const { mode: curMode, entries: curEntries } = propsRef.current;
+      const count = Math.max(1, curEntries.length);
+      if (selectedRowRef.current >= count) {
+        selectedRowRef.current = count - 1;
+      }
       const sel = selectedRowRef.current;
+      const layout = getCrtMenuLayout(count);
 
       // Dark tinted phosphor glass base (bright enough to contrast clearly against deep casing & crimson blood)
       sCtx.fillStyle = '#0c1316';
@@ -793,7 +1039,6 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
         const yStart = rv.y - rv.len;
         if (yEnd < 0 || yStart > 768) continue;
 
-        // Outer dark arterial clot shadow
         const outerGrad = sCtx.createLinearGradient(rv.x, yStart, rv.x, yEnd);
         outerGrad.addColorStop(0, 'rgba(78, 4, 8, 0)');
         outerGrad.addColorStop(0.28, `rgba(116, 8, 16, ${rv.alpha * 0.72})`);
@@ -816,7 +1061,6 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
         }
         sCtx.stroke();
 
-        // Bright inner wet crimson specular vein so blood pops unmistakably on dark glass
         const coreGrad = sCtx.createLinearGradient(rv.x, yStart, rv.x, yEnd);
         coreGrad.addColorStop(0, 'rgba(200, 18, 28, 0)');
         coreGrad.addColorStop(0.5, 'rgba(225, 28, 42, 0.65)');
@@ -837,7 +1081,6 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
         }
         sCtx.stroke();
 
-        // Viscous crimson droplet bead at bottom tip of rivulet
         const tipX =
           rv.x +
           Math.sin(yEnd * rv.wobbleFreq + rv.wobblePhase + elapsed * 0.85) * 6.5;
@@ -845,7 +1088,6 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
         sCtx.beginPath();
         sCtx.ellipse(tipX, yEnd, rv.width * 0.86, rv.width * 1.18, 0, 0, Math.PI * 2);
         sCtx.fill();
-        // Tiny wet glint on droplet bead
         sCtx.fillStyle = 'rgba(255, 155, 160, 0.65)';
         sCtx.beginPath();
         sCtx.arc(tipX - rv.width * 0.24, yEnd - rv.width * 0.28, rv.width * 0.22, 0, Math.PI * 2);
@@ -854,92 +1096,126 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
       sCtx.restore();
 
       // Subtle translucent dark plate behind text column so typography stays 100% readable over blood
-      const panelGrad = sCtx.createRadialGradient(512, 430, 80, 512, 430, 420);
-      panelGrad.addColorStop(0, 'rgba(8, 13, 16, 0.42)');
-      panelGrad.addColorStop(1, 'rgba(8, 13, 16, 0.08)');
+      const panelGrad = sCtx.createRadialGradient(512, 420, 80, 512, 420, 460);
+      panelGrad.addColorStop(0, 'rgba(8, 13, 16, 0.56)');
+      panelGrad.addColorStop(1, 'rgba(8, 13, 16, 0.14)');
       sCtx.fillStyle = panelGrad;
-      sCtx.fillRect(190, 120, 644, 540);
+      sCtx.fillRect(110, 68, 804, 620);
 
-      // LAYER 2: HIGH-CONTRAST PLAIN FUNCTIONAL LABELS (NO invented titles/names!)
-      const header = curMode === 'start' ? 'START' : 'PAUSED';
+      // LAYER 2: HIGH-CONTRAST RUSSIAN HEADER (СТАРТ / ПАУЗА)
+      const header = curMode === 'start' ? 'СТАРТ' : 'ПАУЗА';
+      const headerSize = curEntries.length > 5 ? 58 : 88;
       sCtx.textAlign = 'center';
       sCtx.textBaseline = 'middle';
-      sCtx.font = '700 92px "Oxanium", "JetBrains Mono", monospace';
-      // Chromatic cyan/crimson phosphor echo + crisp main header
-      sCtx.fillStyle = 'rgba(255, 42, 56, 0.48)';
-      sCtx.fillText(header, 517, 198);
-      sCtx.fillStyle = 'rgba(110, 240, 220, 0.34)';
-      sCtx.fillText(header, 507, 194);
+      sCtx.font = `700 ${headerSize}px "Oxanium", "JetBrains Mono", monospace`;
+      sCtx.fillStyle = 'rgba(255, 42, 56, 0.52)';
+      sCtx.fillText(header, 516, layout.headerY + 2);
+      sCtx.fillStyle = 'rgba(110, 240, 220, 0.36)';
+      sCtx.fillText(header, 508, layout.headerY - 2);
       sCtx.fillStyle = '#effcf8';
-      sCtx.fillText(header, 512, 196);
+      sCtx.fillText(header, 512, layout.headerY);
 
       // Crisp horizontal divider bar
       sCtx.fillStyle = 'rgba(176, 224, 218, 0.45)';
-      sCtx.fillRect(242, 282, 540, 3);
+      sCtx.fillRect(156, layout.dividerY, 712, 3);
 
-      // Three plain functional menu rows (NO board-train option!)
-      const options = [
-        'ENTER WORLD',
-        `CRT WARP: ${curWarp ? 'ON' : 'OFF'}`,
-        `AUDIO: ${curAudio ? 'ON' : 'OFF'}`,
-      ];
+      // Generalized N-entry rows with vector glyph beside every entry & Russian toggle badges
+      const boxW = layout.boxRight - layout.boxLeft;
+      const fontSize = curEntries.length > 7 ? 24 : curEntries.length > 4 ? 28 : 38;
+      const halfH = layout.rowH * 0.5;
+      const glyphCx = layout.boxLeft + 40;
+      const textX = layout.boxLeft + 74;
 
-      sCtx.font = '700 40px "JetBrains Mono", monospace';
-      for (let i = 0; i < options.length; i++) {
-        const yCenter = 426 + i * 94;
+      for (let i = 0; i < curEntries.length; i++) {
+        const entry = curEntries[i];
+        const yCenter = layout.startY + i * layout.rowStep;
         const active = i === sel;
+
+        // Subtle group hairline before home settings row (when home toggles follow enter rows)
+        if (i > 0 && entry.kind === 'toggle' && curEntries[i - 1].kind === 'enter') {
+          sCtx.fillStyle = 'rgba(176, 224, 218, 0.24)';
+          sCtx.fillRect(layout.boxLeft + 24, yCenter - layout.rowStep * 0.5, boxW - 48, 2);
+        }
+
         if (active) {
-          sCtx.fillStyle = 'rgba(168, 22, 32, 0.62)';
-          sCtx.fillRect(232, yCenter - 36, 560, 72);
+          sCtx.fillStyle = 'rgba(168, 22, 32, 0.70)';
+          sCtx.fillRect(layout.boxLeft, yCenter - halfH, boxW, layout.rowH);
           sCtx.strokeStyle = 'rgba(255, 86, 94, 0.95)';
           sCtx.lineWidth = 3;
-          sCtx.strokeRect(232, yCenter - 36, 560, 72);
-          sCtx.fillStyle = 'rgba(255, 70, 82, 0.45)';
-          sCtx.fillText(`> ${options[i]} <`, 515, yCenter + 2);
-          sCtx.fillStyle = '#ffffff';
-          sCtx.fillText(`> ${options[i]} <`, 512, yCenter);
+          sCtx.strokeRect(layout.boxLeft, yCenter - halfH, boxW, layout.rowH);
         } else {
-          sCtx.fillStyle = 'rgba(10, 16, 18, 0.55)';
-          sCtx.fillRect(262, yCenter - 30, 500, 60);
-          sCtx.fillStyle = '#c2ded8';
-          sCtx.fillText(options[i], 512, yCenter);
+          sCtx.fillStyle = 'rgba(10, 16, 18, 0.60)';
+          sCtx.fillRect(layout.boxLeft + 10, yCenter - halfH + 2, boxW - 20, layout.rowH - 4);
+          sCtx.strokeStyle = 'rgba(130, 190, 182, 0.14)';
+          sCtx.lineWidth = 1;
+          sCtx.strokeRect(layout.boxLeft + 10, yCenter - halfH + 2, boxW - 20, layout.rowH - 4);
+        }
+
+        const isToggleOff = entry.kind === 'toggle' && !entry.value;
+        const fgColor = active ? '#ffffff' : isToggleOff ? '#9ab3af' : '#d2eae4';
+
+        // Crisp drawn vector glyph beside every entry
+        drawEntryGlyph(sCtx, entry.glyph, glyphCx, yCenter, active ? '#ffffff' : '#9ee8db', isToggleOff);
+
+        // Left-aligned entry label
+        sCtx.font = `700 ${fontSize}px "JetBrains Mono", monospace`;
+        sCtx.textAlign = 'left';
+        sCtx.textBaseline = 'middle';
+        const displayLabel = active ? `> ${entry.label}` : entry.label;
+        if (active) {
+          sCtx.fillStyle = 'rgba(255, 70, 82, 0.48)';
+          sCtx.fillText(displayLabel, textX + 2, yCenter + 1.5);
+        }
+        sCtx.fillStyle = fgColor;
+        sCtx.fillText(displayLabel, textX, yCenter);
+
+        // Toggle badge (ВКЛ / ВЫКЛ) right-aligned
+        if (entry.kind === 'toggle') {
+          const stateText = entry.value ? 'ВКЛ' : 'ВЫКЛ';
+          sCtx.textAlign = 'right';
+          sCtx.fillStyle = entry.value ? '#8ff5d8' : active ? '#ffe4e6' : '#ff6b74';
+          sCtx.fillText(stateText, layout.boxRight - 26, yCenter);
+        } else if (active) {
+          sCtx.textAlign = 'right';
+          sCtx.fillStyle = 'rgba(255, 190, 195, 0.92)';
+          sCtx.fillText('↵', layout.boxRight - 26, yCenter);
         }
       }
 
-      // Plain control guide along bottom of glass
-      sCtx.font = '600 22px "JetBrains Mono", monospace';
-      sCtx.fillStyle = 'rgba(194, 224, 220, 0.78)';
-      sCtx.fillText('W/S SELECT   •   A/D ANGLE   •   ENTER CONFIRM', 512, 694);
+      // Russian control hint along bottom of glass
+      sCtx.textAlign = 'center';
+      sCtx.font = '600 20px "JetBrains Mono", monospace';
+      sCtx.fillStyle = 'rgba(194, 224, 220, 0.84)';
+      sCtx.fillText('W/S ВЫБОР   •   A/D РАКУРС   •   ENTER / КЛИК ПОДТВЕРДИТЬ', 512, 708);
 
       screenTex.needsUpdate = true;
     };
 
     const activateRow = (rowIdx: number) => {
-      if (launchingRef.current) return;
+      const curEntries = propsRef.current.entries;
+      if (launchingRef.current || rowIdx < 0 || rowIdx >= curEntries.length) return;
+      const entry = curEntries[rowIdx];
       glitchBurstRef.current = 1.0;
-      if (rowIdx === 0) {
+      if (entry.kind === 'enter') {
         launchingRef.current = true;
         synth.playConfirmStab();
         window.setTimeout(() => {
-          propsRef.current.onEnterWorld();
+          propsRef.current.onSelectEntry(entry.id);
         }, 125);
-      } else if (rowIdx === 1) {
-        synth.playRelayClick(1.15);
-        propsRef.current.onToggleCrtWarp();
-      } else if (rowIdx === 2) {
-        synth.playRelayClick(0.92);
-        propsRef.current.onToggleAudio();
+      } else {
+        synth.playRelayClick(entry.id === 'crt_warp' ? 1.15 : 0.92);
+        propsRef.current.onSelectEntry(entry.id);
       }
     };
 
     const selectRow = (nextRow: number) => {
-      const clamped = ((nextRow % 3) + 3) % 3;
+      const count = Math.max(1, propsRef.current.entries.length);
+      const clamped = ((nextRow % count) + count) % count;
       if (clamped !== selectedRowRef.current) {
         selectedRowRef.current = clamped;
-        // Flip azimuth +/-23 deg on EVERY row transition (including wrap-around 0 <-> 2)
         camSideRef.current = camSideRef.current === 1 ? -1 : 1;
         glitchBurstRef.current = 1.0;
-        synth.playRelayClick(1.0 + clamped * 0.06);
+        synth.playRelayClick(1.0 + (clamped / Math.max(1, count - 1)) * 0.14);
       }
     };
 
@@ -971,15 +1247,31 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
     const ndc = new THREE.Vector2();
 
     const pickRowAtPointer = (clientX: number, clientY: number): number => {
+      const count = propsRef.current.entries.length;
+      if (count <= 0) return -1;
       const rect = renderer.domElement.getBoundingClientRect();
       ndc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
       ndc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
       raycaster.setFromCamera(ndc, camera);
       const hits = raycaster.intersectObject(screenMesh, false);
       if (hits.length === 0 || !hits[0].uv) return -1;
-      const topFrac = 1 - hits[0].uv.y;
-      for (let i = 0; i < ROW_BANDS.length; i++) {
-        if (topFrac >= ROW_BANDS[i][0] && topFrac <= ROW_BANDS[i][1]) {
+      let u = hits[0].uv.x;
+      let v = hits[0].uv.y;
+      if (propsRef.current.crtWarp) {
+        const cx = u * 2 - 1;
+        const cy = v * 2 - 1;
+        const r2 = cx * cx + cy * cy;
+        const s = 0.89 + 0.24 * r2 + 0.09 * r2 * r2;
+        u = cx * s * 0.5 + 0.5;
+        v = cy * s * 0.5 + 0.5;
+      }
+      const px = u * 1024;
+      const py = (1 - v) * 768;
+      const layout = getCrtMenuLayout(count);
+      if (px < layout.boxLeft || px > layout.boxRight) return -1;
+      for (let i = 0; i < count; i++) {
+        const yc = layout.startY + i * layout.rowStep;
+        if (Math.abs(py - yc) <= layout.rowStep * 0.5) {
           return i;
         }
       }
@@ -1023,7 +1315,8 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
     const AZIMUTH_RAD = (23 * Math.PI) / 180;
     const CAM_DIST = 2.94;
     let curAzimuth = camSideRef.current * AZIMUTH_RAD;
-    let curRowPitch = -0.18;
+    const initCount = Math.max(1, propsRef.current.entries.length);
+    let curRowPitch = initCount > 1 ? 0.5 * 0.34 : 0;
     let lastTime = performance.now();
     let elapsed = 0;
     let rafId = 0;
@@ -1053,7 +1346,9 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
       const targetAz = camSideRef.current * AZIMUTH_RAD;
       curAzimuth += (targetAz - curAzimuth) * (1 - Math.exp(-11.5 * rawDt));
 
-      const targetRowPitch = (selectedRowRef.current - 1) * -0.18;
+      const count = Math.max(1, propsRef.current.entries.length);
+      const rowFrac = count > 1 ? selectedRowRef.current / (count - 1) - 0.5 : 0;
+      const targetRowPitch = rowFrac * -0.34;
       curRowPitch += (targetRowPitch - curRowPitch) * (1 - Math.exp(-11.5 * rawDt));
 
       const camX = Math.sin(curAzimuth) * CAM_DIST;
@@ -1176,7 +1471,7 @@ export const CrtMenuOverlay: React.FC<CrtMenuOverlayProps> = ({
       className="fixed inset-0 z-40 flex items-center justify-center bg-[#06080b]/92 select-none"
       role="dialog"
       aria-modal="true"
-      aria-label={mode === 'start' ? 'START' : 'PAUSED'}
+      aria-label={mode === 'start' ? 'СТАРТ' : 'ПАУЗА'}
     >
       <div ref={mountRef} className="w-full h-full" />
     </div>

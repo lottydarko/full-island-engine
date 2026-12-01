@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { WallRunEngine } from '../lab/WallRunEngine';
 import { demoAlbum } from '../sim/demoAlbum';
 import type { DemoHudState, DemoMapId } from '../sim/demo2Mode';
+import { CrtMenuOverlay, type CrtMenuEntry } from './CrtMenuOverlay';
 import { DemoOverlay } from './DemoOverlay';
 
 const INITIAL_HUD: DemoHudState = {
@@ -67,6 +68,7 @@ function getInitialMapId(): DemoMapId {
   if (m === 'cityscape') return 'cityscape';
   if (m === 'warehouse') return 'warehouse';
   if (m === 'warehouse_war') return 'warehouse_war';
+  if (m === 'warehouse_horror' || m === 'horror') return 'warehouse_horror';
   if (m === 'skyscraper' || m === 'tower') return 'skyscraper';
   if (m === 'archive_hall' || m === 'archive') return 'archive_hall';
   return 'warehouse_war';
@@ -145,6 +147,8 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
   const [pointerLocked, setPointerLocked] = useState(false);
   const [gamepadConnected, setGamepadConnected] = useState(false);
   const [damagePulse, setDamagePulse] = useState(false);
+  const [crtWarp, setCrtWarp] = useState(true);
+  const [audioEnabled, setAudioEnabled] = useState(true);
   const pulseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -256,8 +260,9 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     engineRef.current?.setMap(mapId, false);
   };
 
-  const handleStartFight = () => {
-    if (selectedMap !== 'hotel') {
+  const handleStartFight = (mapOverride?: DemoMapId) => {
+    const activeMap = mapOverride ?? selectedMap;
+    if (activeMap !== 'hotel') {
       demoAlbum.setMusicYielded(false);
       demoAlbum.start();
     } else {
@@ -265,6 +270,70 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
     }
     engineRef.current?.startFight();
     engineRef.current?.requestPointerLock();
+  };
+
+  const handleRestartRun = () => {
+    engineRef.current?.restartCurrentRun();
+    handleStartFight();
+  };
+
+  const handleExitToMenu = () => {
+    engineRef.current?.stopToIdle();
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const menuEntries = useMemo<CrtMenuEntry[]>(
+    () => [
+      { id: 'warehouse_war', label: 'СКЛАД · ТРЁХСТОРОННЯЯ ВОЙНА', glyph: 'building', kind: 'enter' },
+      { id: 'hotel', label: 'ГОСТИНИЦА · НОМЕР 101', glyph: 'door', kind: 'enter' },
+      { id: 'archive_hall', label: 'АРХИВ · ЗАЛ', glyph: 'skull', kind: 'enter' },
+      { id: 'cityscape', label: 'ГОРОД · РАЙОН', glyph: 'buildings', kind: 'enter' },
+      { id: 'warehouse', label: 'СКЛАД · АРЕНА', glyph: 'crate', kind: 'enter' },
+      { id: 'skyscraper', label: 'БАШНЯ · НЕБОСКРЁБ', glyph: 'tower', kind: 'enter' },
+      { id: 'warehouse_horror', label: 'ТЁМНЫЙ СКЛАД · ЛИФТ', glyph: 'eye', kind: 'enter' },
+      { id: 'behavior_lab', label: 'ЛАБОРАТОРИЯ ПОВЕДЕНИЯ', glyph: 'flask', kind: 'enter' },
+      { id: 'crt_warp', label: 'ИСКАЖЕНИЕ ЭЛТ', glyph: 'wavy_lines', kind: 'toggle', value: crtWarp },
+      { id: 'audio', label: 'ЗВУК', glyph: 'speaker', kind: 'toggle', value: audioEnabled },
+    ],
+    [crtWarp, audioEnabled],
+  );
+
+  const handleSelectMenuEntry = (id: string) => {
+    if (id === 'crt_warp') {
+      setCrtWarp((prev) => !prev);
+      return;
+    }
+    if (id === 'audio') {
+      setAudioEnabled((prev) => {
+        const next = !prev;
+        engineRef.current?.setMuted(!next);
+        demoAlbum.setMuted(!next);
+        return next;
+      });
+      return;
+    }
+    if (id === 'behavior_lab') {
+      onOpenBehaviorLab?.();
+      return;
+    }
+    if (
+      id === 'warehouse_war' ||
+      id === 'hotel' ||
+      id === 'archive_hall' ||
+      id === 'cityscape' ||
+      id === 'warehouse' ||
+      id === 'skyscraper' ||
+      id === 'warehouse_horror'
+    ) {
+      handleSelectMap(id);
+      handleStartFight(id);
+    }
   };
 
   const handleRelock = () => {
@@ -329,170 +398,15 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
         </div>
       )}
 
-      {/* Entry overlay: RED & WHITE 1970s Soviet constructivist title for THE HOTEL + map selector */}
+      {/* Front door CRT computer menu (Deliverable B) */}
       {isIdle && (
-        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-6 bg-black/62">
-          {selectedMap === 'hotel' ? (
-            <div className="flex flex-col items-center gap-2">
-              <div className="flex items-stretch border-2 border-[#f4efe6] bg-[#121418]/92 shadow-2xl">
-                <div className="w-3 bg-[#b91c1c]" />
-                <div className="px-7 py-4 flex flex-col items-center">
-                  <div className="text-[11px] font-mono-hud tracking-[0.36em] text-[#b91c1c] font-bold uppercase mb-1">
-                    ★ 1974 · КОРПУС А + ПРИСТРОЙКА ★
-                  </div>
-                  <div className="text-5xl font-black tracking-[0.28em] text-[#f4efe6]">
-                    ГОСТИНИЦА
-                  </div>
-                  <div className="mt-1.5 w-full h-[2px] bg-[#b91c1c]" />
-                  <div className="mt-1.5 text-[11px] font-mono-hud tracking-[0.34em] text-[#d6d0c4]">
-                    THE HOTEL · НОМЕР 101 → ВОДОНАПОРНАЯ БАШНЯ
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : selectedMap === 'warehouse_war' ? (
-            <div className="flex flex-col items-center gap-2">
-              <div className="flex items-stretch border-2 border-[#f4efe6]/80 bg-[#10141a]/92 shadow-2xl">
-                <div className="w-3 bg-[#b91c1c]" />
-                <div className="px-7 py-4 flex flex-col items-center">
-                  <div className="text-[11px] font-mono-hud tracking-[0.34em] text-[#d6a346] font-bold uppercase mb-1">
-                    3 FLOORS · FREIGHT ELEVATOR · 3-WAY WAR
-                  </div>
-                  <div className="text-5xl font-black tracking-[0.22em] text-[#f4efe6]">
-                    THE WAREHOUSE
-                  </div>
-                  <div className="mt-1.5 w-full h-[2px] bg-[#b91c1c]" />
-                  <div className="mt-1.5 text-[11px] font-mono-hud tracking-[0.26em] text-[#c7d0d9]">
-                    F01 WAREHOUSE WAR → F02 SORTING DECK → F03 JUGGERNAUT
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="text-4xl font-bold tracking-[0.35em] text-[#f4efe6] drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
-              {selectedMap === 'cityscape'
-                ? 'THE CITYSCAPE'
-                : selectedMap === 'warehouse'
-                  ? 'СКЛАД · ARENA'
-                  : selectedMap === 'skyscraper'
-                    ? 'БАШНЯ · SKYSCRAPER'
-                    : 'АРХИВ · ЗАЛ'}
-            </div>
-          )}
-
-          {/* Map selector */}
-          <div className="flex flex-wrap items-center justify-center gap-2.5 px-4">
-            <button
-              type="button"
-              data-testid="map-warehouse-war"
-              onClick={() => handleSelectMap('warehouse_war')}
-              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
-                selectedMap === 'warehouse_war'
-                  ? 'bg-[#b91c1c] border-[#f4efe6] text-[#f4efe6] font-bold'
-                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
-              }`}
-            >
-              THE WAREHOUSE · 3-WAY WAR
-            </button>
-            <button
-              type="button"
-              data-testid="map-hotel"
-              onClick={() => handleSelectMap('hotel')}
-              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
-                selectedMap === 'hotel'
-                  ? 'bg-[#b91c1c] border-[#f4efe6] text-[#f4efe6] font-bold'
-                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
-              }`}
-            >
-              ГОСТИНИЦА · THE HOTEL
-            </button>
-            <button
-              type="button"
-              data-testid="map-archive"
-              onClick={() => handleSelectMap('archive_hall')}
-              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
-                selectedMap === 'archive_hall'
-                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
-                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
-              }`}
-            >
-              АРХИВ · ЗАЛ
-            </button>
-            <button
-              type="button"
-              data-testid="map-cityscape"
-              onClick={() => handleSelectMap('cityscape')}
-              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
-                selectedMap === 'cityscape'
-                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
-                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
-              }`}
-            >
-              CITYSCAPE · РАЙОН
-            </button>
-            <button
-              type="button"
-              data-testid="map-warehouse"
-              onClick={() => handleSelectMap('warehouse')}
-              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
-                selectedMap === 'warehouse'
-                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
-                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
-              }`}
-            >
-              СКЛАД · LEGACY
-            </button>
-            <button
-              type="button"
-              data-testid="map-skyscraper"
-              onClick={() => handleSelectMap('skyscraper')}
-              className={`px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border transition-colors ${
-                selectedMap === 'skyscraper'
-                  ? 'bg-[#f4efe6] border-[#b91c1c] text-[#111317] font-bold'
-                  : 'bg-[#121418]/85 border-white/20 text-slate-300 hover:text-white'
-              }`}
-            >
-              БАШНЯ · SKYSCRAPER
-            </button>
-            {onOpenBehaviorLab && (
-              <button
-                type="button"
-                data-testid="open-behavior-lab"
-                onClick={onOpenBehaviorLab}
-                className="px-4 py-2 text-xs font-mono-hud tracking-[0.22em] border bg-[#121418]/85 border-amber-400/50 text-amber-300 hover:bg-amber-950/40 transition-colors"
-              >
-                BEHAVIOR LAB
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            data-testid="start-fight"
-            onClick={handleStartFight}
-            className="px-9 py-3 bg-[#f4efe6] hover:bg-[#b91c1c] text-[#111317] hover:text-[#f4efe6] border-2 border-[#b91c1c] text-xs font-mono-hud font-bold tracking-[0.28em] uppercase shadow-xl cursor-crosshair transition-colors"
-          >
-            {selectedMap === 'hotel'
-              ? 'ВОЙТИ В НОМЕР 101 · A / КЛИК'
-              : selectedMap === 'warehouse_war'
-                ? 'ENTER THE WAREHOUSE · A / CLICK'
-                : 'НАЧАТЬ · КНОПКА A ИЛИ КЛИК'}
-          </button>
-
-          <div className="text-[11px] font-mono-hud tracking-[0.16em] text-[#d6d0c4]/85 text-center max-w-2xl px-4">
-            {selectedMap === 'hotel'
-              ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · RT/ЛКМ ОГОНЬ · E/X ТЕЛЕФОН / СТОЛ / МЕШОК / ШКАФ · T СИГАРЕТА'
-              : selectedMap === 'warehouse_war'
-                ? 'WASD · SHIFT+A/SPACE WALL-RUN · A/SPACE JUMP & MOUNT · LT/RMB AIM · RT/LMB FIRE · E/X ELEVATOR · CLEAR FLOOR TO UNLOCK LIFT'
-                : selectedMap === 'cityscape'
-                  ? 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · Y АВТО · X/E ДЕЙСТВИЕ · T СИГАРЕТА · F/G ЗАНАЧКА'
-                  : selectedMap === 'warehouse'
-                    ? 'WASD · A/ПРОБЕЛ ПРЫЖОК И ПОДТЯГИВАНИЕ · LB/Q УКРЫТИЕ СЛЕВА · RB/E УКРЫТИЕ СПРАВА · LT/ПКМ ВЫГЛЯНУТЬ И ОГОНЬ · RS БЛИЖНИЙ БОЙ'
-                    : selectedMap === 'skyscraper'
-                      ? 'WASD · A/ПРОБЕЛ ПРЫЖОК, СТЕНЫ И ПОДТЯГИВАНИЕ · ЦЕЛЬ — ВЕРШИНА БАШНИ'
-                      : 'WASD · ПРОБЕЛ · LT/ПКМ ПРИЦЕЛ · T / УДЕРЖ. RB СИГАРЕТА · 1–8 ОРУЖИЕ'}
-          </div>
-        </div>
+        <CrtMenuOverlay
+          mode="start"
+          entries={menuEntries}
+          crtWarp={crtWarp}
+          audioEnabled={audioEnabled}
+          onSelectEntry={handleSelectMenuEntry}
+        />
       )}
 
       {/* Non-intrusive pointer re-lock prompt if unlocked mid-fight without a controller */}
@@ -510,7 +424,13 @@ export function Demo2Arena({ onOpenBehaviorLab }: { onOpenBehaviorLab?: () => vo
         </button>
       )}
 
-      {!isIdle && <DemoOverlay hud={hud} onRestart={() => window.location.reload()} />}
+      {!isIdle && (
+        <DemoOverlay
+          hud={hud}
+          onRestart={handleRestartRun}
+          onExitToMenu={handleExitToMenu}
+        />
+      )}
     </div>
   );
 }

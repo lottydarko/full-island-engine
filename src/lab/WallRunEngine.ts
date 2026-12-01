@@ -35,7 +35,11 @@ import {
   type MeleeAnimMode,
   type SharedWeaponSoundEvent,
 } from '../sim/fpsWeaponView';
-import { createHotelDirector, type HotelDirectorHandles } from '../sim/hotelSystems';
+import {
+  createHotelDirector,
+  playWarehouseElevatorBell,
+  type HotelDirectorHandles,
+} from '../sim/hotelSystems';
 import { subtitleBus } from '../sim/subtitles';
 import { createTextureLibrary, type TextureLibrary } from '../sim/textures';
 import {
@@ -261,6 +265,7 @@ export class WallRunEngine {
   private liveFps = 60;
   private liveFrameMs = 16.7;
   private disposed = false;
+  private muted = false;
 
   // Scratch state for zero-GC hot loop
   private _playerPos = new THREE.Vector3();
@@ -690,6 +695,9 @@ export class WallRunEngine {
     this._sniperWaveActiveTimer = 0;
     this._hotelLmbDown = false;
     this._wasHotelWorkActive = false;
+    this._hitJoltPitch = 0;
+    this._hitJoltRoll = 0;
+    this.postBlur?.resetSignals();
     this.carRadio?.dispose();
     this.carRadio = null;
     this.demo2Director?.dispose();
@@ -779,12 +787,18 @@ export class WallRunEngine {
    * freight elevator doors (zero loading screen, player remains seamlessly inside cab).
    */
   private async swapWarehouseWarFloorAsync(nextFloor: WarehouseWarFloorNumber): Promise<void> {
-    if (this.disposed || this.mapId !== 'warehouse_war') return;
+    const isWarOrHorror = this.mapId === 'warehouse_war' || this.mapId === 'warehouse_horror';
+    if (this.disposed || !isWarOrHorror) return;
     // Yield a frame so the elevator ride vibration & closed doors keep rendering smoothly
     await new Promise<void>((resolve) => {
       window.requestAnimationFrame(() => resolve());
     });
-    if (this.disposed || this.mapId !== 'warehouse_war') return;
+    if (
+      this.disposed ||
+      (this.mapId !== 'warehouse_war' && this.mapId !== 'warehouse_horror')
+    ) {
+      return;
+    }
 
     if (this.shooters) {
       this.scene.remove(this.shooters.root);
@@ -801,7 +815,8 @@ export class WallRunEngine {
       this.course.dispose();
     }
 
-    this.warehouseWarMap = buildWarehouseWarMap(nextFloor, this.maxAniso, true);
+    const isHorror = this.mapId === 'warehouse_horror';
+    this.warehouseWarMap = buildWarehouseWarMap(nextFloor, this.maxAniso, true, isHorror);
     this.course = this.warehouseWarMap.courseScene;
     this.scene.add(this.course.group);
     // Keep doors closed while the ride finishes
@@ -867,7 +882,8 @@ export class WallRunEngine {
     const isCity = mapId === 'cityscape';
     const isHotel = mapId === 'hotel';
     const isWarehouse = mapId === 'warehouse';
-    const isWarehouseWar = mapId === 'warehouse_war';
+    const isWarehouseHorror = mapId === 'warehouse_horror';
+    const isWarehouseWar = mapId === 'warehouse_war' || isWarehouseHorror;
     const isTower = mapId === 'skyscraper';
     this.coverState.active = false;
     this.coverState.lean01 = 0;
@@ -1014,21 +1030,35 @@ export class WallRunEngine {
       this.demo2Room = null;
       this.warehouseMap = null;
       this.towerMap = null;
-      this.warehouseWarMap = buildWarehouseWarMap(1, this.maxAniso, false);
+      this.warehouseWarMap = buildWarehouseWarMap(1, this.maxAniso, false, isWarehouseHorror);
       courseSpec = this.warehouseWarMap.courseSpec;
       this.course = this.warehouseWarMap.courseScene;
 
-      // Desaturated cold industrial horror warehouse + wet fog (never flat ambient)
-      this.scene.background = new THREE.Color(0x0b0f14);
-      this.scene.fog = new THREE.FogExp2(0x0c1117, 0.0145);
-      this.camera.far = 140;
-      this.camera.updateProjectionMatrix();
-      this.hemiLight.color.setHex(0x637990);
-      this.hemiLight.groundColor.setHex(0x0e1116);
-      this.hemiLight.intensity = 0.34;
-      this.sunLight.color.setHex(0xb8cde2);
-      this.sunLight.intensity = 0.85;
-      this.sunLight.position.set(10, 24, 8);
+      if (isWarehouseHorror) {
+        // Lights-out horror warehouse: dark-zone darkness floor-wide, lit elevator lobby pocket only
+        this.scene.background = new THREE.Color(0x030508);
+        this.scene.fog = new THREE.FogExp2(0x04070b, 0.028);
+        this.camera.far = 140;
+        this.camera.updateProjectionMatrix();
+        this.hemiLight.color.setHex(0x283544);
+        this.hemiLight.groundColor.setHex(0x040608);
+        this.hemiLight.intensity = 0.08;
+        this.sunLight.color.setHex(0x4c6278);
+        this.sunLight.intensity = 0.07;
+        this.sunLight.position.set(10, 24, 8);
+      } else {
+        // Desaturated cold industrial horror warehouse + wet fog (never flat ambient)
+        this.scene.background = new THREE.Color(0x0b0f14);
+        this.scene.fog = new THREE.FogExp2(0x0c1117, 0.0145);
+        this.camera.far = 140;
+        this.camera.updateProjectionMatrix();
+        this.hemiLight.color.setHex(0x637990);
+        this.hemiLight.groundColor.setHex(0x0e1116);
+        this.hemiLight.intensity = 0.34;
+        this.sunLight.color.setHex(0xb8cde2);
+        this.sunLight.intensity = 0.85;
+        this.sunLight.position.set(10, 24, 8);
+      }
       arenaAudio.setAcousticSpace('interior');
       demoAlbum.setMusicYielded(false);
     } else if (isTower) {
@@ -1194,6 +1224,12 @@ export class WallRunEngine {
         getMap: () => this.warehouseWarMap,
         getZombies: () => this.zombies,
         getShooters: () => this.shooters,
+        horrorMode: isWarehouseHorror,
+        onElevatorArrival: () => {
+          if (isWarehouseHorror && !this.muted) {
+            playWarehouseElevatorBell();
+          }
+        },
         onSwapFloorAsync: (nextFloor) => this.swapWarehouseWarFloorAsync(nextFloor),
         onRideTremor: (intensity01) => {
           this._hitJoltPitch = THREE.MathUtils.clamp(
@@ -1284,6 +1320,7 @@ export class WallRunEngine {
       });
 
       this.carRadio = new CarRadio();
+      this.carRadio.setMuted(this.muted);
       this.carRadio.setAllowOnFoot(true);
       this.carRadio.onStateChange = (st) => {
         this.demo2Director?.setRadioHudState(
@@ -1371,7 +1408,10 @@ export class WallRunEngine {
             })
           : undefined,
       isCoverContext: () =>
-        (this.mapId === 'warehouse' || this.mapId === 'warehouse_war') && this.coverContextNear,
+        (this.mapId === 'warehouse' ||
+          this.mapId === 'warehouse_war' ||
+          this.mapId === 'warehouse_horror') &&
+        this.coverContextNear,
       getEnemyShooters: () => this.shooters,
       getCigarettePickups: () => this.cigarettePickups,
       getMapId: () => this.mapId,
@@ -1666,6 +1706,18 @@ export class WallRunEngine {
     if (this.mapId === mapId) return;
     this.disposeDemo2World();
     this.mountDemo2World(mapId, autoStartWaves);
+  }
+
+  public restartCurrentRun() {
+    if (this.mode !== 'demo2' || this.disposed) return;
+    this.disposeDemo2World();
+    this.mountDemo2World(this.mapId, false);
+  }
+
+  public stopToIdle() {
+    if (this.mode !== 'demo2' || this.disposed) return;
+    this.disposeDemo2World();
+    this.mountDemo2World(this.mapId, false);
   }
 
   private triggerHitCameraBloodSplatter(
@@ -2123,7 +2175,7 @@ export class WallRunEngine {
     dist: number;
   } | null {
     const activeBoxes =
-      this.mapId === 'warehouse_war'
+      this.mapId === 'warehouse_war' || this.mapId === 'warehouse_horror'
         ? this.warehouseWarMap?.courseSpec.boxes
         : this.mapId === 'warehouse'
           ? this.warehouseMap?.courseSpec.boxes
@@ -4570,8 +4622,23 @@ export class WallRunEngine {
               onVehicleHit: () => {},
             });
           }
-          // 6c. Multi-Floor Warehouse War (3-way faction war + balcony posts + elevator gate)
-          const isWarehouseWar = this.mapId === 'warehouse_war';
+          // 6c. Multi-Floor Warehouse War / Horror (3-way war / dark elevator + light exposure)
+          const isWarehouseHorror = this.mapId === 'warehouse_horror';
+          const isWarehouseWar = this.mapId === 'warehouse_war' || isWarehouseHorror;
+          const smokeSt = this.demo2Director?.getSmokeRenderState();
+          const smokeLit = Boolean(smokeSt && smokeSt.active01 > 0.08);
+          const flashlightLit = Boolean(isWarehouseHorror && this.demo2Director?.isFlashlightOn());
+          const inLobbyPocket =
+            isWarehouseHorror &&
+            Math.abs(this._playerPos.x) <= 3.5 &&
+            this._playerPos.z <= WAREHOUSE_WAR.elevatorDoorZ + 3.2;
+          const horrorDarkSightCap = isWarehouseHorror
+            ? smokeLit || flashlightLit
+              ? 24
+              : inLobbyPocket
+                ? 18
+                : 9.5
+            : undefined;
           if (isWarehouseWar && this.warehouseWarMap && this.warehouseWarDirector) {
             // CRITICAL FIX: Always populate Floor 1 the instant fightStarted flips true —
             // even when started via Xbox gamepad A/Start inside Demo2Director (which bypasses startFight())!
@@ -4695,15 +4762,18 @@ export class WallRunEngine {
                   const killed = Boolean(wasAlive && target && (!target.alive || target.dying));
                   this.warehouseWarDirector?.recordFactionHit(killed);
                 },
-                // EMBER TELL: smoking (demo2 smoke state) inside this
-                // floor's dark zone — the glow betrays the player to
-                // careful / accurate shooters (hook in enemyShooters).
-                playerEmberVisible: (() => {
-                  const smoke = this.demo2Director?.getSmokeRenderState();
-                  if (!smoke || smoke.active01 <= 0.08) return false;
-                  const fl = this.warehouseWarDirector?.getFloor() ?? 1;
-                  return warehouseDarkZoneAt(fl, this._playerPos.x, this._playerPos.z);
-                })(),
+                // EMBER + FLASHLIGHT TELL (D3): in horror mode darkness is floor-wide,
+                // so smoking ember and flashlight-on expose player floor-wide.
+                playerEmberVisible: smokeLit
+                  ? isWarehouseHorror ||
+                    warehouseDarkZoneAt(
+                      this.warehouseWarDirector?.getFloor() ?? 1,
+                      this._playerPos.x,
+                      this._playerPos.z,
+                    )
+                  : false,
+                playerFlashlightVisible: flashlightLit,
+                darkSightMaxM: horrorDarkSightCap,
                 // BOMBER BLAST vs zombies: damage through the zombie
                 // system; survivors get the blast reaction (face-clutch
                 // flinch or knockdown by strength).
@@ -4755,6 +4825,7 @@ export class WallRunEngine {
             pos: this._playerPos,
             inVehicle: Boolean(this.vehicles?.getActiveVehicle()),
             speedKmh: this._walkSpeedKmh,
+            darkSightMaxM: horrorDarkSightCap,
             hostileTargets:
               isWarehouseWar ? this._wwShooterTargetsActive : undefined,
             foreignCorpses:
@@ -4857,11 +4928,11 @@ export class WallRunEngine {
                 ? { kind: 'trunk_store', label: nearbyPrompt.label, targetId: nearbyPrompt.carKey }
                 : rawEconPrompt;
 
-            if (this.mapId !== 'warehouse_war') {
+            if (!isWarehouseWar) {
               this.demo2Director.setWarehouseWarOverlayState(null);
             }
             const wwPromptActive = Boolean(
-              this.mapId === 'warehouse_war' &&
+              isWarehouseWar &&
                 this.warehouseWarDirector?.getHudSnapshot().elevatorUnlocked &&
                 this.warehouseWarDirector?.getHudSnapshot().promptLabel,
             );
@@ -5021,7 +5092,7 @@ export class WallRunEngine {
     arenaAudio.unlock();
     this.demo2Director?.begin();
     if (
-      this.mapId === 'warehouse_war' &&
+      (this.mapId === 'warehouse_war' || this.mapId === 'warehouse_horror') &&
       this.warehouseWarMap &&
       this.warehouseWarDirector &&
       !this._wwFloorPopulatedOnStart
@@ -5042,6 +5113,7 @@ export class WallRunEngine {
   }
 
   public setMuted(muted: boolean) {
+    this.muted = muted;
     this.audio.setMuted(muted);
     arenaAudio.setMuted(muted);
     this.carRadio?.setMuted(muted);
