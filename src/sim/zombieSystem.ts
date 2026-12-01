@@ -130,6 +130,20 @@ export interface ZombieFactionTarget {
   z: number;
 }
 
+/**
+ * Cross-system corpse bowling: a snapshot of one system's FLYING corpse
+ * (position + earned slide velocity), published per frame so the OTHER
+ * enemy system's collision chain can bowl its living agents down.
+ */
+export interface ForeignCorpseProjectile {
+  key: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+}
+
 export interface ZombiePlayerContext {
   pos: THREE.Vector3;
   inVehicle: boolean;
@@ -143,6 +157,10 @@ export interface ZombiePlayerContext {
   warMode?: 'three_way_war' | 'team_up_player';
   onHostileTargetHit?: (targetKey: string, damage: number, attackerPos: THREE.Vector3) => void;
   onJuggernautStomp?: (x: number, y: number, z: number, intensity: number) => void;
+  /** Cross-system corpse bowling: flying corpses from the OTHER enemy system (e.g. shooters). */
+  foreignCorpses?: readonly ForeignCorpseProjectile[];
+  /** Fired once per foreign corpse that bowls a living agent of this system down. */
+  onForeignCorpseHit?: (corpseKey: string) => void;
 }
 
 export interface ZombieCivilianTarget {
@@ -211,6 +229,10 @@ export interface ZombieSystemHandles {
   ) => boolean;
   /** Remove a dead corpse (e.g. bagged into a body bag in THE HOTEL). */
   removeCorpse?: (agentKey: string) => boolean;
+  /** Cross-system corpse bowling: publish this system's flying corpses into `out`. */
+  collectFlyingCorpses?: (out: ForeignCorpseProjectile[]) => void;
+  /** Cross-system corpse bowling: one of this system's corpses bowled a foreign victim down. */
+  registerCorpseChainHit?: (corpseKey: string) => void;
   /** Clear all living & dead agents (e.g. during elevator floor transitions). */
   clearAll?: () => void;
   applyMeleeHit?: (
@@ -1542,6 +1564,10 @@ export function buildZombieSystem(
         activeOutbreakDistrict,
       };
     },
+    // Cross-system corpse bowling: this system's corpses are clip-driven and
+    // never slide-fly, so there is nothing to publish and no hits to register.
+    collectFlyingCorpses: () => {},
+    registerCorpseChainHit: () => {},
     dispose: () => {
       disposed = true;
       unsubWorldBus();

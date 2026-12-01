@@ -16,7 +16,7 @@ import {
 } from './enemyWeapons';
 import type { FpsRayTarget } from './fpsBridge';
 import { fireSharedWeapon, type SharedWeaponFxPool } from './sharedWeapon';
-import type { MeleeHitKind } from './zombieSystem';
+import type { ForeignCorpseProjectile, MeleeHitKind } from './zombieSystem';
 
 export type ShooterRole = 'ground' | 'sniper' | 'guard';
 export type ShooterFaction = 'rival' | 'voronov' | 'korsakov' | 'sokolov' | 'friendly';
@@ -70,6 +70,10 @@ export interface EnemyShooterUpdateCtx {
     shooterPos: THREE.Vector3,
     hitPoint?: THREE.Vector3,
   ) => void;
+  /** Cross-system corpse bowling: flying corpses from the OTHER enemy system (e.g. zombies). */
+  foreignCorpses?: readonly ForeignCorpseProjectile[];
+  /** Fired once per foreign corpse that bowls a living shooter down. */
+  onForeignCorpseHit?: (corpseKey: string) => void;
 }
 
 export interface EnemyShooterAgent {
@@ -241,6 +245,10 @@ export interface EnemyShooterSystemHandles {
   ) => number;
   removeCorpse: (agentKey: string) => boolean;
   clearAll: () => void;
+  /** Cross-system corpse bowling: publish this system's flying corpses into `out`. */
+  collectFlyingCorpses: (out: ForeignCorpseProjectile[]) => void;
+  /** Cross-system corpse bowling: one of this system's corpses bowled a foreign victim down. */
+  registerCorpseChainHit: (corpseKey: string) => void;
   dispose: () => void;
 }
 
@@ -1411,6 +1419,36 @@ export function buildEnemyShooterSystem(
       }
     }
 
+    // CROSS-SYSTEM BODY COLLISION CHAIN: flying ZOMBIE corpses fed in by the
+    // engine bowl LIVING shooters down — identical values to the same-system
+    // chain. The victim GETS BACK UP: knockdown is not death.
+    if (ctx.foreignCorpses && ctx.foreignCorpses.length > 0) {
+      for (let c = 0; c < ctx.foreignCorpses.length; c++) {
+        const fc = ctx.foreignCorpses[c];
+        const spd = Math.hypot(fc.vx, fc.vz);
+        if (spd <= 2.0) continue;
+        const sdx = fc.vx / spd;
+        const sdz = fc.vz / spd;
+        for (let j = 0; j < agents.length; j++) {
+          const o = agents[j];
+          if (!o.alive || o.dying || o.knockdownT > 0) continue;
+          if (Math.abs(o.y - fc.y) > 1.6) continue;
+          const ddx = o.x - fc.x;
+          const ddz = o.z - fc.z;
+          if (ddx * ddx + ddz * ddz > 0.72) continue;
+          o.knockdownT = o.knockdownMax = 1.15 + rand() * 0.6;
+          const fwdDot = sdx * Math.sin(o.yaw) + sdz * Math.cos(o.yaw);
+          o.knockdownDir = fwdDot >= 0 ? 1 : -1;
+          o.knockdownRoll = (rand() - 0.5) * 0.9;
+          o.knockbackVx += sdx * spd * 0.35;
+          o.knockbackVz += sdz * spd * 0.35;
+          o.staggerTimer = Math.max(o.staggerTimer, 0.3);
+          ctx.onForeignCorpseHit?.(fc.key);
+          break;
+        }
+      }
+    }
+
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
       if (ctx.isAgentAwake && !ctx.isAgentAwake(ag)) {
@@ -2455,6 +2493,44 @@ export function buildEnemyShooterSystem(
     return n;
   };
 
+  // Cross-system corpse bowling: publish this system's FLYING corpses so the
+  // OTHER system's chain can bowl its living agents down, and register hits
+  // landed on foreign victims — same slowdown (x0.55) and shared chain-hit
+  // budget (max 3 per corpse) as the same-system chain.
+  const foreignCorpsePool: ForeignCorpseProjectile[] = [];
+  const collectFlyingCorpses = (out: ForeignCorpseProjectile[]) => {
+    let slot = 0;
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (ag.alive && !ag.dying) continue;
+      if (ag.ragChainHits >= 3) continue;
+      const vx = ag.ragSlideVx;
+      const vz = ag.ragSlideVz;
+      if (vx * vx + vz * vz <= 4.0) continue;
+      let rec = foreignCorpsePool[slot];
+      if (!rec) {
+        rec = { key: '', x: 0, y: 0, z: 0, vx: 0, vz: 0 };
+        foreignCorpsePool[slot] = rec;
+      }
+      slot++;
+      rec.key = ag.key;
+      rec.x = ag.x;
+      rec.y = ag.y;
+      rec.z = ag.z;
+      rec.vx = vx;
+      rec.vz = vz;
+      out.push(rec);
+    }
+  };
+
+  const registerCorpseChainHit = (corpseKey: string) => {
+    const ag = agentsByKey.get(corpseKey);
+    if (!ag) return;
+    ag.ragSlideVx *= 0.55;
+    ag.ragSlideVz *= 0.55;
+    ag.ragChainHits++;
+  };
+
   const clearAll = () => {
     for (let i = 0; i < agents.length; i++) {
       root.remove(agents[i].root);
@@ -2533,6 +2609,8 @@ export function buildEnemyShooterSystem(
     spawnSniperWave,
     removeCorpse,
     clearAll,
+    collectFlyingCorpses,
+    registerCorpseChainHit,
     dispose,
   };
 }

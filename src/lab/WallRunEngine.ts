@@ -46,6 +46,7 @@ import { buildProceduralZombieSystem } from '../sim/proceduralZombies';
 import { SharedWeaponFxPool, type SharedWeaponId } from '../sim/sharedWeapon';
 import { WarehouseWarDirector } from '../sim/warehouseWarDirector';
 import type {
+  ForeignCorpseProjectile,
   MeleeHitKind,
   ZombieFactionTarget,
   ZombieSystemHandles,
@@ -159,6 +160,9 @@ export class WallRunEngine {
   private _wwZombieTargetsActive: EnemyShooterZombieTarget[] = [];
   private _wwShooterTargetsPool: ZombieFactionTarget[] = [];
   private _wwShooterTargetsActive: ZombieFactionTarget[] = [];
+  // Cross-system corpse bowling: each system's flying corpses, fed to the other.
+  private _wwZombieCorpsesActive: ForeignCorpseProjectile[] = [];
+  private _wwShooterCorpsesActive: ForeignCorpseProjectile[] = [];
   private _wwInteractWas = false;
   private _wwFloorPopulatedOnStart = false;
   private towerMap: SkyscraperMapResult | null = null;
@@ -4421,6 +4425,14 @@ export class WallRunEngine {
               }
             }
 
+            // Cross-system corpse bowling: collect each system's flying
+            // corpses (physics, not faction behavior — collected in both war
+            // modes) to feed the OTHER system's collision chain this frame.
+            this._wwZombieCorpsesActive.length = 0;
+            this._wwShooterCorpsesActive.length = 0;
+            this.zombies?.collectFlyingCorpses?.(this._wwZombieCorpsesActive);
+            this.shooters?.collectFlyingCorpses(this._wwShooterCorpsesActive);
+
             if (this.shooters) {
               const shooterStance = this.player.getStance();
               const playerEyeY =
@@ -4445,6 +4457,9 @@ export class WallRunEngine {
                 vehicleBounds: null,
                 vehicleRayId: null,
                 zombieTargets: this._wwZombieTargetsActive,
+                foreignCorpses: this._wwZombieCorpsesActive,
+                onForeignCorpseHit: (corpseKey) =>
+                  this.zombies?.registerCorpseChainHit?.(corpseKey),
                 warMode: wwMode,
                 holdPostYMin: 3.4,
                 getFloorY: (x, curY, z) => this.warehouseWarMap!.sampleFloorY(x, curY, z),
@@ -4478,6 +4493,11 @@ export class WallRunEngine {
             speedKmh: this._walkSpeedKmh,
             hostileTargets:
               isWarehouseWar ? this._wwShooterTargetsActive : undefined,
+            foreignCorpses:
+              isWarehouseWar ? this._wwShooterCorpsesActive : undefined,
+            onForeignCorpseHit: isWarehouseWar
+              ? (corpseKey) => this.shooters?.registerCorpseChainHit(corpseKey)
+              : undefined,
             warMode:
               isWarehouseWar && this.warehouseWarDirector
                 ? this.warehouseWarDirector.getWarMode()
