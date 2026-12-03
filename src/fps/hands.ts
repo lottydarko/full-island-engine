@@ -97,6 +97,21 @@ export interface ArmClimbPoseInput {
   dt: number;
 }
 
+export interface SwordHandPoseInput {
+  /** Tightness around sword grip: 0 = relaxed En Garde, 1 = active/bind clench */
+  gripTight01: number;
+  /** 0..1 post-clash staggered pinky-to-index finger re-seat ripple */
+  reSeat01: number;
+  /** 0..1 thumb brace flattening along spine during THRUST */
+  thumbBrace01: number;
+  /** 0..1 high-frequency steel impact tremor */
+  contactShock01: number;
+  /** 0..1 left-hand French counterweight release off the pommel during thrust/volte */
+  leaveCounterweight01: number;
+  /** Elapsed seconds for tremor phase */
+  elapsed: number;
+}
+
 export interface RealisticHandsRig {
   root: THREE.Group;
   rightHandGroup: THREE.Group;
@@ -177,6 +192,8 @@ export interface RealisticHandsRig {
     triggerPull: number,
     moveActivity?: number,
   ) => void;
+  /** Applies klinok's living sword grip, thumb brace, post-clash re-seat ripple, and counterweight release */
+  setSwordActionPose: (input: SwordHandPoseInput) => void;
   dispose: () => void;
 }
 
@@ -2000,6 +2017,7 @@ export function buildRealisticHands(
   const _pkQuatA = new THREE.Quaternion();
   const _pkQuatB = new THREE.Quaternion();
   const _pkQuatC = new THREE.Quaternion();
+  const _pkEuler = new THREE.Euler();
 
   const smoothElbL = new THREE.Vector3(-0.22, -0.18, 0.04);
   const smoothElbR = new THREE.Vector3(0.22, -0.18, -0.04);
@@ -2852,6 +2870,75 @@ export function buildRealisticHands(
         Math.sin(elapsed * 2.9) * 0.0014 * fidgetScale,
         0,
       );
+    },
+    setSwordActionPose(input: SwordHandPoseInput) {
+      if (currentStance !== 'sword') return;
+      const tight = THREE.MathUtils.clamp(input.gripTight01, 0, 1);
+      const reSeat = THREE.MathUtils.clamp(input.reSeat01, 0, 1);
+      const brace = THREE.MathUtils.clamp(input.thumbBrace01, 0, 1);
+      const shock = THREE.MathUtils.clamp(input.contactShock01, 0, 1);
+      const leave = THREE.MathUtils.clamp(input.leaveCounterweight01, 0, 1);
+
+      const clenchDelta = (tight - 0.35) * 0.22;
+      const reSeatLift = (fingerIdx: number) => {
+        if (reSeat <= 0.01) return 0;
+        const delay = (3 - fingerIdx) * 0.16;
+        const u = THREE.MathUtils.clamp((reSeat - delay) / 0.55, 0, 1);
+        return -Math.sin(u * Math.PI) * 0.42;
+      };
+
+      const applyDelta = (
+        f: FingerJoints,
+        base: { mcpX: number; pipX: number; dipX: number },
+        delta: number,
+      ) => {
+        f.mcp.rotation.x = base.mcpX + delta;
+        f.pip.rotation.x = base.pipX + delta * 1.12;
+        f.dip.rotation.x = base.dipX + delta * 0.7;
+      };
+
+      const rIdx = getRightIdxBase();
+      const rMid = getRightMidBase();
+      const rRng = getRightRngBase();
+      const rPnk = getRightPnkBase();
+      const rThm = getRightThmBase();
+
+      applyDelta(right.index, rIdx, clenchDelta - brace * 0.14 + reSeatLift(0));
+      applyDelta(right.middle, rMid, clenchDelta + reSeatLift(1));
+      applyDelta(right.ring, rRng, clenchDelta + reSeatLift(2));
+      applyDelta(right.pinky, rPnk, clenchDelta + reSeatLift(3));
+
+      right.thumbBase.rotation.x = THREE.MathUtils.lerp(rThm.baseX, rThm.baseX - 0.32, brace);
+      right.thumb.mcp.rotation.x = THREE.MathUtils.lerp(rThm.mcpX, rThm.mcpX - 0.24, brace);
+      right.thumb.pip.rotation.x = THREE.MathUtils.lerp(rThm.pipX, rThm.pipX - 0.18, brace);
+
+      const lBase = getLeftBase();
+      const openLeft = -leave * 0.72;
+      applyDelta(left.index, lBase.idx, clenchDelta * 0.9 + openLeft + reSeatLift(0) * (1 - leave));
+      applyDelta(left.middle, lBase.mid, clenchDelta * 0.9 + openLeft * 0.9 + reSeatLift(1) * (1 - leave));
+      applyDelta(left.ring, lBase.rng, clenchDelta * 0.9 + openLeft * 0.8 + reSeatLift(2) * (1 - leave));
+      applyDelta(left.pinky, lBase.pnk, clenchDelta * 0.9 + openLeft * 0.7 + reSeatLift(3) * (1 - leave));
+
+      if (leave > 0.01) {
+        const lRest = LEFT_STANCE_POSES.sword;
+        _pkPosA.set(-0.24, -0.15, -0.08);
+        leftHandPivot.position.lerpVectors(lRest.pos, _pkPosA, leave);
+        _pkEuler.set(0.18, -0.35, 0.42);
+        _pkQuatA.setFromEuler(_pkEuler);
+        _pkQuatB.multiplyQuaternions(lRest.quat, _pkQuatA);
+        leftHandPivot.quaternion.slerpQuaternions(lRest.quat, _pkQuatB, leave);
+      } else {
+        leftHandPivot.position.copy(LEFT_STANCE_POSES.sword.pos);
+        leftHandPivot.quaternion.copy(LEFT_STANCE_POSES.sword.quat);
+      }
+
+      if (shock > 0.01) {
+        const vib = Math.sin(input.elapsed * 68) * shock;
+        right.handGroup.position.set(vib * 0.008, -shock * 0.009, shock * 0.012);
+        right.handGroup.rotation.set(shock * 0.14, 0, vib * 0.12);
+        left.handGroup.position.set(-vib * 0.006, -shock * 0.008, shock * 0.01);
+        left.handGroup.rotation.set(shock * 0.12, 0, -vib * 0.1);
+      }
     },
     setWallParkourPose(input: WallParkourPoseInput) {
       const b = THREE.MathUtils.clamp(input.blend, 0, 1);
