@@ -1,6 +1,6 @@
 // Procedural grounded zombie system for the enclosed-room demo.
 // Built 100% from scratch in code using shared primitive geometries and shared
-// street-clothes PBR materials — zero imported GLB/FBX meshes, zero MakeHuman,
+// street-clothes PBR materials — zero imported GLB/FBX meshes,
 // zero fetched assets, zero voice audio, zero glowing/faceless heads.
 //
 // Grounding invariant:

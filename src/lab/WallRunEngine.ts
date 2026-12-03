@@ -5706,7 +5706,7 @@ export class WallRunEngine {
             });
           }
 
-          // 4b. Unified Cityscape AI Director, Bomb Destruction & MakeHuman Cast
+          // 4b. Unified Cityscape AI Director, Bomb Destruction & Cast
           if (isCity && this.cityscapeMap) {
             this.carRadio?.retryTick();
 

@@ -1,8 +1,8 @@
-// THE CITYSCAPE — MakeHuman Cast Population & Role-Specific Brains
+// THE CITYSCAPE — Cast Population & Role-Specific Brains
 // (Items 1, 9, 12, 18, 22, 30, 32 + Part II-A).
 // Casts EVERY third-party person (dealers, buyers, civilians, safehouse allies,
-// stalkers, police patrols, construction workers, snatch crew) using the existing
-// rigged MakeHuman pool (`createRiggedHuman` + `applyHumanPose` / `applyBehaviorPose`).
+// stalkers, police patrols, construction workers, snatch crew) using the
+// procedural rigged humans (`createRiggedHuman` + `applyHumanPose` / `applyBehaviorPose`).
 // Zero BoxGeometry people anywhere.
 
 import * as THREE from 'three';
@@ -12,7 +12,6 @@ import type { CollisionWorld } from './collisionWorld';
 import {
   applyHumanPose,
   createRiggedHuman,
-  preloadHumanBodyPool,
   type HumanRig,
   type OutfitStyleType,
 } from './humanCharacter';
@@ -99,9 +98,8 @@ export class CityscapeActors {
     this.textures = textures;
     this.collisionWorld = collisionWorld;
     this.bounds = bounds;
-    this.root.name = 'CityscapeMakeHumanActors';
+    this.root.name = 'CityscapeActors';
 
-    void preloadHumanBodyPool();
     this.populateInitialCast(cfg);
   }
 

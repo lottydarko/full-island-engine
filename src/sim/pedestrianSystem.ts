@@ -3,7 +3,6 @@ import {
   BUS_STOPS,
   CollisionWorld,
   GANG_TERRITORIES,
-  getDistrictAt,
   getRoadElevationAt,
   getTerrainHeight,
   METRO_DOOR_QUEUE_LANES,
@@ -17,17 +16,11 @@ import { MetroStationRuntimeInfo } from './metroSystem';
 import { TextureLibrary } from './textures';
 import { getLiteLevel } from './perfMode';
 import {
-  BODY_MANIFEST_MAP,
-  BODY_POOL_MANIFEST,
-  BodyManifestEntry,
-  HairStyleType,
-  HumanDressingConfig,
   HumanPoseParams,
   HumanRig,
   OutfitStyleType,
   applyHumanPose,
   createRiggedHuman,
-  preloadHumanBodyPool,
 } from './humanCharacter';
 import {
   fireSharedWeapon,
@@ -69,7 +62,6 @@ export type PedPersonality = 'polite' | 'rude';
 
 export interface PedAgent {
   id: string;
-  bodyId: string;
   outfitId: OutfitStyleType;
   heightM: number;
   eyeHeightM: number;
@@ -338,77 +330,9 @@ const CLASS_OUTFIT_POOL: Record<CivilianClass, OutfitStyleType[]> = {
   gang_member: ['gang_2059'],
 };
 
-function assignBodyManifest(
-  civClass: CivilianClass,
-  districtId: string,
-  rng: () => number
-): BodyManifestEntry {
-  // Lite 3 loads only the first 24 bodies (memory) — assign from those.
-  const poolN = getLiteLevel() >= 3 ? 24 : BODY_POOL_MANIFEST.length;
-  let totalWeight = 0;
-  const weights = new Float64Array(poolN);
-  for (let i = 0; i < poolN; i++) {
-    const entry = BODY_POOL_MANIFEST[i];
-    const b = entry.build;
-    let w = 1.0;
-
-    if (civClass === 'elder') {
-      w = entry.ageBand === 'elder' ? 14.0 : 0.08;
-    } else {
-      if (entry.ageBand === 'elder') w *= 0.12;
-      if (civClass === 'working_class' || civClass === 'transit_guard' || civClass === 'gang_member') {
-        if (/(broad|heavy|thick|muscular|sturdy)/i.test(b)) w *= 3.0;
-        if (entry.ageBand === 'adult' || entry.ageBand === 'middle-aged') w *= 1.4;
-      } else if (civClass === 'student_runner' || civClass === 'streetwear_youth') {
-        if (entry.ageBand === 'young-adult') w *= 3.2;
-        if (/(slim|lean|toned)/i.test(b)) w *= 2.4;
-      } else if (civClass === 'nightlife_patron') {
-        if (entry.ageBand === 'young-adult') w *= 2.4;
-        if (/(toned|tall-lean|slim)/i.test(b)) w *= 2.2;
-      } else if (civClass === 'executive') {
-        if (entry.ageBand === 'middle-aged' || entry.ageBand === 'adult') w *= 2.0;
-        if (/(trim|tall-lean|average|composed)/i.test(b)) w *= 1.8;
-      }
-    }
-
-    // District character flavor (D8 dock/industrial -> sturdier builds; D1 nightlife -> leaner/taller)
-    if (districtId === 'D8' && /(broad|heavy|thick|sturdy|muscular)/i.test(b)) {
-      w *= 1.45;
-    } else if (districtId === 'D1' && /(young-adult)/.test(entry.ageBand) && /(slim|lean|toned|tall)/i.test(b)) {
-      w *= 1.35;
-    }
-
-    weights[i] = w;
-    totalWeight += w;
-  }
-
-  let pickRoll = rng() * totalWeight;
-  for (let i = 0; i < poolN; i++) {
-    pickRoll -= weights[i];
-    if (pickRoll <= 0) return BODY_POOL_MANIFEST[i];
-  }
-  return BODY_POOL_MANIFEST[0];
-}
-
 function pickOutfitForClass(civClass: CivilianClass, rng: () => number): OutfitStyleType {
   const pool = CLASS_OUTFIT_POOL[civClass];
   return pool[Math.floor(rng() * pool.length)];
-}
-
-function pickHairStyleForAgent(
-  gender: BodyManifestEntry['gender'],
-  usesCap: boolean,
-  voiceSeed: number
-): HairStyleType {
-  if (usesCap) {
-    return (voiceSeed & 1) === 0 ? 'knit_beanie' : 'newsboy_cap';
-  }
-  if (gender === 'female') {
-    const styles: HairStyleType[] = ['long_flowing', 'bob_cut', 'ponytail', 'side_part'];
-    return styles[voiceSeed % styles.length];
-  }
-  const styles: HairStyleType[] = ['short_cropped', 'side_part', 'long_flowing', 'short_cropped'];
-  return styles[voiceSeed % styles.length];
 }
 
 interface SidewalkSegment {
@@ -644,14 +568,16 @@ export function buildPedestrianSystem(
       const faceId = `f:${skinIdx}:${hairIdx}:${(voiceSeed >>> 0) & 255}`;
       const fabricId = `c:${jacketIdx}:${pantsIdx}:${bootsIdx}:${scarfIdx}:${hatIdx}:${propIdx}`;
       const outfitId = pickOutfitForClass(civClass, rng);
-      const placeholderBody = BODY_POOL_MANIFEST[0];
+      // Procedural body identity: height is rolled from the class range here
+      // and kept for life; the rig itself is built by createRiggedHuman.
+      const heightScale = hMin + rng() * (hMax - hMin);
+      const heightM = heightScale * 1.694;
 
       return {
         id,
-        bodyId: placeholderBody.bodyId,
         outfitId,
-        heightM: placeholderBody.heightM,
-        eyeHeightM: placeholderBody.heightM * 0.9126,
+        heightM,
+        eyeHeightM: heightM * 0.9126,
         faceId,
         fabricId,
         voiceSeed,
@@ -690,7 +616,7 @@ export function buildPedestrianSystem(
             : 1.25 + rng() * 0.48,
         stridePhase: rng() * Math.PI * 2,
         idlePhase: rng() * Math.PI * 2,
-        heightScale: hMin + rng() * (hMax - hMin),
+        heightScale,
         buildScale: pal.buildScale * (0.94 + rng() * 0.12),
         hasProp: rng() < pal.hasPropChance,
         hasScarf:
@@ -957,16 +883,8 @@ export function buildPedestrianSystem(
       });
     }
 
-    // Assign real MakeHuman pool bodies weighted by class + spawn district (kept for life)
-    for (let i = 0; i < agents.length; i++) {
-      const ag = agents[i];
-      const distId = getDistrictAt(ag.x, ag.z);
-      const body = assignBodyManifest(ag.civClass, distId, rng);
-      ag.bodyId = body.bodyId;
-      ag.heightM = body.heightM;
-      ag.eyeHeightM = body.heightM * 0.9126;
-      ag.heightScale = body.heightM / 1.694;
-    }
+    // Body identity (height) was rolled procedurally at agent creation and
+    // is kept for life — no external body assignment step.
   };
 
   spawnAgents();
@@ -981,65 +899,11 @@ export function buildPedestrianSystem(
     return h;
   };
 
-  // Start async preloading of all 50 MakeHuman GLBs (load once, clone per agent)
-  preloadHumanBodyPool();
-
   const pedRigsRoot = new THREE.Group();
   root.add(pedRigsRoot);
   const pedRigs: HumanRig[] = [];
   const pedPoseSynced = new Uint8Array(Math.max(1, totalCount));
   let frameCounter = 0;
-
-  const buildAgentDressing = (ag: PedAgent, body: BodyManifestEntry): HumanDressingConfig => {
-    const pal = CLASS_OUTFIT_POOL[ag.civClass];
-    void pal;
-    const outfitPal = CLASS_OUTFITS[ag.civClass];
-    const fParts = ag.faceId.split(':');
-    const cParts = ag.fabricId.split(':');
-    const skinIdx = (Number(fParts[1]) || 0) % SKIN_TONES.length;
-    const hairIdx = (Number(fParts[2]) || 0) % HAIR_TONES.length;
-    const jacketIdx = (Number(cParts[1]) || 0) % outfitPal.jacket.length;
-    const pantsIdx = (Number(cParts[2]) || 0) % outfitPal.pants.length;
-    const bootsIdx = (Number(cParts[3]) || 0) % outfitPal.boots.length;
-    const scarfIdx = (Number(cParts[4]) || 0) % SCARF_TONES.length;
-    const hatIdx = (Number(cParts[5]) || 0) % outfitPal.hat.length;
-    const propIdx = (Number(cParts[6]) || 0) % outfitPal.prop.length;
-
-    const usesBriefcase =
-      ag.hasProp &&
-      ag.civClass !== 'streetwear_youth' &&
-      ag.civClass !== 'student_runner' &&
-      ag.civClass !== 'working_class';
-
-    // Keep manifest ancestry tone dominant with subtle per-citizen skin variation
-    const manifestCol = new THREE.Color(body.skinHex);
-    const toneCol = new THREE.Color(SKIN_TONES[skinIdx]);
-    manifestCol.lerp(toneCol, 0.25);
-
-    const hairColor =
-      body.ageBand === 'elder' && (ag.voiceSeed & 3) !== 0 ? '#9da0a6' : HAIR_TONES[hairIdx];
-
-    return {
-      faceId: ag.faceId,
-      fabricId: ag.fabricId,
-      outfitId: ag.outfitId,
-      skinColor: `#${manifestCol.getHexString()}`,
-      hairColor,
-      jacketColor: outfitPal.jacket[jacketIdx],
-      pantsColor: outfitPal.pants[pantsIdx],
-      shoeColor: outfitPal.boots[bootsIdx],
-      scarfColor: SCARF_TONES[scarfIdx],
-      hatColor: outfitPal.hat[hatIdx],
-      propColor: outfitPal.prop[propIdx],
-      hasScarf: ag.hasScarf,
-      usesCap: ag.usesCap,
-      hasProp: ag.hasProp,
-      propKind: usesBriefcase ? 'briefcase' : 'backpack',
-      coatLenScale: ag.coatLenScale,
-      hairStyle: pickHairStyleForAgent(body.gender, ag.usesCap, ag.voiceSeed),
-      weatheredFace: body.ageBand === 'elder' || ag.role === 'gang',
-    };
-  };
 
   const buildPedRigs = () => {
     pedRigsRoot.clear();
@@ -1047,16 +911,9 @@ export function buildPedestrianSystem(
     pedPoseSynced.fill(0);
     for (let i = 0; i < agents.length; i++) {
       const ag = agents[i];
-      const body = BODY_MANIFEST_MAP.get(ag.bodyId) ?? BODY_POOL_MANIFEST[0];
-      const dressing = buildAgentDressing(ag, body);
-      const rig = createRiggedHuman(
-        (ag.voiceSeed ^ i) | 0,
-        textures,
-        ag.outfitId,
-        'none',
-        ag.bodyId,
-        dressing
-      );
+      // Procedural rigged human: createRiggedHuman derives build, hair and
+      // dressing from the variant index; the outfit is the agent's class one.
+      const rig = createRiggedHuman((ag.voiceSeed ^ i) | 0, textures, ag.outfitId, 'none');
       rig.root.position.set(ag.x, ag.y, ag.z);
       rig.root.rotation.set(0, ag.heading, 0);
       rig.root.visible = ag.alive;
@@ -2128,8 +1985,7 @@ export function buildPedestrianSystem(
       rig.root.position.set(ag.x, ag.y, ag.z);
       rig.root.rotation.set(0, ag.heading, 0);
 
-      const attachedNow = Boolean(rig.root.userData._mpfbAdapter);
-      const needsInitPose = pedPoseSynced[i] === 0 || (attachedNow && pedPoseSynced[i] < 2);
+      const needsInitPose = pedPoseSynced[i] === 0;
       let shouldPose = needsInitPose || !hasPlayer;
       if (!shouldPose) {
         const dx = ag.x - px;
@@ -2146,7 +2002,7 @@ export function buildPedestrianSystem(
 
       const isGang = ag.role === 'gang';
       if (shouldPose) {
-        pedPoseSynced[i] = attachedNow ? 2 : 1;
+        pedPoseSynced[i] = 1;
         const upsetFrac = ag.upsetTimer > 0 ? Math.sin(Math.min(1, ag.upsetTimer / 2.5) * Math.PI) : 0;
         let glareDelta = 0;
         if (ag.upsetTimer > 0) {

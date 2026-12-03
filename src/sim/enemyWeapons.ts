@@ -1,5 +1,5 @@
 // =========================================================================
-// ENEMY WEAPONS — NPC weapon states on the MakeHuman GLB bodies (PORT)
+// ENEMY WEAPONS — NPC weapon states on the rigged human bodies (PORT)
 // =========================================================================
 // Ported 2026-11-28 from branch muse/weapons-lab-trace (where this work was
 // written against the OLD procedural bodies and never wired into its own

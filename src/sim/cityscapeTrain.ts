@@ -11,7 +11,7 @@
 //   9. «Векторная»
 //  10. «Южная»
 // Multilevel elevated loop (rail deck Y = 7.6m) with accessible stairs/platforms,
-// Russian illuminated station signs, MakeHuman riders, and boardable moving 2-car train.
+// Russian illuminated station signs, rigged-human riders, and boardable moving 2-car train.
 
 import * as THREE from 'three';
 import type { CourseBox } from '../lab/courseData';
@@ -327,7 +327,7 @@ export class CityscapeRingTrain {
         );
       }
 
-      // Add a MakeHuman waiting passenger on alternate stations
+      // Add a waiting passenger on alternate stations
       if (textures && i % 2 === 0) {
         const rig = createRiggedHuman(200 + i, textures, undefined, 'phone');
         rig.root.position.set(-0.6, PLATFORM_Y, (i % 3 - 1) * 2.1);
