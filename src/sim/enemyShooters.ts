@@ -95,6 +95,8 @@ export interface EnemyShooterUpdateCtx {
   /** Optional floor-streaming gate: agents returning false sleep (paused AI, hidden). */
   isAgentAwake?: (ag: EnemyShooterAgent) => boolean;
   onPlayerHit?: (damage: number, sourceFaction: ShooterFaction, role: ShooterRole) => void;
+  /** Optional sword/melee bullet interception check; returns true if the bullet was sliced/deflected. */
+  onTryInterceptBullet?: (origin: THREE.Vector3, hitPoint: THREE.Vector3) => boolean;
   onVehicleHit?: (carKey: string, damage: number, hitPoint?: THREE.Vector3) => void;
   onZombieHit?: (
     zombieKey: string,
@@ -218,6 +220,10 @@ export interface EnemyShooterAgent {
   lungeCd: number;
   lungeWind: number;
   knifeVisual: THREE.Group | null;
+  knifePrevGuard: THREE.Vector3 | null;
+  knifePrevTip: THREE.Vector3 | null;
+  knifeCurrGuard: THREE.Vector3 | null;
+  knifeCurrTip: THREE.Vector3 | null;
   // Procedural ragdoll settle (layered over the canned fall)
   ragInit: boolean;
   ragSettled: boolean;
@@ -409,6 +415,28 @@ export interface EnemyShooterSystemHandles {
   registerCorpseChainHit: (corpseKey: string) => void;
   /** Seed a floor-wide search/last-known point (e.g. elevator arrival bell in horror mode). */
   seedSearchTarget: (x: number, z: number, durationSec?: number) => void;
+  /** Publishes live world-space blade segments of charging knife rushers for sword parries. */
+  getKnifeBladeTargets: (
+    out: Array<{
+      agentId: string;
+      x: number;
+      y: number;
+      z: number;
+      engaged: boolean;
+      vulnerable: boolean;
+      prevGuard: THREE.Vector3;
+      prevTip: THREE.Vector3;
+      currGuard: THREE.Vector3;
+      currTip: THREE.Vector3;
+    }>,
+  ) => void;
+  /** Applies parry/bind/beat-aside stagger and knockback when player steel clashes a rusher's blade. */
+  onKnifeBladeClash: (
+    agentKey: string,
+    kind: 'DEFLECT' | 'BIND_SLIDE' | 'BEAT_ASIDE',
+    contactPoint: THREE.Vector3,
+    force01: number,
+  ) => void;
   dispose: () => void;
 }
 
@@ -2077,6 +2105,10 @@ export function buildEnemyShooterSystem(
       lungeCd: 0,
       lungeWind: 0,
       knifeVisual,
+      knifePrevGuard: knifeVisual ? new THREE.Vector3() : null,
+      knifePrevTip: knifeVisual ? new THREE.Vector3() : null,
+      knifeCurrGuard: knifeVisual ? new THREE.Vector3() : null,
+      knifeCurrTip: knifeVisual ? new THREE.Vector3() : null,
       ragInit: false,
       ragSettled: false,
       ragT: 0,
@@ -3443,7 +3475,9 @@ export function buildEnemyShooterSystem(
           if (res.hit && res.agentId === '__player__' && !ctx.playerInInterior) {
             // Double-check strict 3D Cover Law before applying hit
             if (collisionWorld.hasLineOfSight3D(_muzzleWorld.x, _muzzleWorld.y, _muzzleWorld.z, px, targetY, pz)) {
-              ctx.onPlayerHit?.(36, ag.faction, 'sniper');
+              if (!ctx.onTryInterceptBullet?.(_muzzleWorld, res.point)) {
+                ctx.onPlayerHit?.(36, ag.faction, 'sniper');
+              }
             }
           } else if (res.hit && res.agentId && res.agentId.startsWith('car_')) {
             // Car hull absorbs sniper bullet!
@@ -3824,7 +3858,9 @@ export function buildEnemyShooterSystem(
 
           if (res.hit && res.agentId === '__player__') {
             if (collisionWorld.hasLineOfSight3D(_muzzleWorld.x, _muzzleWorld.y, _muzzleWorld.z, px, actualEyeY, pz)) {
-              ctx.onPlayerHit?.(6, ag.faction, ag.role);
+              if (!ctx.onTryInterceptBullet?.(_muzzleWorld, res.point)) {
+                ctx.onPlayerHit?.(6, ag.faction, ag.role);
+              }
             }
           } else if (res.hit && res.agentId && res.agentId.startsWith('zombie_')) {
             _shooterPosScratch.set(ag.x, ag.y + 1.4, ag.z);
@@ -4805,6 +4841,78 @@ export function buildEnemyShooterSystem(
     }
   };
 
+  const _knifeGuardLocal = new THREE.Vector3(0, -0.09, 0);
+  const _knifeTipLocal = new THREE.Vector3(0, -0.39, 0);
+
+  const getKnifeBladeTargets: EnemyShooterSystemHandles['getKnifeBladeTargets'] = (out) => {
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (
+        !ag.alive ||
+        ag.dying ||
+        ag.behavior !== 'rusher' ||
+        !ag.knifeVisual ||
+        !ag.knifeCurrGuard ||
+        !ag.knifeCurrTip ||
+        !ag.knifePrevGuard ||
+        !ag.knifePrevTip
+      ) {
+        continue;
+      }
+      ag.root.updateMatrixWorld(true);
+      const firstInit =
+        ag.knifeCurrGuard.lengthSq() === 0 && ag.knifeCurrTip.lengthSq() === 0;
+      ag.knifeCurrGuard.copy(_knifeGuardLocal);
+      ag.knifeVisual.localToWorld(ag.knifeCurrGuard);
+      ag.knifeCurrTip.copy(_knifeTipLocal);
+      ag.knifeVisual.localToWorld(ag.knifeCurrTip);
+      if (firstInit) {
+        ag.knifePrevGuard.copy(ag.knifeCurrGuard);
+        ag.knifePrevTip.copy(ag.knifeCurrTip);
+      }
+      const engaged = ag.lungeWind > 0 || (ag.lungeCd <= 0.15 && ag.staggerTimer <= 0.02);
+      const vulnerable = ag.staggerTimer > 0.05 || ag.lungeCd > 0.35;
+      out.push({
+        agentId: ag.key,
+        x: ag.x,
+        y: ag.y,
+        z: ag.z,
+        engaged,
+        vulnerable,
+        prevGuard: ag.knifePrevGuard,
+        prevTip: ag.knifePrevTip,
+        currGuard: ag.knifeCurrGuard,
+        currTip: ag.knifeCurrTip,
+      });
+      ag.knifePrevGuard.copy(ag.knifeCurrGuard);
+      ag.knifePrevTip.copy(ag.knifeCurrTip);
+    }
+  };
+
+  const onKnifeBladeClash: EnemyShooterSystemHandles['onKnifeBladeClash'] = (
+    agentKey,
+    kind,
+    contactPoint,
+    force01,
+  ) => {
+    const ag = agents.find((a) => a.key === agentKey);
+    if (!ag || !ag.alive || ag.dying) return;
+    ag.lungeWind = 0;
+    ag.lungeCd = kind === 'BEAT_ASIDE' ? 1.15 : 0.78;
+    const stag = kind === 'BEAT_ASIDE' ? 0.88 : kind === 'DEFLECT' ? 0.56 : 0.42;
+    ag.staggerTimer = Math.max(ag.staggerTimer, stag);
+    ag.staggerDuration = Math.max(ag.staggerDuration, stag);
+    ag.pelvisDip = Math.max(ag.pelvisDip, 0.24);
+    ag.flinchPitch = -0.26;
+    ag.flinchYaw = kind === 'BEAT_ASIDE' ? -0.85 : 0.65;
+    const dx = ag.x - contactPoint.x;
+    const dz = ag.z - contactPoint.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const push = (kind === 'BEAT_ASIDE' ? 4.4 : 2.8) * (0.7 + force01 * 0.5);
+    ag.knockbackVx = (dx / d) * push;
+    ag.knockbackVz = (dz / d) * push;
+  };
+
   return {
     root,
     agents,
@@ -4832,6 +4940,8 @@ export function buildEnemyShooterSystem(
     collectFlyingCorpses,
     registerCorpseChainHit,
     seedSearchTarget,
+    getKnifeBladeTargets,
+    onKnifeBladeClash,
     dispose,
   };
 }

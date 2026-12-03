@@ -771,6 +771,27 @@ export class Demo2Director {
     this.weapons.setMeleeAnimState(st);
   }
 
+  notifySwordLookDelta(dx: number, dy: number): void {
+    this.weapons.notifySwordLookDelta(dx, dy);
+  }
+
+  triggerSwordThrust(): boolean {
+    if (!this.started || this.phase === 'gameover' || this.isSmoking) {
+      return false;
+    }
+    const ok = this.weapons.triggerSwordThrust();
+    if (ok) this.lastActionAt = this.elapsed;
+    return ok;
+  }
+
+  isSwordActivelySwinging(): boolean {
+    return this.weapons.isSwordActivelySwinging();
+  }
+
+  tryInterceptIncomingBullet(origin: THREE.Vector3, hitPoint: THREE.Vector3): boolean {
+    return this.weapons.tryInterceptIncomingBullet(origin, hitPoint);
+  }
+
   setStance(stance: 'stand' | 'crouch' | 'crawl'): void {
     this.stance = stance;
   }

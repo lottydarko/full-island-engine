@@ -31,6 +31,28 @@ import {
 import type { ZombieSystemHandles } from './zombieSystem';
 import { arenaAudio } from './arenaAudio';
 import {
+  BLADE_PART_HYSTERESIS,
+  BLADE_TOUCH_THRESHOLD,
+  BULLET_SWING_BLOCK_RADIUS,
+  closestSegmentSegment,
+  createInitialRhythmState,
+  createNeutralCutVariation,
+  createSwordViewmodelKinematics,
+  createSwingState,
+  CUT_TIMINGS,
+  evaluateSwordViewmodelKinematics,
+  generateUniqueCutVariation,
+  getNaturalFlowNextCut,
+  getRallyTierSpec,
+  type BladeContactKind,
+  type CutLine,
+  type CutVariation,
+  type SegmentContactResult,
+  type SharedRhythmState,
+  type SwingState,
+} from './swordMechanism';
+import { swordAudio } from './swordAudio';
+import {
   applyExecutionHandsPose,
   applyLensWipeHandsPose,
   buildShortCombatKnife,
@@ -43,8 +65,35 @@ import {
   type VehicleHandsAnimState,
 } from './fpsWeaponView';
 
+export interface EnemyBladeTarget {
+  agentId: string;
+  x: number;
+  y: number;
+  z: number;
+  engaged: boolean;
+  vulnerable: boolean;
+  prevGuard: THREE.Vector3;
+  prevTip: THREE.Vector3;
+  currGuard: THREE.Vector3;
+  currTip: THREE.Vector3;
+}
+
+export interface SwordFeedbackEvent {
+  kind: 'whoosh' | 'clash' | 'bind' | 'snatch' | 'flesh' | 'bullet_block';
+  heavy?: boolean;
+  dismember?: boolean;
+  isStab?: boolean;
+  deflected?: boolean;
+  force01?: number;
+  rollDir?: number;
+  hitPoint?: THREE.Vector3;
+  targetId?: string;
+  killed?: boolean;
+}
+
 export interface DemoWeaponsHost {
   getCamera: () => THREE.PerspectiveCamera;
+  getScene?: () => THREE.Scene;
   getFpsWeaponView: () => FpsWeaponViewHandles;
   getFpsRayTargets: (origin: THREE.Vector3, radiusM: number) => FpsRayTarget[];
   getZombies: () => ZombieSystemHandles;
@@ -55,6 +104,15 @@ export interface DemoWeaponsHost {
     hitPoint?: THREE.Vector3,
   ) => void;
   getExtraMeleeTargets?: () => Array<{ agentId: string; x: number; z: number }>;
+  getEnemyBladeTargets?: (out: EnemyBladeTarget[]) => void;
+  onEnemyBladeClash?: (
+    agentId: string,
+    kind: BladeContactKind,
+    contactPoint: THREE.Vector3,
+    force01: number,
+  ) => void;
+  onSwordSwingImpulse?: (dirX: number, dirZ: number, speed: number, dur: number) => void;
+  onSwordFeedback?: (fx: SwordFeedbackEvent) => void;
 }
 
 export type DemoExtraWeaponId = 'futuristic' | 'pistol' | 'sword' | 'flashlight' | 'unarmed';
@@ -80,8 +138,14 @@ const VX9_MAG = 8;
 const VX9_RATE = 1.95;
 const VX9_PUMP_SEC = 0.28;
 const VX9_RELOAD_SEC = 0.64;
-const SWORD_DAMAGE = 120;
-const SWORD_RANGE = 2.55;
+
+interface SwordSparkParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  active: boolean;
+}
 
 const HIP_POS: Record<DemoExtraWeaponId, THREE.Vector3> = {
   futuristic: new THREE.Vector3(0.112, -0.102, -0.34),
@@ -130,11 +194,55 @@ export class DemoWeapons {
   private fireHeat = 0;
   private slidePos = 0;
   private flashTimer = 0;
-  private swingT = -1;
-  private swingDur = 0.42;
-  private swingComboStep = 0;
-  private swingComboReset = 0;
-  private swingHitDone = false;
+  private swordSwing: SwingState = createSwingState();
+  private swordSelectedLine: CutLine = 'HIGH_FOREHAND';
+  private swordCutHistory: CutVariation[] = [];
+  private swordRhythm: SharedRhythmState = createInitialRhythmState();
+  private swordClashVariant = 0;
+  private swordBladeBlood = 0;
+  private swordContactShock01 = 0;
+  private swordReSeatTimer = 0;
+  private swordBindTension01 = 0;
+  private swordRhythmPulse01 = 0;
+  private swordMouseBiasX = 0.45;
+  private swordMouseBiasY = 0.2;
+  private swordBladesTouching = false;
+  private swordBindSparkTimer = 0;
+  private swordVm = createSwordViewmodelKinematics();
+  private swordSmoothed = createSwordViewmodelKinematics();
+  private swordDampInit = false;
+  private swordFxGroup: THREE.Group | null = null;
+  private swordFxParent: THREE.Object3D | null = null;
+  private swordClashLight: THREE.PointLight | null = null;
+  private swordClashLightIntensity = 0;
+  private swordArcRibbon: THREE.Mesh | null = null;
+  private swordArcMat: THREE.MeshBasicMaterial | null = null;
+  private swordArcPositions = new Float32Array(7 * 2 * 3);
+  private swordTrailHistory = Array.from({ length: 7 }, () => ({
+    tip: new THREE.Vector3(),
+    mid: new THREE.Vector3(),
+  }));
+  private swordSparks: SwordSparkParticle[] = [];
+  private swordSparkCursor = 0;
+  private swordSparkGeo: THREE.BoxGeometry | null = null;
+  private swordSparkMat: THREE.MeshBasicMaterial | null = null;
+  private prevSwordGuardWorld = new THREE.Vector3();
+  private prevSwordTipWorld = new THREE.Vector3();
+  private currSwordGuardWorld = new THREE.Vector3();
+  private currSwordTipWorld = new THREE.Vector3();
+  private swordAnchorsInit = false;
+  private _bladeTargetsScratch: EnemyBladeTarget[] = [];
+  private _segRes: SegmentContactResult = { dist: 999, s: 0.5, t: 0.5 };
+  private _subPG = new THREE.Vector3();
+  private _subPT = new THREE.Vector3();
+  private _subBG = new THREE.Vector3();
+  private _subBT = new THREE.Vector3();
+  private _contactPt = new THREE.Vector3();
+  private _sparkNormal = new THREE.Vector3();
+  private _dirP = new THREE.Vector3();
+  private _dirB = new THREE.Vector3();
+  private _crossVec = new THREE.Vector3();
+  private _hitPtScratch = new THREE.Vector3();
   private flashOn = true;
   private flashThumbPress = 0;
   private recoil = 0;
@@ -203,7 +311,11 @@ export class DemoWeapons {
   }
 
   private handlePointerDown = (e: PointerEvent) => {
-    if (e.button === 0) this.firing = true;
+    if (e.button === 0) {
+      this.firing = true;
+    } else if (e.button === 1 && this.current === 'sword' && this.enabled && this.smokingLower <= 0.08) {
+      this.triggerSwordAttack(true);
+    }
   };
   private handlePointerUp = (e: PointerEvent) => {
     if (e.button === 0) this.firing = false;
@@ -211,6 +323,140 @@ export class DemoWeapons {
   private handleKeyDown = (e: KeyboardEvent) => {
     if (e.code === 'KeyR' && this.enabled && !this.suppressReload) this.startReload();
   };
+
+  /** Updates directional cut stance from mouse look or right-stick look deltas (klinok). */
+  notifySwordLookDelta(dx: number, dy: number) {
+    if (this.current !== 'sword') return;
+    if (Math.abs(dx) + Math.abs(dy) <= 1.5) return;
+    this.swordMouseBiasX = THREE.MathUtils.clamp(
+      this.swordMouseBiasX * 0.72 + THREE.MathUtils.clamp(dx * 0.06, -0.5, 0.5),
+      -1,
+      1,
+    );
+    this.swordMouseBiasY = THREE.MathUtils.clamp(
+      this.swordMouseBiasY * 0.72 + THREE.MathUtils.clamp(-dy * 0.06, -0.5, 0.5),
+      -1,
+      1,
+    );
+    if (this.swordMouseBiasY < -0.38) {
+      this.swordSelectedLine = 'LOW_CUT';
+    } else if (this.swordMouseBiasX >= 0) {
+      this.swordSelectedLine = 'HIGH_FOREHAND';
+    } else {
+      this.swordSelectedLine = 'HIGH_BACKHAND';
+    }
+  }
+
+  /** Triggers a dedicated klinok THRUST (e.g. from MMB or KeyV/RS). */
+  triggerSwordThrust(): boolean {
+    if (this.current !== 'sword' || this.smokingLower > 0.08 || this.inVehicleMode || this.forceHidden) {
+      return false;
+    }
+    this.triggerSwordAttack(true);
+    return true;
+  }
+
+  /** True only while the sword is actively swinging/winding/binding (never in IDLE). */
+  isSwordActivelySwinging(): boolean {
+    if (this.current !== 'sword' || this.inVehicleMode || this.forceHidden) return false;
+    const sw = this.swordSwing;
+    const swT = sw.timer / Math.max(0.01, sw.phaseDuration);
+    return (
+      sw.phase === 'ACTIVE' ||
+      sw.phase === 'BIND_SLIDE' ||
+      (sw.phase === 'WINDUP' && swT >= 0.3) ||
+      (sw.phase === 'FOLLOWTHROUGH' && swT <= 0.6)
+    );
+  }
+
+  /**
+   * Amendment 3 Bullet-Cut Law (imported from klinok):
+   * Actively swinging the sword intercepts incoming enemy bullets at ANY distance
+   * with molten sparks, metallic shear audio, haptics, and zero damage.
+   */
+  tryInterceptIncomingBullet(origin: THREE.Vector3, hitPoint: THREE.Vector3): boolean {
+    if (!this.isSwordActivelySwinging() || !this.sword) return false;
+    const camera = this.engine.getCamera();
+    camera.updateMatrixWorld(true);
+    this.sword.guardAnchor.getWorldPosition(this.currSwordGuardWorld);
+    this.sword.tipAnchor.getWorldPosition(this.currSwordTipWorld);
+    if (!this.swordAnchorsInit) {
+      this.prevSwordGuardWorld.copy(this.currSwordGuardWorld);
+      this.prevSwordTipWorld.copy(this.currSwordTipWorld);
+    }
+
+    let bestDist = 999;
+    let bestBladeS = 0.5;
+    let bestSubU = 1.0;
+    for (let step = 1; step <= 4; step++) {
+      const u = step * 0.25;
+      this._subPG.lerpVectors(this.prevSwordGuardWorld, this.currSwordGuardWorld, u);
+      this._subPT.lerpVectors(this.prevSwordTipWorld, this.currSwordTipWorld, u);
+      closestSegmentSegment(this._subPG, this._subPT, origin, hitPoint, this._tmpOffset, this._segRes);
+      if (this._segRes.dist < bestDist) {
+        bestDist = this._segRes.dist;
+        bestBladeS = this._segRes.s;
+        bestSubU = u;
+        this._contactPt.copy(this._tmpOffset);
+      }
+    }
+
+    let intercepted = bestDist <= BULLET_SWING_BLOCK_RADIUS;
+    if (!intercepted) {
+      const camPos = camera.getWorldPosition(this._tmpV);
+      const camFwd = camera.getWorldDirection(this._tmpV2);
+      closestSegmentSegment(
+        this.currSwordGuardWorld,
+        this.currSwordTipWorld,
+        origin,
+        hitPoint,
+        this._tmpOffset,
+        this._segRes,
+      );
+      const toCX = this._tmpOffset.x - camPos.x;
+      const toCY = this._tmpOffset.y - camPos.y;
+      const toCZ = this._tmpOffset.z - camPos.z;
+      const fwdProj = toCX * camFwd.x + toCY * camFwd.y + toCZ * camFwd.z;
+      const perpSq = Math.max(0, toCX * toCX + toCY * toCY + toCZ * toCZ - fwdProj * fwdProj);
+      if (fwdProj >= 0.16 && fwdProj <= 1.65 && perpSq <= 0.85 * 0.85) {
+        bestBladeS = this._segRes.s;
+        bestSubU = 1.0;
+        this._contactPt.lerpVectors(this.currSwordGuardWorld, this.currSwordTipWorld, bestBladeS);
+        intercepted = true;
+      }
+    }
+
+    if (!intercepted) return false;
+
+    this._subPG.lerpVectors(this.prevSwordGuardWorld, this.currSwordGuardWorld, bestSubU);
+    this._subPT.lerpVectors(this.prevSwordTipWorld, this.currSwordTipWorld, bestSubU);
+    this._dirB.subVectors(this._subPT, this._subPG).normalize();
+    this._dirP.subVectors(hitPoint, origin).normalize();
+    const cosCross = Math.abs(this._dirP.dot(this._dirB));
+    const deflected = cosCross >= 0.36;
+
+    this.ensureSwordFxAttached();
+    if (this.swordClashLight) {
+      this.swordClashLight.position.copy(this._contactPt);
+      this.swordClashLightIntensity = 9.0;
+    }
+    this._sparkNormal
+      .copy(this._dirP)
+      .multiplyScalar(-0.45)
+      .add(this._tmpOffset.set(0, 0.72, 0))
+      .normalize();
+    this.spawnSwordSparks(this._contactPt, this._sparkNormal, deflected ? 52 : 64);
+
+    swordAudio.playBulletSlice(deflected);
+    this.swordContactShock01 = 0.85;
+    this.swordReSeatTimer = 0.24;
+    this.engine.onSwordFeedback?.({
+      kind: 'bullet_block',
+      deflected,
+      hitPoint: this._contactPt,
+    });
+    return true;
+  }
 
   setEnabled(on: boolean) {
     this.enabled = on;
@@ -401,6 +647,127 @@ export class DemoWeapons {
 
     camera.add(this.pivot);
     this.attached = true;
+    this.ensureSwordFxAttached();
+  }
+
+  private ensureSwordFxAttached() {
+    if (this.swordFxGroup && this.swordFxParent) return;
+    const camera = this.engine.getCamera();
+    const scene = this.engine.getScene?.() ?? camera.parent;
+    if (!scene) return;
+    if (!this.swordFxGroup) {
+      const fx = new THREE.Group();
+      fx.name = 'KlinokSwordFx';
+      this.swordFxGroup = fx;
+
+      this.swordClashLight = new THREE.PointLight(0xffcf78, 0, 8.0, 2);
+      fx.add(this.swordClashLight);
+
+      // Peak-velocity-only world-space blade arc ribbon (7-sample quad strip)
+      const ribbonGeo = new THREE.BufferGeometry();
+      ribbonGeo.setAttribute('position', new THREE.BufferAttribute(this.swordArcPositions, 3));
+      const idx: number[] = [];
+      for (let i = 0; i < this.swordTrailHistory.length - 1; i++) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        idx.push(a, b, c, b, d, c);
+      }
+      ribbonGeo.setIndex(idx);
+      this.swordArcMat = new THREE.MeshBasicMaterial({
+        color: 0xe6f2ff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      this.swordArcRibbon = new THREE.Mesh(ribbonGeo, this.swordArcMat);
+      this.swordArcRibbon.frustumCulled = false;
+      this.swordArcRibbon.visible = false;
+      fx.add(this.swordArcRibbon);
+
+      // Pooled additive golden steel spark streaks (48 particles, zero per-frame alloc)
+      this.swordSparkGeo = new THREE.BoxGeometry(0.014, 0.014, 0.11);
+      this.swordSparkMat = new THREE.MeshBasicMaterial({
+        color: 0xffd27a,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      });
+      for (let i = 0; i < 48; i++) {
+        const m = new THREE.Mesh(this.swordSparkGeo, this.swordSparkMat);
+        m.visible = false;
+        fx.add(m);
+        this.swordSparks.push({
+          mesh: m,
+          vel: new THREE.Vector3(),
+          life: 0,
+          maxLife: 0.35,
+          active: false,
+        });
+      }
+    }
+    scene.add(this.swordFxGroup);
+    this.swordFxParent = scene;
+  }
+
+  private spawnSwordSparks(origin: THREE.Vector3, normal: THREE.Vector3, count: number) {
+    this.ensureSwordFxAttached();
+    if (this.swordSparks.length === 0) return;
+    const clamped = Math.min(count, this.swordSparks.length);
+    for (let i = 0; i < clamped; i++) {
+      const s = this.swordSparks[this.swordSparkCursor];
+      this.swordSparkCursor = (this.swordSparkCursor + 1) % this.swordSparks.length;
+      s.active = true;
+      s.life = 0;
+      s.maxLife = 0.14 + Math.random() * 0.2;
+      s.mesh.visible = true;
+      s.mesh.position.copy(origin);
+      s.mesh.scale.set(1, 1, 0.8 + Math.random() * 1.1);
+      const speed = 3.2 + Math.random() * 7.5;
+      s.vel.set(
+        normal.x * 2.2 + (Math.random() - 0.5) * 4.5,
+        normal.y * 1.6 + 1.2 + Math.random() * 3.5,
+        normal.z * 2.2 + (Math.random() - 0.5) * 4.5,
+      ).normalize().multiplyScalar(speed);
+      this._tmpV.copy(origin).add(s.vel);
+      s.mesh.lookAt(this._tmpV);
+    }
+  }
+
+  private updateSwordFx(dt: number) {
+    if (this.swordClashLight) {
+      if (this.swordClashLightIntensity > 0.02) {
+        this.swordClashLightIntensity *= Math.exp(-10.5 * dt);
+        this.swordClashLight.intensity = this.swordClashLightIntensity;
+      } else {
+        this.swordClashLightIntensity = 0;
+        this.swordClashLight.intensity = 0;
+      }
+    }
+    for (let i = 0; i < this.swordSparks.length; i++) {
+      const s = this.swordSparks[i];
+      if (!s.active) continue;
+      s.life += dt;
+      if (s.life >= s.maxLife) {
+        s.active = false;
+        s.mesh.visible = false;
+        continue;
+      }
+      s.vel.y -= 14 * dt;
+      s.mesh.position.addScaledVector(s.vel, dt);
+      if (s.mesh.position.y < 0.015 && s.vel.y < 0) {
+        s.mesh.position.y = 0.015;
+        s.vel.y *= -0.45;
+      }
+      this._tmpV.copy(s.mesh.position).add(s.vel);
+      s.mesh.lookAt(this._tmpV);
+      const f = 1 - s.life / s.maxLife;
+      s.mesh.scale.z = 0.35 + f * 1.1;
+    }
   }
 
   private applyHandRestPose() {
@@ -440,7 +807,13 @@ export class DemoWeapons {
     if (view.isDrawn()) view.holsterImmediate();
     this.current = id;
     this.swapT = 0;
-    this.swingT = -1;
+    this.swordSwing.phase = 'IDLE';
+    this.swordSwing.timer = 0;
+    this.swordSwing.queuedCut = null;
+    this.swordSwing.hitChecked = false;
+    this.swordAnchorsInit = false;
+    this.swordDampInit = false;
+    this.swordBladesTouching = false;
     this.reloadT = 0;
     this.pumpT = 0;
     this.pumpSoundPlayed = false;
@@ -467,6 +840,7 @@ export class DemoWeapons {
       this.sword.root.position.set(0, 0, 0);
       this.sword.root.rotation.set(0, 0, 0);
       this.sword.setSlashTrail(0);
+      this.sword.setBloodOnBlade(this.swordBladeBlood);
     }
     if (this.torch) {
       this.torch.root.visible = id === 'flashlight';
@@ -495,7 +869,13 @@ export class DemoWeapons {
     this.current = null;
     this.reloadT = 0;
     this.pumpT = 0;
-    this.swingT = -1;
+    this.swordSwing.phase = 'IDLE';
+    this.swordSwing.timer = 0;
+    this.swordSwing.queuedCut = null;
+    this.swordAnchorsInit = false;
+    this.swordDampInit = false;
+    this.swordBladesTouching = false;
+    if (this.swordArcRibbon) this.swordArcRibbon.visible = false;
     this.flashTimer = 0;
     this.resetPistolParts();
     if (this.pivot) this.pivot.visible = false;
@@ -520,7 +900,7 @@ export class DemoWeapons {
       vx9Mag: VX9_MAG,
       reloading: this.reloadT > 0,
       flashlightOn: this.flashOn,
-      swinging: this.swingT >= 0,
+      swinging: this.current === 'sword' && this.swordSwing.phase !== 'IDLE',
     };
   }
 
@@ -670,15 +1050,442 @@ export class DemoWeapons {
     if (this.pistolAmmo === 0) this.startReload();
   }
 
-  private startSwing() {
-    if (this.swingT >= 0 || this.smokingLower > 0.08) return;
-    this.swingComboStep = this.swingComboReset > 0 ? (this.swingComboStep + 1) % 3 : 0;
-    this.swingComboReset = 0.72;
-    this.swingDur = this.swingComboStep === 2 ? 0.34 : 0.28;
-    this.swingT = 0;
-    this.swingHitDone = false;
-    this.onActionSound?.('sword');
-    this.onSoundEvent?.('swing', 'sword', this.swingComboStep);
+  private findNearestSwordTargetDist(): number {
+    const camPos = this.engine.getCamera().getWorldPosition(this._tmpV);
+    let bestSq = 6.25; // 2.5m default cap
+    const zombies = this.engine.getZombies();
+    for (let i = 0; i < zombies.agents.length; i++) {
+      const ag = zombies.agents[i];
+      if (!ag.alive || ag.dying) continue;
+      const dx = ag.x - camPos.x;
+      const dz = ag.z - camPos.z;
+      const sq = dx * dx + dz * dz;
+      if (sq < bestSq) bestSq = sq;
+    }
+    const extra = this.engine.getExtraMeleeTargets?.();
+    if (extra) {
+      for (let i = 0; i < extra.length; i++) {
+        const et = extra[i];
+        const dx = et.x - camPos.x;
+        const dz = et.z - camPos.z;
+        const sq = dx * dx + dz * dz;
+        if (sq < bestSq) bestSq = sq;
+      }
+    }
+    return Math.sqrt(bestSq);
+  }
+
+  private getEffectiveSwordTempoMul(): number {
+    const tierSpec = getRallyTierSpec(this.swordRhythm.rallyTouches);
+    const snatchBoost = this.swordRhythm.owner === 'player' ? 1.16 : 1.0;
+    return tierSpec.speedMul * snatchBoost;
+  }
+
+  private triggerSwordAttack(isThrust: boolean) {
+    if (this.smokingLower > 0.08 || this.inVehicleMode || this.forceHidden) return;
+    const sw = this.swordSwing;
+    if (sw.phase === 'STAGGERED') return;
+
+    this._bladeTargetsScratch.length = 0;
+    this.engine.getEnemyBladeTargets?.(this._bladeTargetsScratch);
+    const camPos = this.engine.getCamera().getWorldPosition(this._tmpV);
+    let enemyAttacking = false;
+    let enemyVulnerable = false;
+    for (let i = 0; i < this._bladeTargetsScratch.length; i++) {
+      const bt = this._bladeTargetsScratch[i];
+      const d = Math.hypot(bt.x - camPos.x, bt.z - camPos.z);
+      if (d <= 3.4) {
+        if (bt.engaged) enemyAttacking = true;
+        if (bt.vulnerable) enemyVulnerable = true;
+      }
+    }
+
+    const chosenLine: CutLine = isThrust ? 'THRUST' : this.swordSelectedLine;
+    if (enemyVulnerable && this.swordRhythm.owner !== 'player') {
+      this.swordRhythm.owner = 'player';
+      this.swordRhythm.playerTempoTimer = 1.75;
+      this.swordRhythm.snatchSurgeTimer = 0.58;
+      this.swordRhythm.snatchesThisRound++;
+      swordAudio.playRhythmSnatchSting();
+      this.engine.onSwordFeedback?.({ kind: 'snatch' });
+      this.beginSwordSwing(chosenLine, true, true, false);
+      return;
+    }
+
+    if (
+      sw.phase === 'ACTIVE' ||
+      sw.phase === 'BIND_SLIDE' ||
+      sw.phase === 'FOLLOWTHROUGH' ||
+      sw.phase === 'RECOVERY' ||
+      sw.phase === 'DEFLECT_OPEN'
+    ) {
+      const pT = sw.timer / Math.max(0.01, sw.phaseDuration);
+      if (
+        enemyAttacking &&
+        (sw.phase === 'RECOVERY' ||
+          sw.phase === 'FOLLOWTHROUGH' ||
+          (sw.phase === 'DEFLECT_OPEN' && pT >= 0.3) ||
+          (sw.phase === 'BIND_SLIDE' && pT >= 0.42))
+      ) {
+        this.beginSwordSwing(chosenLine, true, this.swordRhythm.owner === 'player', true);
+      } else {
+        sw.queuedCut =
+          chosenLine === sw.line && !isThrust ? getNaturalFlowNextCut(sw.line) : chosenLine;
+      }
+      return;
+    }
+
+    if (sw.phase === 'IDLE') {
+      this.beginSwordSwing(
+        chosenLine,
+        false,
+        this.swordRhythm.owner === 'player',
+        enemyAttacking,
+      );
+    }
+  }
+
+  private beginSwordSwing(
+    line: CutLine,
+    chainedFromFlow: boolean,
+    snatchPowered: boolean,
+    isCounterAnswer: boolean,
+  ) {
+    const sw = this.swordSwing;
+    const spec = CUT_TIMINGS[line];
+    const tempoMul = this.getEffectiveSwordTempoMul();
+    sw.line = line;
+    sw.phase = 'WINDUP';
+    sw.timer = 0;
+
+    const dist = this.findNearestSwordTargetDist();
+    const beatPhase01 = this.swordRhythm.beatClock / Math.max(0.1, this.swordRhythm.beatPeriod);
+    sw.cutVar = generateUniqueCutVariation(
+      line,
+      dist,
+      beatPhase01,
+      this.swordRhythm.rallyTouches,
+      this.swordCutHistory,
+    );
+
+    const speedBoost = snatchPowered
+      ? 0.66
+      : isCounterAnswer
+        ? 0.42
+        : chainedFromFlow
+          ? 0.72
+          : 0.92;
+    sw.phaseDuration = ((spec.windup * speedBoost) / tempoMul) * sw.cutVar.tempoSkew;
+    sw.hitChecked = false;
+    sw.queuedCut = null;
+    sw.chainedFromFlow = chainedFromFlow;
+    sw.snatchPowered = snatchPowered;
+    sw.isCounterAnswer = isCounterAnswer;
+
+    const fwd = this.engine.getCamera().getWorldDirection(this._tmpV2);
+    const fl = Math.hypot(fwd.x, fwd.z);
+    if (fl > 1e-4) {
+      const stepSpeed = Math.min(7.4, spec.stepImpulse * (snatchPowered ? 0.95 : 0.72));
+      this.engine.onSwordSwingImpulse?.(fwd.x / fl, fwd.z / fl, stepSpeed, 0.13);
+    }
+  }
+
+  private updateSwordSwing(dt: number) {
+    const sw = this.swordSwing;
+    if (sw.phase === 'IDLE') return;
+
+    sw.timer += dt;
+    const spec = CUT_TIMINGS[sw.line];
+    const tempoMul = this.getEffectiveSwordTempoMul();
+
+    if (sw.phase === 'WINDUP') {
+      if (sw.timer >= sw.phaseDuration) {
+        sw.phase = 'ACTIVE';
+        sw.timer = 0;
+        sw.phaseDuration = spec.active / tempoMul;
+        sw.hitChecked = false;
+
+        const fwd = this.engine.getCamera().getWorldDirection(this._tmpV2);
+        const fl = Math.hypot(fwd.x, fwd.z);
+        if (fl > 1e-4) {
+          const surge = Math.min(6.8, spec.stepImpulse * (sw.snatchPowered ? 0.85 : 0.62));
+          this.engine.onSwordSwingImpulse?.(fwd.x / fl, fwd.z / fl, surge, 0.11);
+        }
+
+        const isStab = sw.line === 'THRUST';
+        swordAudio.playSwordWhoosh(
+          !isStab,
+          (sw.line === 'LOW_CUT' ? 0.94 : 1.18) * Math.min(1.5, tempoMul),
+        );
+        this.engine.onSwordFeedback?.({
+          kind: 'whoosh',
+          heavy: !isStab,
+          isStab,
+        });
+      }
+    } else if (sw.phase === 'ACTIVE') {
+      const t = sw.timer / Math.max(0.01, sw.phaseDuration);
+      if (!sw.hitChecked && t >= 0.45) {
+        sw.hitChecked = true;
+        this.applySwordHit();
+      }
+      if (sw.timer >= sw.phaseDuration) {
+        sw.phase = 'FOLLOWTHROUGH';
+        sw.timer = 0;
+        sw.phaseDuration = spec.followthrough / tempoMul;
+      }
+    } else if (sw.phase === 'BIND_SLIDE') {
+      if (sw.timer >= sw.phaseDuration) {
+        if (sw.queuedCut) {
+          this.beginSwordSwing(sw.queuedCut, true, this.swordRhythm.owner === 'player', false);
+          return;
+        }
+        sw.phase = 'RECOVERY';
+        sw.timer = 0;
+        sw.phaseDuration = 0.085 / tempoMul;
+      }
+    } else if (
+      sw.phase === 'DEFLECT_OPEN' ||
+      sw.phase === 'HITCH_STUMBLE' ||
+      sw.phase === 'STAGGERED'
+    ) {
+      if (sw.timer >= sw.phaseDuration) {
+        sw.phase = 'IDLE';
+        sw.timer = 0;
+      }
+    } else if (sw.phase === 'FOLLOWTHROUGH') {
+      if (sw.queuedCut && sw.timer >= sw.phaseDuration * 0.56) {
+        this.beginSwordSwing(sw.queuedCut, true, this.swordRhythm.owner === 'player', false);
+        return;
+      }
+      if (sw.timer >= sw.phaseDuration) {
+        sw.phase = 'RECOVERY';
+        sw.timer = 0;
+        sw.phaseDuration = spec.recovery / tempoMul;
+      }
+    } else if (sw.phase === 'RECOVERY') {
+      if (sw.queuedCut) {
+        this.beginSwordSwing(sw.queuedCut, true, this.swordRhythm.owner === 'player', false);
+        return;
+      }
+      if (sw.timer >= sw.phaseDuration) {
+        sw.phase = 'IDLE';
+        sw.timer = 0;
+      }
+    }
+  }
+
+  private resolveSwordBladeClash(
+    targetId: string,
+    contactPoint: THREE.Vector3,
+    sPlayer: number,
+    tEnemy: number,
+    relSpeed: number,
+    enemyVulnerable: boolean,
+  ) {
+    const sw = this.swordSwing;
+    const force01 = THREE.MathUtils.clamp(relSpeed / 13.5, 0.48, 1.0);
+    this.swordClashVariant = (this.swordClashVariant + 1) % 5;
+
+    let kind: BladeContactKind;
+    if (enemyVulnerable && (sw.phase === 'ACTIVE' || sw.phase === 'WINDUP')) {
+      kind = 'BEAT_ASIDE';
+    } else if (this.swordClashVariant === 4) {
+      kind = 'DEFLECT';
+    } else {
+      kind = 'BIND_SLIDE';
+    }
+
+    this.swordRhythm.rallyTouches++;
+    if (this.swordRhythm.rallyTouches > 1) {
+      this.swordRhythm.reTouchCount++;
+    }
+    const tierSpec = getRallyTierSpec(this.swordRhythm.rallyTouches);
+    this.swordRhythm.beatPeriod = tierSpec.beatPeriodSec;
+
+    this.ensureSwordFxAttached();
+    if (this.swordClashLight) {
+      this.swordClashLight.position.copy(contactPoint);
+      this.swordClashLightIntensity = kind === 'BEAT_ASIDE' ? 8.2 : 5.4 + force01 * 3.0;
+    }
+    const fwd = this.engine.getCamera().getWorldDirection(this._tmpV2);
+    this._sparkNormal.set(-fwd.x * 0.25, 0.72, -fwd.z * 0.25).normalize();
+    this.spawnSwordSparks(
+      contactPoint,
+      this._sparkNormal,
+      kind === 'BEAT_ASIDE' ? 54 : Math.round(30 + force01 * 24),
+    );
+
+    this.swordContactShock01 = Math.min(1, 0.68 + force01 * 0.32);
+    this.swordReSeatTimer = 0.24;
+    swordAudio.playSteelClash(force01, (sPlayer + tEnemy) * 0.5, kind === 'BEAT_ASIDE');
+    if (kind === 'BIND_SLIDE') {
+      swordAudio.playSteelBindSlide(force01);
+    }
+
+    sw.hitChecked = true;
+    const side = sw.line === 'HIGH_BACKHAND' ? -1 : 1;
+    sw.contactSide = side;
+
+    if (kind === 'BEAT_ASIDE') {
+      this.swordRhythm.owner = 'player';
+      this.swordRhythm.playerTempoTimer = 1.65;
+      this.swordRhythm.snatchSurgeTimer = 0.56;
+      this.swordRhythm.snatchesThisRound++;
+      sw.phase = 'DEFLECT_OPEN';
+      sw.timer = 0;
+      sw.phaseDuration = 0.15;
+      swordAudio.playRhythmSnatchSting();
+      this.engine.onSwordFeedback?.({
+        kind: 'snatch',
+        force01,
+        hitPoint: contactPoint,
+        targetId,
+      });
+    } else if (kind === 'BIND_SLIDE') {
+      this.swordBindTension01 = 1.0;
+      sw.phase = 'BIND_SLIDE';
+      sw.timer = 0;
+      sw.phaseDuration =
+        this.swordClashVariant === 1 ? 0.22 : this.swordClashVariant === 3 ? 0.19 : 0.2;
+      this.engine.onSwordFeedback?.({
+        kind: 'bind',
+        force01,
+        rollDir: side,
+        hitPoint: contactPoint,
+        targetId,
+      });
+    } else {
+      sw.phase = 'DEFLECT_OPEN';
+      sw.timer = 0;
+      sw.phaseDuration = 0.15;
+      this.engine.onSwordFeedback?.({
+        kind: 'clash',
+        force01,
+        rollDir: -side,
+        hitPoint: contactPoint,
+        targetId,
+      });
+    }
+
+    this.engine.onEnemyBladeClash?.(targetId, kind, contactPoint, force01);
+  }
+
+  private updateSwordBladeCollision(dt: number) {
+    if (!this.sword) return;
+    this.sword.guardAnchor.getWorldPosition(this.currSwordGuardWorld);
+    this.sword.tipAnchor.getWorldPosition(this.currSwordTipWorld);
+
+    if (!this.swordAnchorsInit) {
+      this.prevSwordGuardWorld.copy(this.currSwordGuardWorld);
+      this.prevSwordTipWorld.copy(this.currSwordTipWorld);
+      this.swordAnchorsInit = true;
+      return;
+    }
+
+    if (!this.engine.getEnemyBladeTargets) {
+      this.swordBladesTouching = false;
+      return;
+    }
+
+    this._bladeTargetsScratch.length = 0;
+    this.engine.getEnemyBladeTargets(this._bladeTargetsScratch);
+    if (this._bladeTargetsScratch.length === 0) {
+      this.swordBladesTouching = false;
+      return;
+    }
+
+    let bestDist = 999;
+    let bestS = 0.5;
+    let bestT = 0.5;
+    let bestTarget: EnemyBladeTarget | null = null;
+
+    for (let i = 0; i < this._bladeTargetsScratch.length; i++) {
+      const bt = this._bladeTargetsScratch[i];
+      for (let step = 1; step <= 4; step++) {
+        const u = step * 0.25;
+        this._subPG.lerpVectors(this.prevSwordGuardWorld, this.currSwordGuardWorld, u);
+        this._subPT.lerpVectors(this.prevSwordTipWorld, this.currSwordTipWorld, u);
+        this._subBG.lerpVectors(bt.prevGuard, bt.currGuard, u);
+        this._subBT.lerpVectors(bt.prevTip, bt.currTip, u);
+        closestSegmentSegment(
+          this._subPG,
+          this._subPT,
+          this._subBG,
+          this._subBT,
+          this._tmpOffset,
+          this._segRes,
+        );
+        if (this._segRes.dist < bestDist) {
+          bestDist = this._segRes.dist;
+          bestS = this._segRes.s;
+          bestT = this._segRes.t;
+          bestTarget = bt;
+          this._contactPt.copy(this._tmpOffset);
+        }
+      }
+    }
+
+    if (!bestTarget) {
+      this.swordBladesTouching = false;
+      return;
+    }
+
+    if (this.swordBladesTouching) {
+      if (bestDist > BLADE_PART_HYSTERESIS) {
+        this.swordBladesTouching = false;
+        this.swordBindSparkTimer = 0;
+      } else {
+        this.swordBindSparkTimer += dt;
+        this.swordBindTension01 = Math.min(1, this.swordBindTension01 + dt * 5.2);
+        this.ensureSwordFxAttached();
+        if (this.swordClashLight) {
+          this.swordClashLight.position.copy(this._contactPt);
+          this.swordClashLightIntensity = Math.max(
+            this.swordClashLightIntensity,
+            3.2 + Math.random() * 1.1,
+          );
+        }
+        if (this.swordBindSparkTimer >= 0.025) {
+          this.swordBindSparkTimer = 0;
+          this._sparkNormal
+            .set((Math.random() - 0.5) * 0.6, 0.75, (Math.random() - 0.5) * 0.6)
+            .normalize();
+          this.spawnSwordSparks(this._contactPt, this._sparkNormal, 8);
+        }
+      }
+      return;
+    }
+
+    if (bestDist <= BLADE_TOUCH_THRESHOLD) {
+      const sw = this.swordSwing;
+      const playerEngaged =
+        sw.phase === 'ACTIVE' || sw.phase === 'WINDUP' || sw.phase === 'BIND_SLIDE';
+      if ((playerEngaged && bestTarget.engaged) || (playerEngaged && bestTarget.vulnerable)) {
+        this.swordBladesTouching = true;
+        this.swordBindSparkTimer = 0;
+        const invDt = 1 / Math.max(0.004, dt);
+        const pPrev = this._tmpV.lerpVectors(
+          this.prevSwordGuardWorld,
+          this.prevSwordTipWorld,
+          bestS,
+        );
+        const pCurr = this._tmpV2.lerpVectors(
+          this.currSwordGuardWorld,
+          this.currSwordTipWorld,
+          bestS,
+        );
+        const relSpeed = pCurr.distanceTo(pPrev) * invDt;
+        this.resolveSwordBladeClash(
+          bestTarget.agentId,
+          this._contactPt,
+          bestS,
+          bestT,
+          Math.max(relSpeed, 6.2),
+          bestTarget.vulnerable,
+        );
+      }
+    }
   }
 
   private applySwordHit() {
@@ -686,28 +1493,53 @@ export class DemoWeapons {
     const camPos = camera.getWorldPosition(this._tmpV);
     const fwd = camera.getWorldDirection(this._tmpV2);
     const zombies = this.engine.getZombies();
-    const dmg = Math.round(
-      (this.swingComboStep === 2 ? SWORD_DAMAGE * 1.25 : SWORD_DAMAGE) * this.damageMultiplier,
-    );
+    const sw = this.swordSwing;
+    const spec = CUT_TIMINGS[sw.line];
+    const isStab = sw.line === 'THRUST';
+    const snatchMul = sw.snatchPowered || this.swordRhythm.owner === 'player' ? 1.38 : 1.0;
+    const dmg = Math.round(spec.playerDamage * snatchMul * this.damageMultiplier);
+    const reach = spec.reach;
+
     let landed = false;
-    const applyHit = (id: string) => {
+    let killedAny = false;
+    let bestHitX = camPos.x + fwd.x * 1.4;
+    let bestHitY = camPos.y - 0.15;
+    let bestHitZ = camPos.z + fwd.z * 1.4;
+    let hitTargetId: string | undefined;
+
+    const applyHit = (id: string, hx: number, hy: number, hz: number) => {
+      this._hitPtScratch.set(hx, hy, hz);
       if (this.engine.onHitTarget) {
-        this.engine.onHitTarget(id, dmg, camPos);
+        this.engine.onHitTarget(id, dmg, camPos, this._hitPtScratch);
       } else if (id.startsWith('zombie_')) {
-        zombies.applyDamage(id, dmg, camPos);
+        zombies.applyDamage(id, dmg, camPos, this._hitPtScratch);
       }
+      bestHitX = hx;
+      bestHitY = hy;
+      bestHitZ = hz;
+      hitTargetId = id;
     };
+
     for (const ag of zombies.agents) {
       if (!ag.alive || ag.dying) continue;
       const dx = ag.x - camPos.x;
       const dz = ag.z - camPos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > SWORD_RANGE || dist < 0.001) continue;
+      if (dist > reach || dist < 0.001) continue;
       const dot = (dx / dist) * fwd.x + (dz / dist) * fwd.z;
       if (dot < 0.3) continue;
-      applyHit(`zombie_${ag.id}`);
+      const willKill = ag.hp - dmg <= 0;
+      const cutY =
+        sw.line === 'LOW_CUT'
+          ? ag.y + 0.92
+          : sw.line === 'THRUST'
+            ? ag.y + 1.24
+            : ag.y + 1.42;
+      applyHit(`zombie_${ag.id}`, ag.x, cutY, ag.z);
       landed = true;
+      if (willKill) killedAny = true;
     }
+
     const extraTargets = this.engine.getExtraMeleeTargets?.();
     if (extraTargets) {
       for (let i = 0; i < extraTargets.length; i++) {
@@ -715,15 +1547,29 @@ export class DemoWeapons {
         const dx = et.x - camPos.x;
         const dz = et.z - camPos.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > SWORD_RANGE + 0.65 || dist < 0.001) continue;
+        if (dist > reach + 0.55 || dist < 0.001) continue;
         const dot = (dx / dist) * fwd.x + (dz / dist) * fwd.z;
         if (dot < 0.25) continue;
-        applyHit(et.agentId);
+        applyHit(et.agentId, et.x, camPos.y - 0.12, et.z);
         landed = true;
       }
     }
+
     if (landed) {
-      this.onSoundEvent?.('blade_hit', 'sword', this.swingComboStep);
+      this.swordRhythm.rallyTouches = 0;
+      this.swordBladeBlood = Math.min(0.85, this.swordBladeBlood + (isStab ? 0.34 : 0.42));
+      this.sword?.setBloodOnBlade(this.swordBladeBlood);
+      const dismember = killedAny || Math.random() < spec.dismemberChance;
+      swordAudio.playFleshCut(dismember, isStab);
+      this._hitPtScratch.set(bestHitX, bestHitY, bestHitZ);
+      this.engine.onSwordFeedback?.({
+        kind: 'flesh',
+        isStab,
+        dismember,
+        hitPoint: this._hitPtScratch,
+        targetId: hitTargetId,
+        killed: killedAny,
+      });
     }
   }
 
@@ -802,7 +1648,7 @@ export class DemoWeapons {
           this.firePistol();
         }
       } else if (this.current === 'sword') {
-        if ((this.firing || rtDown) && !this.padTriggerWas) this.startSwing();
+        if ((this.firing || rtDown) && !this.padTriggerWas) this.triggerSwordAttack(false);
       } else if (this.current === 'flashlight') {
         if ((this.firing || rtDown) && !this.padTriggerWas) this.toggleFlashlight();
       }
@@ -834,6 +1680,27 @@ export class DemoWeapons {
     if (this.reloadT <= 0) {
       this.slidePos = THREE.MathUtils.damp(this.slidePos, 0, 26, dt);
     }
+
+    this.swordContactShock01 = Math.max(0, this.swordContactShock01 - dt * 4.5);
+    this.swordBindTension01 = Math.max(0, this.swordBindTension01 - dt * 3.2);
+    this.swordRhythmPulse01 = Math.max(0, this.swordRhythmPulse01 - dt * 3.8);
+    this.swordReSeatTimer = Math.max(0, this.swordReSeatTimer - dt);
+    this.swordBladeBlood = Math.max(0, this.swordBladeBlood - dt * 0.025);
+    this.swordRhythm.beatClock += dt;
+    if (this.swordRhythm.beatClock >= this.swordRhythm.beatPeriod) {
+      this.swordRhythm.beatClock -= this.swordRhythm.beatPeriod;
+      this.swordRhythmPulse01 = 1.0;
+    }
+    if (this.swordRhythm.snatchSurgeTimer > 0) {
+      this.swordRhythm.snatchSurgeTimer = Math.max(0, this.swordRhythm.snatchSurgeTimer - dt);
+    }
+    if (this.swordRhythm.owner === 'player') {
+      this.swordRhythm.playerTempoTimer -= dt;
+      if (this.swordRhythm.playerTempoTimer <= 0) {
+        this.swordRhythm.owner = 'neutral';
+      }
+    }
+    this.updateSwordFx(dt);
 
     // -----------------------------------------------------------------------
     // VX-9 FUTURISTIC SHOTGUN PUMP + SHELL RELOAD + HEAT + LEDs
@@ -1041,7 +1908,7 @@ export class DemoWeapons {
     }
 
     // -----------------------------------------------------------------------
-    // SWORD 3-HIT COMBO SLASH
+    // SWORD FENCING KINEMATICS (imported from klinok)
     // -----------------------------------------------------------------------
     let swordPosX = 0;
     let swordPosY = 0;
@@ -1050,33 +1917,51 @@ export class DemoWeapons {
     let swordRotY = 0;
     let swordRotZ = 0;
 
-    if (this.swingComboReset > 0 && this.swingT < 0) {
-      this.swingComboReset = Math.max(0, this.swingComboReset - dt);
-    }
     if (this.sword && this.current === 'sword') {
-      if (this.swingT >= 0) {
-        this.swingT += dt;
-        const p = Math.min(1, this.swingT / this.swingDur);
-        const slash = Math.sin(p * Math.PI);
-        const dir = this.swingComboStep === 1 ? -1 : 1;
-        swordPosX = dir * THREE.MathUtils.lerp(0.18, -0.22, p);
-        swordPosY = -0.01 - slash * 0.05;
-        swordPosZ = -slash * 0.16;
-        swordRotX = -slash * 0.68;
-        swordRotY = dir * THREE.MathUtils.lerp(-0.35, 0.82, p);
-        swordRotZ = dir * slash * 0.78;
-        this.sword.setSlashTrail(p > 0.16 && p < 0.84 ? 1 : 0);
-        if (!this.swingHitDone && p >= 0.42) {
-          this.swingHitDone = true;
-          this.applySwordHit();
-        }
-        if (p >= 1) {
-          this.swingT = -1;
-          this.sword.setSlashTrail(0);
-        }
-      } else {
-        this.sword.setSlashTrail(0);
-      }
+      this.updateSwordSwing(dt);
+      const adsSmoothSword = this.adsBlend * this.adsBlend * (3 - 2 * this.adsBlend);
+      evaluateSwordViewmodelKinematics(
+        this.swordSwing,
+        this.swordSelectedLine,
+        this.swordRhythm,
+        this.swordClashVariant,
+        elapsed,
+        this.swordRhythmPulse01,
+        adsSmoothSword,
+        this.swordVm,
+      );
+      const sw = this.swordSwing;
+      const tierSpec = getRallyTierSpec(this.swordRhythm.rallyTouches);
+      const isSwift =
+        sw.phase === 'ACTIVE' || sw.phase === 'BIND_SLIDE' || sw.phase === 'DEFLECT_OPEN';
+      const dampRate = (isSwift ? 56 : 44) + (tierSpec.tier - 1) * 11;
+      const k = this.swordDampInit ? 1 - Math.exp(-dampRate * dt) : 1;
+      this.swordDampInit = true;
+      const sm = this.swordSmoothed;
+      sm.shX = THREE.MathUtils.lerp(sm.shX, this.swordVm.shX, k);
+      sm.shY = THREE.MathUtils.lerp(sm.shY, this.swordVm.shY, k);
+      sm.shZ = THREE.MathUtils.lerp(sm.shZ, this.swordVm.shZ, k);
+      sm.shRotX = THREE.MathUtils.lerp(sm.shRotX, this.swordVm.shRotX, k);
+      sm.shRotY = THREE.MathUtils.lerp(sm.shRotY, this.swordVm.shRotY, k);
+      sm.shRotZ = THREE.MathUtils.lerp(sm.shRotZ, this.swordVm.shRotZ, k);
+      sm.wpRotX = THREE.MathUtils.lerp(sm.wpRotX, this.swordVm.wpRotX, k);
+      sm.wpRotY = THREE.MathUtils.lerp(sm.wpRotY, this.swordVm.wpRotY, k);
+      sm.wpRotZ = THREE.MathUtils.lerp(sm.wpRotZ, this.swordVm.wpRotZ, k);
+      sm.peakSpeed01 = this.swordVm.peakSpeed01;
+      sm.phaseT = this.swordVm.phaseT;
+
+      const baseX = THREE.MathUtils.lerp(HIP_POS.sword.x, 0, adsSmoothSword);
+      const baseY = THREE.MathUtils.lerp(HIP_POS.sword.y, -0.185, adsSmoothSword);
+      const baseZ = THREE.MathUtils.lerp(HIP_POS.sword.z, -0.24, adsSmoothSword);
+      swordPosX = sm.shX - baseX;
+      swordPosY = sm.shY - baseY;
+      swordPosZ = sm.shZ - baseZ;
+      swordRotX = sm.shRotX + sm.wpRotX * 0.42;
+      swordRotY = sm.shRotY + sm.wpRotY * 0.42;
+      swordRotZ = sm.shRotZ + sm.wpRotZ * 0.52;
+      this.sword.setBloodOnBlade(this.swordBladeBlood);
+    } else if (this.swordArcRibbon) {
+      this.swordArcRibbon.visible = false;
     }
 
     // -----------------------------------------------------------------------
@@ -1132,7 +2017,7 @@ export class DemoWeapons {
 
     const holsterDrop = (1 - drawEase) * 0.16 + this.smokingLower * 0.34;
     const recoilDamp = THREE.MathUtils.lerp(1.0, 0.58, adsSmooth);
-    const swordGuardRoll = isSword ? adsSmooth * 0.42 : 0;
+    const swordGuardRoll = 0;
 
     // Per-loadout jump / airborne & landing inertia
     const weightLag = loadoutSet.weightLag;
@@ -1398,6 +2283,54 @@ export class DemoWeapons {
     camera.updateMatrixWorld(true);
     this.pivot.updateMatrixWorld(true);
 
+    if (isSword && this.sword && !isMeleeActive) {
+      this.sword.tipAnchor.getWorldPosition(this._tmpV);
+      this.sword.midAnchor.getWorldPosition(this._tmpV2);
+      const tierSpec = getRallyTierSpec(this.swordRhythm.rallyTouches);
+      const peakSpeed01 = this.swordSmoothed.peakSpeed01;
+      const whisperBlur =
+        peakSpeed01 > tierSpec.blurThreshold01
+          ? ((peakSpeed01 - tierSpec.blurThreshold01) / (1 - tierSpec.blurThreshold01)) *
+            tierSpec.blurMaxOpacity
+          : 0;
+      this.sword.setSlashTrail(whisperBlur * 1.35);
+
+      for (let i = this.swordTrailHistory.length - 1; i > 0; i--) {
+        this.swordTrailHistory[i].tip.copy(this.swordTrailHistory[i - 1].tip);
+        this.swordTrailHistory[i].mid.copy(this.swordTrailHistory[i - 1].mid);
+      }
+      this.swordTrailHistory[0].tip.copy(this._tmpV);
+      this.swordTrailHistory[0].mid.copy(this._tmpV2);
+
+      if (this.swordArcRibbon && this.swordArcMat) {
+        if (whisperBlur > 0.015) {
+          this.ensureSwordFxAttached();
+          this.swordArcRibbon.visible = true;
+          this.swordArcMat.opacity = whisperBlur;
+          const pos = this.swordArcPositions;
+          for (let i = 0; i < this.swordTrailHistory.length; i++) {
+            const h = this.swordTrailHistory[i];
+            const base = i * 6;
+            pos[base] = h.tip.x;
+            pos[base + 1] = h.tip.y;
+            pos[base + 2] = h.tip.z;
+            pos[base + 3] = h.mid.x;
+            pos[base + 4] = h.mid.y;
+            pos[base + 5] = h.mid.z;
+          }
+          (this.swordArcRibbon.geometry.attributes.position as THREE.BufferAttribute).needsUpdate =
+            true;
+        } else {
+          this.swordArcRibbon.visible = false;
+          this.swordArcMat.opacity = 0;
+        }
+      }
+
+      this.updateSwordBladeCollision(dt);
+      this.prevSwordGuardWorld.copy(this.currSwordGuardWorld);
+      this.prevSwordTipWorld.copy(this.currSwordTipWorld);
+    }
+
     // Flashlight beam remains LIVE and sweeps organically with contact -> jump -> climb -> slide
     if (this.torch && this.torchLight && this.torchTarget && isFlashlight) {
       this.torch.lensAnchor.getWorldPosition(this._tmpV);
@@ -1415,7 +2348,11 @@ export class DemoWeapons {
       this.torchLight.intensity = this.flashOn ? THREE.MathUtils.lerp(18, 28, adsSmooth) : 0;
     }
 
-    const combatBusy = this.reloadT > 0 || this.swingT >= 0 || this.pumpT > 0 || isMeleeActive;
+    const combatBusy =
+      this.reloadT > 0 ||
+      (isSword && this.swordSwing.phase !== 'IDLE') ||
+      this.pumpT > 0 ||
+      isMeleeActive;
     const climbBusy =
       climbBlend > 0.03 ||
       pk.stepUpBlend > 0.04 ||
@@ -1721,6 +2658,34 @@ export class DemoWeapons {
     } else if (this.hands) {
       lockRightHandOnGrip(this.hands);
     }
+
+    if (this.hands && isSword && !vActive && !isMeleeActive && !climbBusy) {
+      const sw = this.swordSwing;
+      const isSwinging = sw.phase !== 'IDLE';
+      const isActiveCut =
+        sw.phase === 'ACTIVE' || sw.phase === 'BIND_SLIDE' || sw.phase === 'DEFLECT_OPEN';
+      const gripTight01 = isActiveCut
+        ? 0.96
+        : isSwinging
+          ? 0.72
+          : THREE.MathUtils.lerp(0.32, 0.78, adsSmooth);
+      const thumbBrace01 =
+        sw.line === 'THRUST' && (sw.phase === 'WINDUP' || sw.phase === 'ACTIVE') ? 1.0 : 0;
+      const leaveCounterweight01 =
+        sw.line === 'THRUST' && (sw.phase === 'ACTIVE' || sw.phase === 'FOLLOWTHROUGH')
+          ? Math.sin(this.swordSmoothed.phaseT * Math.PI)
+          : sw.phase === 'DEFLECT_OPEN'
+            ? Math.sin(this.swordSmoothed.phaseT * Math.PI) * 0.75
+            : 0;
+      this.hands.setSwordActionPose({
+        gripTight01,
+        reSeat01: this.swordReSeatTimer > 0 ? Math.min(1, this.swordReSeatTimer / 0.24) : 0,
+        thumbBrace01,
+        contactShock01: this.swordContactShock01,
+        leaveCounterweight01,
+        elapsed,
+      });
+    }
   }
 
   dispose() {
@@ -1731,6 +2696,13 @@ export class DemoWeapons {
     if (this.attached && this.pivot) {
       this.engine.getCamera().remove(this.pivot);
     }
+    if (this.swordFxGroup && this.swordFxParent) {
+      this.swordFxParent.remove(this.swordFxGroup);
+    }
+    this.swordArcRibbon?.geometry.dispose();
+    this.swordArcMat?.dispose();
+    this.swordSparkGeo?.dispose();
+    this.swordSparkMat?.dispose();
     this.shortKnife?.dispose();
     this.vx9?.dispose();
     this.pistol?.dispose();
