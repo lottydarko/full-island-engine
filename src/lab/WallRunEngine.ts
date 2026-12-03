@@ -22,6 +22,7 @@ import { CityscapeEconomy, type EconomyContextPrompt } from '../sim/cityscapeEco
 import { CityscapeRingTrain } from '../sim/cityscapeTrain';
 import { demoAlbum } from '../sim/demoAlbum';
 import { Demo2Director, type DemoHudState, type DemoMapId } from '../sim/demo2Mode';
+import type { SwordFeedbackEvent } from '../sim/demoWeapons';
 import { DemoPostBlur, type DemoPostBlurInput } from '../sim/demoPostBlur';
 import {
   buildEnemyShooterSystem,
@@ -228,6 +229,9 @@ export class WallRunEngine {
   private _playerVelZ = 0;
   private _prevPlayerX = 0;
   private _prevPlayerZ = 0;
+  private _prevSwordYaw = 0;
+  private _prevSwordPitch = 0;
+  private _swordLookInit = false;
   private hotelDirector: HotelDirectorHandles | null = null;
   private hotelLevel = 1;
   private hotelCarryover:
@@ -1488,9 +1492,19 @@ export class WallRunEngine {
 
     this.demo2Director = new Demo2Director({
       getCamera: () => this.camera,
+      getScene: () => this.scene,
       getFpsWeaponView: () => this.fpsWeaponView!,
       getFpsRayTargets: (origin, radiusM) => this.getDemo2RayTargets(origin, radiusM),
       getZombies: () => this.zombies!,
+      onHitTarget: (agentId, damage, shooterPos, hitPoint) =>
+        this.handleDemoHit(agentId, damage, shooterPos, hitPoint),
+      getExtraMeleeTargets: () => this.collectExtraMeleeTargets(),
+      getEnemyBladeTargets: (out) => this.shooters?.getKnifeBladeTargets(out),
+      onEnemyBladeClash: (agentId, kind, contactPoint, force01) =>
+        this.shooters?.onKnifeBladeClash(agentId, kind, contactPoint, force01),
+      onSwordSwingImpulse: (dirX, dirZ, speed, dur) =>
+        this.player.triggerMeleeCommitStep(dirX, dirZ, speed, dur),
+      onSwordFeedback: (fx) => this.handleSwordFeedback(fx),
       getPlayerPosition: () => this._playerPos,
       getPlayerForwardXZ: (out: THREE.Vector3) => {
         this.camera.getWorldDirection(out);
@@ -1962,6 +1976,50 @@ export class WallRunEngine {
       out.push({ agentId: 'snatch_van', x: snatch.vanX, z: snatch.vanZ });
     }
     return out;
+  }
+
+  private handleSwordFeedback(fx: SwordFeedbackEvent) {
+    if (fx.kind === 'whoosh') {
+      if (this.mapId === 'cityscape') {
+        const snatch = this.vehicles?.getSnatchVanStatus();
+        if (snatch?.struggleActive) {
+          this.vehicles?.damageSnatchStruggle(42);
+        }
+      }
+      this.player.addCameraJolt(
+        fx.isStab ? -0.024 : -0.014,
+        fx.isStab ? 0 : 0.015,
+        fx.isStab ? 0 : 0.14,
+        0.14,
+      );
+      return;
+    }
+    if (fx.kind === 'clash' || fx.kind === 'bind') {
+      const f = fx.force01 ?? 0.7;
+      const rollDir = fx.rollDir ?? 1;
+      this.player.addCameraJolt(0.035 * f, rollDir * 0.04 * f, rollDir * 0.42 * f, 0.35 * f);
+      this.triggerControllerRumble(0.55 * f, 0.8 * f, fx.kind === 'bind' ? 140 : 95);
+      return;
+    }
+    if (fx.kind === 'snatch') {
+      this.player.addCameraJolt(-0.065, 0.03, 0.45, 0.52);
+      this.triggerControllerRumble(0.95, 0.75, 165);
+      return;
+    }
+    if (fx.kind === 'bullet_block') {
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      this.player.addCameraJolt(0.028, dir * 0.032, dir * 0.32, 0.38);
+      this.triggerControllerRumble(0.42, 0.92, 95);
+      return;
+    }
+    if (fx.kind === 'flesh') {
+      this.player.addCameraJolt(fx.isStab ? -0.045 : 0.032, 0.025, 0.3, 0.36);
+      this.triggerControllerRumble(
+        fx.dismember ? 0.9 : 0.65,
+        0.45,
+        fx.dismember ? 130 : 85,
+      );
+    }
   }
 
   private getDemo2RayTargets(origin: THREE.Vector3, radiusM: number): FpsRayTarget[] {
@@ -4803,6 +4861,8 @@ export class WallRunEngine {
       dur = 0.54;
       damage = 999;
       kbSpeed = 0;
+    } else if (this.demo2Director.getActiveLoadoutId() === 'sword') {
+      return this.demo2Director.triggerSwordThrust();
     } else {
       const idx = this._meleeStrikeCount++;
       const canKnife = loadout !== 'unarmed' && loadout !== 'sword';
@@ -5431,6 +5491,22 @@ export class WallRunEngine {
             );
 
             this.player.update(dt);
+
+            {
+              const pLook = this.player.getState();
+              if (this._swordLookInit) {
+                let dyaw = pLook.yaw - this._prevSwordYaw;
+                while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+                while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+                const dpitch = pLook.pitch - this._prevSwordPitch;
+                if (Math.abs(dyaw) > 1e-4 || Math.abs(dpitch) > 1e-4) {
+                  this.demo2Director?.notifySwordLookDelta(-dyaw / 0.0022, -dpitch / 0.0022);
+                }
+              }
+              this._prevSwordYaw = pLook.yaw;
+              this._prevSwordPitch = pLook.pitch;
+              this._swordLookInit = true;
+            }
 
             if (isCity && this.ringTrain) {
               const pCur = this.player.getState();
@@ -6081,6 +6157,8 @@ export class WallRunEngine {
                     : this.economy?.isFactionHostile(faction) ?? false,
               sniperPerches: this.cityscapeMap.sniperPerches,
               playerExecutingHold: this.isPlayerExecutingHold(),
+              onTryInterceptBullet: (origin, hitPt) =>
+                this.demo2Director?.tryInterceptIncomingBullet(origin, hitPt) ?? false,
               onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
               onVehicleHit: (carKey, dmg, hitPt) => this.vehicles?.applyDamage(carKey, dmg, hitPt),
             });
@@ -6180,6 +6258,8 @@ export class WallRunEngine {
                 isFactionHostile: () => true,
                 sniperPerches: [],
                 playerExecutingHold: this.isPlayerExecutingHold(),
+                onTryInterceptBullet: (origin, hitPt) =>
+                  this.demo2Director?.tryInterceptIncomingBullet(origin, hitPt) ?? false,
                 onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
                 onVehicleHit: () => {},
               });
@@ -6238,6 +6318,8 @@ export class WallRunEngine {
               coverPoints:
                 this.mapId === 'warehouse' ? this.warehouseMap!.coverPoints : undefined,
               playerExecutingHold: this.isPlayerExecutingHold(),
+              onTryInterceptBullet: (origin, hitPt) =>
+                this.demo2Director?.tryInterceptIncomingBullet(origin, hitPt) ?? false,
               onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
               onVehicleHit: () => {},
             });
@@ -6372,6 +6454,8 @@ export class WallRunEngine {
                 sniperPerches: [],
                 coverPoints: this.warehouseWarMap.coverPoints,
                 playerExecutingHold: this.isPlayerExecutingHold(),
+                onTryInterceptBullet: (origin, hitPt) =>
+                  this.demo2Director?.tryInterceptIncomingBullet(origin, hitPt) ?? false,
                 onPlayerHit: (dmg) => this.demo2Director?.applyPlayerDamage(dmg),
                 onVehicleHit: () => {},
                 onZombieHit: (zKey, dmg, shooterPos, hitPt) => {

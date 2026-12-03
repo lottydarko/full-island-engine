@@ -5,8 +5,12 @@ export interface TacticalSwordRig {
   root: THREE.Group;
   bladeGroup: THREE.Group;
   tipAnchor: THREE.Object3D;
+  midAnchor: THREE.Object3D;
+  guardAnchor: THREE.Object3D;
   /** Controls the dynamic additive steel motion-arc trail during fast slashes (0..1) */
   setSlashTrail: (intensity: number) => void;
+  /** Controls the glistening maroon blood sheen along the honed cutting edge (0..1) */
+  setBloodOnBlade: (amount01: number) => void;
   dispose: () => void;
 }
 
@@ -108,6 +112,19 @@ export function buildTacticalSword(maxAnisotropy: number): TacticalSwordRig {
     side: THREE.DoubleSide,
   });
 
+  // Dark maroon blood sheen overlay near cutting edge (imported from klinok)
+  const bloodOverlayMat = new THREE.MeshPhysicalMaterial({
+    color: 0x3b0509,
+    roughness: 0.16,
+    metalness: 0.05,
+    clearcoat: 0.9,
+    transparent: true,
+    opacity: 0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
   disposables.push(
     bladeSpineMat,
     bladeEdgeMat,
@@ -116,6 +133,7 @@ export function buildTacticalSword(maxAnisotropy: number): TacticalSwordRig {
     wrapMat,
     accentMat,
     trailMat,
+    bloodOverlayMat,
   );
 
   const bladeGroup = new THREE.Group();
@@ -224,6 +242,10 @@ export function buildTacticalSword(maxAnisotropy: number): TacticalSwordRig {
   edgeGeo.setIndex(edgeIndices);
   edgeGeo.computeVertexNormals();
   bladeGroup.add(new THREE.Mesh(edgeGeo, bladeEdgeMat));
+
+  const bloodEdgeMesh = new THREE.Mesh(edgeGeo, bloodOverlayMat);
+  bloodEdgeMesh.scale.set(1.06, 1.0, 1.04);
+  bladeGroup.add(bloodEdgeMesh);
 
   // Sleek motion-blur slash ribbon trailing behind the cutting edge
   const trailPos: number[] = [];
@@ -335,10 +357,20 @@ export function buildTacticalSword(maxAnisotropy: number): TacticalSwordRig {
   tipAnchor.position.set(0, 0.79, 0.02);
   bladeGroup.add(tipAnchor);
 
+  const midAnchor = new THREE.Object3D();
+  midAnchor.position.set(0, 0.42, 0.0);
+  bladeGroup.add(midAnchor);
+
+  const guardAnchor = new THREE.Object3D();
+  guardAnchor.position.set(0, 0.03, -0.015);
+  bladeGroup.add(guardAnchor);
+
   return {
     root,
     bladeGroup,
     tipAnchor,
+    midAnchor,
+    guardAnchor,
     setSlashTrail(intensity: number) {
       const v = THREE.MathUtils.clamp(intensity, 0, 1);
       if (v <= 0.02) {
@@ -347,7 +379,10 @@ export function buildTacticalSword(maxAnisotropy: number): TacticalSwordRig {
         return;
       }
       trailMesh.visible = true;
-      trailMat.opacity = v * 0.42;
+      trailMat.opacity = v * 0.48;
+    },
+    setBloodOnBlade(amount01: number) {
+      bloodOverlayMat.opacity = THREE.MathUtils.clamp(amount01, 0, 0.85);
     },
     dispose() {
       for (const item of disposables) {
