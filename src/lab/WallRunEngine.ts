@@ -3582,9 +3582,12 @@ export class WallRunEngine {
     const st = this.getMeleeTargetStatus(bt.key, bt.kind);
     const witnessed = st?.witnessedGrabs ?? 0;
     const isVulnerable = Boolean(st?.downed || st?.staggered);
+    // EASY-BASH LAW (Lotty, Dec 4, 2026): regular enemies NEVER reject a grab.
+    // Only a Juggernaut keeps the anti-spam guard.
     const rejectGrab =
-      (!isVulnerable && (witnessed >= 2 || this._grabSpamTimestamps.length >= 2)) ||
-      (isVulnerable && !st?.downed && this._grabSpamTimestamps.length >= 4);
+      Boolean(st?.isJuggernaut) &&
+      ((!isVulnerable && (witnessed >= 2 || this._grabSpamTimestamps.length >= 2)) ||
+        (isVulnerable && !st?.downed && this._grabSpamTimestamps.length >= 4));
 
     if (rejectGrab) {
       if (bt.kind === 'shooter') {
@@ -3839,7 +3842,7 @@ export class WallRunEngine {
     s.x = t.x;
     s.z = t.z;
     s.yaw = faceYaw;
-    s.grabDist = Math.min(t.dist, 1.80);
+    s.grabDist = Math.min(t.dist, 2.20);
     s.variant = 0;
 
     this.player.setExecutionLegsHidden(true);
@@ -3869,9 +3872,9 @@ export class WallRunEngine {
     }
 
     let resolved: typeof s.phase = 'punch_flurry';
-    if (choice === 'down' || (choice === 'none' && st.downed)) {
+    if (choice === 'down' || choice === 'none') {
       resolved = 'bash';
-    } else if (choice === 'left' || (choice === 'none' && !st.downed)) {
+    } else if (choice === 'left') {
       resolved = 'punch_flurry';
     } else if (choice === 'right') {
       resolved = st.isJuggernaut ? 'bash' : 'knife_skull_flurry';
@@ -4260,7 +4263,7 @@ export class WallRunEngine {
           const card = this.readRsCardinalInput(pad);
           if (card !== 'none') {
             this.selectExecutionKill(card);
-          } else if (s.timer >= 0.48) {
+          } else if (s.timer >= 0.9) {
             this.selectExecutionKill('none');
           } else {
             this.applyVictimExecState(s.key, s.kind, { mode: 'grab', struggle01: 1 });
@@ -5319,7 +5322,7 @@ export class WallRunEngine {
                   const bt = this.findExecutionTarget(2.55);
                   if (!bt) {
                     this.tryTriggerContextualMelee();
-                  } else if (bt.dist <= 1.80) {
+                  } else if (bt.dist <= 2.20) {
                     this.tryStartExecutionGrab(bt);
                   } else {
                     // Past ~1.8 m hard cap: GRAB FOR AIR!
@@ -5328,7 +5331,7 @@ export class WallRunEngine {
                 } else if (!this._rsHoldPendingBash && this._rsHoldSec >= 0.14) {
                   const bt = this.findExecutionTarget(2.55);
                   if (bt) {
-                    if (bt.dist <= 1.80) this.tryStartExecutionGrab(bt);
+                    if (bt.dist <= 2.20) this.tryStartExecutionGrab(bt);
                     else this.startGrabAir();
                   }
                 }
